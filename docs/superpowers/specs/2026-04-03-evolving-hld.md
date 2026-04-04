@@ -74,8 +74,8 @@ The orchestrator is plain TypeScript code (not an agent). It owns the pipeline, 
 - **Runs tests:** Tests execute exactly twice per cycle — once at start (baseline) and once after the Worker. Agents never run tests themselves. This ensures consistency and prevents hallucinated test results.
 - **Enforces boundaries:** Protected paths, file extensions, allowed commands, timeouts, token budgets — all enforced programmatically at the tool level, not by prompting agents to behave.
 - **Enforces coverage gating:** If coverage is below the configured threshold, the orchestrator injects a hard constraint forcing the Scout to pick test tasks. This is how the guardrail bootstraps itself.
-- **Manages git safety:** Creates a checkpoint before the Worker phase. On discard or crash, resets to checkpoint. Only operates on the `evolving` branch. Never force-pushes, rebases, or touches main.
-- **Manages history:** Summarizes cycle history (last 20 entries in full, older entries compressed) before passing to the Scout. Prevents context bloat.
+- **Manages git safety:** Creates a checkpoint at the start of each cycle. On discard or crash, resets to checkpoint. Only operates on the `evolving` branch. Never force-pushes, rebases, or touches main.
+- **Manages history:** Summarizes cycle history before passing to the Scout. Prevents context bloat. See LLD for summarization strategy.
 - **Validates structured output:** Each agent must return output matching an expected schema. Malformed output = crash.
 
 ---
@@ -89,19 +89,19 @@ The orchestrator is plain TypeScript code (not an agent). It owns the pipeline, 
    ├── Verify on evolving branch, clean git state
    └── Enter loop
 
-2. BASELINE TEST (orchestrator)
+2. CHECKPOINT — tag current HEAD as rollback point for this cycle
+
+3. BASELINE TEST (orchestrator)
    ├── Run tests, collect coverage
    └── If coverage below threshold → constrain Scout to test tasks
 
-3. SCOUT PHASE
+4. SCOUT PHASE
    ├── Explore codebase, pick one task
-   └── If nothing to do → log idle, pause, retry (exit after 3 idle cycles)
+   └── If nothing to do → log idle, skip remaining phases. After repeated idle cycles, exit with warning.
 
-4. PLANNER PHASE
+5. PLANNER PHASE
    ├── Turn task into implementation plan
    └── Orchestrator validates plan against boundaries
-
-5. CHECKPOINT — tag current HEAD as rollback point
 
 6. WORKER PHASE
    └── Execute plan, commit to evolving branch
@@ -115,7 +115,8 @@ The orchestrator is plain TypeScript code (not an agent). It owns the pipeline, 
 9. RESOLUTION
    ├── Keep → commit stays, log entry
    ├── Discard → git reset to checkpoint, log entry
-   └── Crash → git reset to checkpoint, log entry
+   ├── Crash (any phase) → git reset to checkpoint, log entry
+   └── Idle (from step 3) → log entry, no git changes
 ```
 
 ---
@@ -160,13 +161,14 @@ All safety boundaries are programmatic. The orchestrator enforces them at the to
 - **File extension whitelist** — tool-level write rejection
 - **Command whitelist** — exact match only, compound commands always rejected
 - **Timeout** — process-level kill
-- **Token budget** — cycle killed if exceeded
+- **File deletion control** — `deleteFile` tool only exists when explicitly enabled in config
+- **Token budget** — per-cycle ceiling kills the cycle; cumulative lifetime cap stops the entire run
 - **Branch safety** — only operates on `evolving` branch, never touches main
-- **No-progress limit** — if last N cycles produced no `keep`, the loop pauses
+- **No-progress limit** — if last N cycles produced no `keep`, the loop exits with a warning log
 
 ### Crash Recovery
 
-Any failure at any phase → reset git to checkpoint, log crash, move on. The system never halts on a single failure. Fully autonomous — no human handoff. If a task fails twice, the Scout moves on to something else.
+Any failure at any phase — including test runner crashes — resets git to checkpoint, logs crash, and moves on. The system never halts on a single failure. Fully autonomous — no human handoff. If a task fails twice, the Scout moves on to something else.
 
 ### Git Safety
 
@@ -176,16 +178,7 @@ Any failure at any phase → reset git to checkpoint, log crash, move on. The sy
 
 ---
 
-## 9. Branch Lifecycle
-
-- All agent work happens on the `evolving` branch, created during `evolving init`.
-- Merging back to main is the human's decision (`npx evolving merge`).
-- If main advances, the orchestrator does NOT auto-rebase. The human reconciles manually.
-- Multiple evolution streams are supported via branch naming (v2 concern).
-
----
-
-## 10. CLI Interface
+## 9. CLI Interface & Onboarding
 
 ```bash
 npx evolving init              # creates config, scaffolds prompts, checks out evolving branch
@@ -195,11 +188,26 @@ npx evolving history           # shows the log
 npx evolving merge             # interactive merge of evolving branch into main
 ```
 
+**`evolving init`** is the user's first interaction. It walks through an interactive setup: define the goal and boundaries, choose the runtime backend, then scaffolds the config file and default agent prompts. It creates and checks out the `evolving` branch and makes the initial commit. From there, `evolving run` starts the loop.
+
+**`evolving merge`** is how the human brings agent work back to main. It shows the diff, asks for confirmation, and performs the merge. The orchestrator never touches main on its own — if main advances while evolving is running, the human reconciles manually.
+
 ---
 
-## 11. Agent Runtime
+## 10. Agent Runtime
 
 The agent runtime is a pluggable interface. For v1, the only backend is `claude-cli` (shells out to the Claude CLI, uses existing subscription). The interface is designed to support future backends (direct API calls to Anthropic, OpenAI, etc.) without changing the orchestrator.
+
+---
+
+## 11. Non-Goals (v1)
+
+- **Multi-repo support** — evolving operates on a single repository.
+- **PR creation or code review integration** — the agent commits to a branch; the human decides how to integrate.
+- **Auto-deployment** — evolving never pushes to remote or triggers deploys.
+- **Multiple concurrent evolution streams** — one branch per repo for v1. Multiple streams via branch naming is a v2 concern.
+- **Cloud service / hosted mode** — v1 is a local CLI tool only.
+- **Multi-provider agent runtime** — v1 ships with `claude-cli` only. The interface supports future backends but they are not built yet.
 
 ---
 

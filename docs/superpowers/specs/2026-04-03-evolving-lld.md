@@ -307,7 +307,7 @@ Only one evolving process can run per repository at a time.
 | Allowed commands          | Orchestrator (tool)  | `runCommand` rejects commands not in whitelist    |
 | File deletion             | Orchestrator (tool)  | `deleteFile` tool absent when `allowDelete: false` |
 | Token budget              | Orchestrator         | Kills cycle if token ceiling exceeded             |
-| No-progress limit         | Orchestrator         | Pauses loop if last N cycles produced no `keep`   |
+| No-progress limit         | Orchestrator         | Exits loop with warning if last N cycles produced no `keep` |
 | Branch safety             | Orchestrator         | Verifies `evolving` branch before and after each phase |
 | Goal                      | Agent prompt         | Injected into Scout's system prompt               |
 
