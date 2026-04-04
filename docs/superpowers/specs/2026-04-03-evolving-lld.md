@@ -92,6 +92,9 @@ Permission control is "which tools you pass in." Protected paths from config are
 - `allowedCommands` uses **exact match** against the full command string. `npm run lint` is allowed; `npm run lint && rm -rf /` is not.
 - Compound commands (containing `;`, `&&`, `||`, `|`, backticks, or `$()`) are **always rejected**, regardless of allowlist. This prevents injection via chaining.
 - The Worker can only run commands that appear verbatim in `allowedCommands`.
+- The test command from config is included in `allowedCommands` so the Worker can run tests during development as a feedback loop. The orchestrator's post-work test run is the authoritative result passed to the Gatekeeper.
+
+Scout and Gatekeeper have no `runCommand` — they receive test results from the orchestrator as context.
 
 ---
 
@@ -197,7 +200,7 @@ async function runCycle(config: Config, history: CycleEntry[]): Promise<void> {
     phase = "worker"
     await runAgent("worker", { plan })
 
-    // Orchestrator runs tests — single source of truth
+    // Orchestrator runs authoritative tests — Worker may have run tests too, but these are the official results
     phase = "test"
     const testResults = await runTests(config.testing.command)
 
@@ -303,7 +306,7 @@ Only one evolving process can run per repository at a time.
 | File extensions           | Orchestrator (tool)  | `writeFile` rejects writes to disallowed extensions |
 | Timeout                   | Orchestrator         | Process-level kill after configured time          |
 | Coverage threshold        | Orchestrator         | Checks coverage, injects hard constraint into Scout prompt |
-| Test command              | Orchestrator         | Orchestrator runs tests, agents never do          |
+| Test command              | Orchestrator         | Orchestrator runs authoritative tests; Worker may also run tests for self-correction |
 | Allowed commands          | Orchestrator (tool)  | `runCommand` rejects commands not in whitelist    |
 | File deletion             | Orchestrator (tool)  | `deleteFile` tool absent when `allowDelete: false` |
 | Token budget              | Orchestrator         | Kills cycle if token ceiling exceeded             |

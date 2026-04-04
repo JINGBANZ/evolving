@@ -40,7 +40,7 @@ Four agents, each with a distinct responsibility and strict permission boundarie
 
 ### Scout
 
-The creative brain. Assesses the codebase through the lens of the goal and picks the single most impactful task for this cycle. Thinks like a senior developer with full ownership — considers code quality, user experience, performance, security, missing features, architectural debt. Operates with the understanding that no human is watching.
+The creative brain. Assesses the codebase through the lens of the goal and picks the single most impactful task for this cycle. Thinks like a solo technical founder — considers code quality, user experience, performance, security, missing features, architectural debt. Operates with the understanding that no human is watching.
 
 **Permissions:** Read-only. Receives baseline test results from the orchestrator as context.
 
@@ -52,7 +52,7 @@ Turns the Scout's task into a concrete implementation plan. If the task is too l
 
 ### Worker
 
-Executes the plan. Writes code, creates a git commit. Follows the plan — does not freelance beyond it. Does NOT run tests (the orchestrator owns test execution).
+Executes the plan. Writes code, creates a git commit. Follows the plan — does not freelance beyond it. Can run tests during development as a fast feedback loop to self-correct before handing off. The orchestrator re-runs tests independently after — the Worker's test results are for its own iteration, not for the final verdict.
 
 **Permissions:** Read + write + limited command execution. Write access filtered by protected paths.
 
@@ -71,7 +71,7 @@ The orchestrator is plain TypeScript code (not an agent). It owns the pipeline, 
 **Key responsibilities:**
 
 - **Runs the pipeline:** Scout → Planner → Worker → Gatekeeper, sequentially.
-- **Runs tests:** Tests execute exactly twice per cycle — once at start (baseline) and once after the Worker. Agents never run tests themselves. This ensures consistency and prevents hallucinated test results.
+- **Runs authoritative tests:** The orchestrator runs tests at two fixed points — baseline (start of cycle) and post-work (after Worker). These are the results the Gatekeeper sees. The Worker may also run tests during its phase for its own feedback loop, but those results are not passed to the Gatekeeper.
 - **Enforces boundaries:** Protected paths, file extensions, allowed commands, timeouts, token budgets — all enforced programmatically at the tool level, not by prompting agents to behave.
 - **Enforces coverage gating:** If coverage is below the configured threshold, the orchestrator injects a hard constraint forcing the Scout to pick test tasks. This is how the guardrail bootstraps itself.
 - **Manages git safety:** Creates a checkpoint at the start of each cycle. On discard or crash, resets to checkpoint. Only operates on the `evolving` branch. Never force-pushes, rebases, or touches main.
@@ -138,12 +138,12 @@ This is orchestrator-enforced, not a suggestion. The guardrail is organic — no
 
 **What lives on disk:**
 
-| File | Purpose | Git tracked? |
-|------|---------|-------------|
-| `evolving.config.json` | Goal, boundaries, safety settings — enforced by orchestrator | Yes |
-| `.evolving/prompts/*.md` | System prompts per agent — human-editable "DNA" | Yes |
-| `evolving.log.jsonl` | Append-only cycle history | No (gitignored) |
-| `.evolving/lock` | Runtime lockfile | No (gitignored) |
+| File                     | Purpose                                                      | Git tracked?    |
+| ------------------------ | ------------------------------------------------------------ | --------------- |
+| `evolving.config.json`   | Goal, boundaries, safety settings — enforced by orchestrator | Yes             |
+| `.evolving/prompts/*.md` | System prompts per agent — human-editable "DNA"              | Yes             |
+| `evolving.log.jsonl`     | Append-only cycle history                                    | No (gitignored) |
+| `.evolving/lock`         | Runtime lockfile                                             | No (gitignored) |
 
 **What is NOT persisted:** Codebase analysis, agent conversation history, task backlogs, any derived state. If it's derivable, don't persist it.
 
