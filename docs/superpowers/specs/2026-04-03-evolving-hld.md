@@ -40,7 +40,7 @@ Four agents, each with a distinct responsibility and strict permission boundarie
 
 ### Scout
 
-The creative brain. Assesses the codebase through the lens of the goal and picks the single most impactful task for this cycle. Thinks like a solo technical founder — considers code quality, user experience, performance, security, missing features, architectural debt. Operates with the understanding that no human is watching.
+The creative brain. Assesses the codebase through the lens of the goal and picks the single most impactful task for this cycle. Thinks like a solo technical founder — considers code quality, user experience, performance, security, missing features, architectural debt. Operates with the understanding that no human is watching. Applies an anti-overfitting check before committing to a task: "If this exact issue disappeared tomorrow, would the fix still be worthwhile?" If no, pick something more general.
 
 **Permissions:** Read-only. Receives baseline test results from the orchestrator as context.
 
@@ -58,7 +58,7 @@ Executes the plan. Writes code, creates a git commit. Follows the plan — does 
 
 ### Gatekeeper
 
-The adversary. Critically evaluates the Worker's changes. Assumes the change is bad until proven otherwise. Checks for regressions by comparing post-work test results against the baseline. Never sees the Worker's self-assessment — only the diff and test results.
+The adversary. Critically evaluates the Worker's changes. Assumes the change is bad until proven otherwise. Checks for regressions by comparing post-work test results against the baseline. Never sees the Worker's self-assessment — only the diff and test results. Treats simplification as a positive signal — equal functionality with less complexity is a keep, not a no-op.
 
 **Permissions:** Read-only. Receives test results from the orchestrator.
 

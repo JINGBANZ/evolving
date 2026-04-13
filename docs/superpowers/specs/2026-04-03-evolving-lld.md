@@ -18,6 +18,7 @@ interface ScoutOutput {
   why: string           // why this is the highest-impact task right now
   where: string[]       // relevant file paths or areas
   successCriteria: string  // how to know the task is done
+  generalizable: boolean   // anti-overfitting: "if this exact issue disappeared, would the fix still be worthwhile?"
 }
 
 // Planner
@@ -38,10 +39,19 @@ interface WorkerOutput {
 interface GatekeeperOutput {
   status: "keep" | "discard"
   reason: string        // detailed justification
+  simplification: boolean  // true if the change reduces complexity without regressing functionality
 }
 ```
 
 **Edge case — empty Worker diff:** If the Worker determines the plan is already satisfied or produces no meaningful changes, it must still create a commit with a message explaining why. The Gatekeeper will see an empty diff and can decide to discard.
+
+### Scout Anti-Overfitting Check
+
+The Scout must set `generalizable: true` before proposing a task. The self-check: "If this exact issue disappeared tomorrow, would the fix still be worthwhile?" Tasks that are hyper-specific to one edge case, or that micro-optimize without broader benefit, should be deprioritized in favor of changes that improve the codebase structurally. The orchestrator enforces this — if `generalizable` is `false`, the task is logged as `idle` and the cycle skips.
+
+### Gatekeeper Simplicity Evaluation
+
+The Gatekeeper sets `simplification: true` when a change reduces code complexity (fewer lines, removed duplication, clearer structure) without regressing test results. The evaluation rule: **equal functionality with simpler code is a keep, not a no-op.** The Gatekeeper should not discard a cycle solely because it "only" simplified — simplification is a first-class positive outcome.
 
 ---
 
