@@ -9,7 +9,12 @@
 
 ## 1. Agent Output Schemas
 
-Each agent must return output matching these schemas. Malformed output = `crash`.
+Each agent must return output matching these schemas. Schemas are defined with [Zod](https://zod.dev) so they exist at runtime, not just compile time. The orchestrator calls `Schema.safeParse()` on every agent response:
+
+- **Valid:** proceed to the next phase with the typed output.
+- **Invalid:** feed the Zod error back to the agent verbatim as retry input ("field `generalizable` must be boolean, got string"). **One retry only.** Second failure = crash the cycle.
+
+The JSON Schema exported from each Zod schema is injected into the corresponding agent's system prompt, so agents are given the explicit grammar rather than a prose description. This meaningfully improves reliability — agents follow schemas better than they follow English.
 
 ```typescript
 // Scout
@@ -128,11 +133,47 @@ const toolsets = {
   planner:       [readFile, searchFiles, listFiles],
   worker:        [readFile, writeFile, searchFiles, listFiles, runCommand],
   gatekeeper:    [readFile, searchFiles, listFiles],
-  retrospector:  [readFile],  // reads log + prompt files only; no writes, no command exec
+  retrospector:  [readLog, readFile],  // readLog returns structured JSONL entries;
+                                       // readFile is scoped to `.evolving/prompts/*.md`
 }
 ```
 
 Permission control is "which tools you pass in." Protected paths from config are enforced at the tool level — `writeFile` rejects writes to protected paths before the agent sees the result.
+
+### Tool Layer Contract
+
+Every tool follows the same contract, enforced by the runtime wrapper:
+
+- **Structured result, never throw.** Each tool returns `ToolResult { data: string, isError: boolean }`. Invalid input (Zod validation failure), execution errors, aborts, and timeouts all become `{ isError: true, data: "<error message>" }`. A tool throwing to the agent is a bug.
+- **Zod input schemas.** Every tool declares a Zod schema for its arguments. The runner validates before calling the tool body; schema failures become `isError: true` without invoking the underlying logic.
+- **Size handling is per-tool, not one-size-fits-all.** The principle: *let the agent decide what to look at; don't pick for it.* Blind head+tail truncation is forbidden — it can cut a diff or stack trace in the middle and lose the deciding detail. Each tool picks the strategy that fits its shape:
+
+| Tool | Strategy | Helper | Detail |
+|------|----------|--------|--------|
+| `readFile` | **Pagination.** | — (argument contract) | Takes `offset` + `limit` (lines). The agent iterates; nothing is ever cut in the middle. |
+| `searchFiles` | **Head-limit + `wasTruncated` flag.** | `src/tool/head-limit.ts` | Returns the first N matches with `{ items, wasTruncated, totalSeen }`. The agent refines the pattern when truncated. |
+| `listFiles` | **Head-limit + `wasTruncated` flag.** | `src/tool/head-limit.ts` | Same shape as `searchFiles`. |
+| `runCommand` | **Head + marker + spill.** | `src/tool/truncate-command-output.ts` | Returns the first N chars with `... [M lines truncated — full output at <path>] ...` appended. The full output is written to a temp file whose path is included in the marker, so the agent can `readFile` specific sections if the tail matters. |
+| `readLog` | **Pagination (already).** | — (argument contract) | `limit` argument caps the window; further entries fetched by filtering or reducing the window. |
+
+- **Hard backstop.** Every tool declares a `maxResultSizeChars` (default 100,000). After the tool's own strategy runs, anything still exceeding this is hard-sliced as a last-resort safety net — never expected to fire in practice, but prevents a misconfigured tool from blowing the context window.
+
+The goal is that truncation is always **addressable**: the agent sees an explicit signal that there is more, plus a way to retrieve it (next page, temp file path, refined query). Silent data loss is the failure mode to avoid.
+
+### `readLog` (Retrospector only)
+
+A dedicated tool rather than `readFile` on `evolving.log.jsonl`, so the window-size cap is enforced in the tool itself and cannot be widened by prompt.
+
+```typescript
+// Input
+{
+  limit: number    // max entries to return; capped at config.retrospect.windowSize
+  status?: "keep" | "discard" | "crash" | "idle"  // optional filter
+}
+
+// Output (serialized as JSON in ToolResult.data)
+CycleEntry[]       // most recent first, parsed from JSONL
+```
 
 ### `runCommand` Filtering (Worker only)
 
@@ -142,6 +183,17 @@ Permission control is "which tools you pass in." Protected paths from config are
 - The test command from config is included in `allowedCommands` so the Worker can run tests during development as a feedback loop. The orchestrator's post-work test run is the authoritative result passed to the Gatekeeper.
 
 Scout and Gatekeeper have no `runCommand` — they receive test results from the orchestrator as context.
+
+### Worker Loop Detector
+
+The Worker is the only multi-turn agent in the pipeline, so it is the only phase that can realistically loop (stuck retrying the same edit, re-running the same search). The Worker runner wraps a `LoopDetector` instance (see `src/agent/loop-detector.ts`).
+
+- On each turn, after the agent emits tool calls and text, the runner calls `detector.recordToolCalls(blocks)` and `detector.recordText(text)`.
+- If either returns a `LoopDetectionInfo`, the runner ends the Worker phase immediately and the orchestrator resolves the cycle as `crash` with `phase: "worker"` and `reason: "loop-detected: <detail>"`.
+- Defaults: window 4, trip at 3 consecutive identical signatures.
+- The wall-clock timeout (§7) and token budget are the fallbacks; the detector is the *fast* trip for the common failure mode. A tight loop is caught in ~3 turns instead of ~40.
+
+The crash reason `loop-detected` is a distinct log signal the Retrospector can cluster on — recurring loops usually indicate a Planner prompt that's producing ambiguous or impossible tasks.
 
 ---
 
@@ -377,6 +429,19 @@ Only one evolving process can run per repository at a time.
 ### `allowDelete` Enforcement
 
 When `false`, there is no `deleteFile` tool available. Since `runCommand` uses exact match against `allowedCommands`, deletion via shell commands (e.g., `rm`) is only possible if the user explicitly adds such a command to the allowlist.
+
+### Tool Filter Precedence
+
+Multiple layers can answer "is this tool call allowed?" The layers are always applied in this order, strictest first. A call must pass **every** applicable layer to succeed.
+
+| Order | Layer | Source | Can be overridden? |
+|-------|-------|--------|-------|
+| 1 | Framework-disallowed | Hard-coded in the evolving codebase (e.g., `writeFile` refusing `.git/`, `runCommand` refusing compound commands) | **No.** Cannot be overridden by any config. |
+| 2 | Config denylist | `evolving.config.json` explicit blocks (protected paths, disallowed extensions) | By editing the config file. |
+| 3 | Config allowlist | `evolving.config.json` explicit permits (`allowedCommands`, `allowedFileExtensions`) | By editing the config file. |
+| 4 | Role preset | Agent's default toolset (see the `toolsets` map in §3) | By editing the toolset per role. |
+
+Layer 1 is the last line of defense. Anything that could corrupt the repo or bypass the evolving safety model belongs here, never in the config. If a contributor finds themselves adding an option that would weaken layer 1, that is a signal the design is wrong.
 
 ---
 
