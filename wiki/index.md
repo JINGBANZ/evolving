@@ -9,7 +9,7 @@ Single source of truth for "what pages exist in this wiki." Keep this in sync wh
 
 ## Decision log
 
-- [decisions/](./decisions/) — ADRs for non-obvious design choices. See [decisions/README.md](./decisions/README.md) for the ADR format.
+- [decisions/](./decisions/) — ADRs for non-obvious design choices. Individual ADRs are listed in [decisions/README.md](./decisions/README.md).
 
 ## Meta
 

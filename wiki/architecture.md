@@ -8,7 +8,7 @@
 
 Everything is moving and progressing. Software iterates every second, drug research progresses every day, vehicle design evolves every year. Evolving harnesses AI agents to continuously iterate and improve a piece of software — autonomously, safely, and measurably.
 
-Evolving is a plug-and-play CLI tool that can be added to any software project. The user provides a broad goal (e.g., "improve code quality", "add features that help the app succeed", "help attract more users"), and evolving runs continuous cycles that discover, plan, execute, and gate changes — one small, safe change per cycle.
+Evolving is a plug-and-play CLI tool that can be added to any software project. The user provides a broad goal (e.g., "improve code quality", "add features that help the app succeed", "help attract more users"), and evolving runs continuous cycles that discover, execute, and gate changes — one small, safe change per cycle.
 
 ---
 
@@ -18,7 +18,7 @@ Evolving is a plug-and-play CLI tool that can be added to any software project. 
 ┌─────────────────────────────────────────────────┐
 │                   One Cycle                      │
 │                                                  │
-│   Scout → Planner → Worker → Gatekeeper          │
+│        Scout → Worker → Gatekeeper               │
 │                                                  │
 │   Input: goal + history     Output: keep/discard │
 └─────────────────────────────────────────────────┘
@@ -34,35 +34,37 @@ Every cycle produces exactly one outcome: `keep`, `discard`, `crash`, or `idle`.
 
 ## 3. Agent Roles
 
-Four agents, each with a distinct responsibility and strict permission boundaries. No agent that writes code ever evaluates its own output.
+Three in-pipeline agents, each with a distinct responsibility and strict permission boundaries. No agent that writes code ever evaluates its own output.
 
 ### Scout
 
-The creative brain. Assesses the codebase through the lens of the goal and picks the single most impactful task for this cycle. Thinks like a solo technical founder — considers code quality, user experience, performance, security, missing features, architectural debt. Operates with the understanding that no human is watching. Applies an anti-overfitting check before committing to a task: "If this exact issue disappeared tomorrow, would the fix still be worthwhile?" If no, pick something more general.
+The creative brain. Assesses the codebase through the lens of the goal and picks the single most impactful task for this cycle. Thinks like a solo technical founder — considers code quality, user experience, performance, security, missing features, architectural debt. Operates with the understanding that no human is watching.
 
-**Permissions:** Read-only. Receives baseline test results from the orchestrator as context.
+Scout also owns **scope discipline**: the task must be small enough for a single Worker session. Scout defines what "done" looks like as a **binary, testable success criterion** — one sentence, ~12 words, pass/fail. This is the instrument the Gatekeeper evaluates against; fuzzy criteria produce fuzzy verdicts.
 
-### Planner
+Applies an anti-overfitting check before committing to a task: "If this exact issue disappeared tomorrow, would the fix still be worthwhile?" If no, pick something more general.
 
-Turns the Scout's task into a concrete implementation plan. If the task is too large for one cycle, scopes it down to the smallest shippable slice. Defines what "done" looks like as a **binary, testable success criterion** — one sentence, ~12 words, pass/fail. This is the instrument the Gatekeeper evaluates against; fuzzy criteria produce fuzzy verdicts.
-
-**Permissions:** Read-only.
+**Permissions:** Read-only. Receives baseline test results and summarized history from the orchestrator as context.
 
 ### Worker
 
-Executes the plan. Writes code, creates a git commit. Follows the plan — does not freelance beyond it. Can run tests during development as a fast feedback loop to self-correct before handing off. The orchestrator re-runs tests independently after — the Worker's test results are for its own iteration, not for the final verdict.
+Executes the Scout's task. Writes code, creates a git commit. Does not freelance beyond the task.
+
+Before writing, the Worker performs brief internal reasoning — list the files it will touch, search for callers of any symbol it will rename or change, then write. This is prompt-level expectation, not a separate role.
+
+Can run tests during development as a fast feedback loop to self-correct before handing off. The orchestrator re-runs tests independently after — the Worker's test results are for its own iteration, not for the final verdict.
 
 **Permissions:** Read + write + limited command execution. Write access filtered by protected paths.
 
 ### Gatekeeper
 
-The adversary. Critically evaluates the Worker's changes. Assumes the change is bad until proven otherwise. Checks for regressions by comparing post-work test results against the baseline. Never sees the Worker's self-assessment — only the diff and test results. Treats simplification as a positive signal — equal functionality with less complexity is a keep, not a no-op.
+The adversary. Critically evaluates the Worker's changes. Assumes the change is bad until proven otherwise. Checks for regressions by comparing post-work test results against the baseline. Never sees the Worker's self-assessment — only the diff, test results, and [diff-classifier](./decisions/002-diff-classifier.md) stats (code-vs-test line counts, assertion deltas). Treats simplification as a positive signal — equal functionality with less complexity is a keep, not a no-op. Treats test weakening concurrent with feature additions as suspect by default.
 
-**Permissions:** Read-only. Receives test results from the orchestrator.
+**Permissions:** Read-only. Receives test results and diff stats from the orchestrator.
 
 ### Retrospector (off-pipeline)
 
-A fifth agent that does **not** run as part of a cycle. Invoked manually via `npx evolving retrospect`. Reads the last N cycle log entries (default 20), clusters patterns across discards, crashes, and idles, and proposes edits to the agent prompts as a reviewable markdown artifact under `.evolving/retrospectives/`. Never writes to `.evolving/prompts/` — principle #4 holds. The human reviews and applies manually, closing the learning loop without breaching the separation of concerns between humans (who evolve prompts) and agents (who evolve the project).
+An off-pipeline agent, invoked manually via `npx evolving retrospect`. Reads the last N cycle log entries (default 20), clusters patterns across discards, crashes, and idles, and proposes edits to the agent prompts as a reviewable markdown artifact under `.evolving/retrospectives/`. Never writes to `.evolving/prompts/` — principle #4 holds. The human reviews and applies manually, closing the learning loop without breaching the separation of concerns between humans (who evolve prompts) and agents (who evolve the project).
 
 **Permissions:** Read-only. Reads `evolving.log.jsonl` and `.evolving/prompts/*.md`. Writes only to `.evolving/retrospectives/`, which the orchestrator handles — the agent returns a structured output, not direct file writes.
 
@@ -74,13 +76,15 @@ The orchestrator is plain TypeScript code (not an agent). It owns the pipeline, 
 
 **Key responsibilities:**
 
-- **Runs the pipeline:** Scout → Planner → Worker → Gatekeeper, sequentially.
+- **Runs the pipeline:** Scout → Worker → Gatekeeper, sequentially.
 - **Runs authoritative tests:** The orchestrator runs tests at two fixed points — baseline (start of cycle) and post-work (after Worker). These are the results the Gatekeeper sees. The Worker may also run tests during its phase for its own feedback loop, but those results are not passed to the Gatekeeper.
+- **Classifies the diff:** After the Worker phase, runs the deterministic [diff classifier](./decisions/002-diff-classifier.md) to produce code-vs-test line counts, assertion deltas, and test-deletion counts. Passes these stats to the Gatekeeper alongside the diff.
 - **Enforces boundaries:** Protected paths, file extensions, allowed commands, timeouts, token budgets — all enforced programmatically at the tool level, not by prompting agents to behave.
 - **Enforces coverage gating:** If coverage is below the configured threshold, the orchestrator injects a hard constraint forcing the Scout to pick test tasks. This is how the guardrail bootstraps itself.
-- **Manages git safety:** Creates a checkpoint at the start of each cycle. On discard or crash, resets to checkpoint. Only operates on the `evolving` branch. Never force-pushes, rebases, or touches main.
+- **Manages git safety:** Creates a checkpoint at the start of each cycle. On discard or crash, resets to checkpoint. Only operates on the configured `evolving/<tag>` branch (default `evolving/main`). Never force-pushes, rebases, or touches the user's main branch.
 - **Manages history:** Summarizes cycle history before passing to the Scout. Prevents context bloat. See [specification.md](./specification.md) §8 for the summarization strategy.
 - **Validates structured output:** Each agent must return output matching an expected schema. Malformed output = crash.
+- **Synthesizes `learnings` for crashes:** Every cycle log entry carries a `learnings` field (see [decisions/003](./decisions/003-unified-learnings-field.md)). Agents produce it for their own outcomes; the orchestrator produces it for crashes from the captured error and phase.
 
 ---
 
@@ -88,9 +92,9 @@ The orchestrator is plain TypeScript code (not an agent). It owns the pipeline, 
 
 ```
 1. STARTUP
-   ├── Acquire lock — abort if another instance is running
+   ├── Acquire lock — abort if another instance (same tag) is running
    ├── Parse and validate config
-   ├── Verify on evolving branch, clean git state
+   ├── Verify on evolving/<tag> branch, clean git state
    └── Enter loop
 
 2. CHECKPOINT — tag current HEAD as rollback point for this cycle
@@ -103,24 +107,23 @@ The orchestrator is plain TypeScript code (not an agent). It owns the pipeline, 
    ├── Explore codebase, pick one task
    └── If nothing to do → log idle, skip remaining phases. After repeated idle cycles, exit with warning.
 
-5. PLANNER PHASE
-   ├── Turn task into implementation plan
-   └── Orchestrator validates plan against boundaries
+5. WORKER PHASE
+   └── Execute task, commit to evolving/<tag> branch
 
-6. WORKER PHASE
-   └── Execute plan, commit to evolving branch
-
-7. POST-WORK TEST (orchestrator)
+6. POST-WORK TEST (orchestrator)
    └── Run tests again, collect results
 
+7. DIFF CLASSIFICATION (orchestrator)
+   └── Parse diff — produce code/test line counts, assertion deltas
+
 8. GATEKEEPER PHASE
-   └── Evaluate: keep or discard
+   └── Evaluate: keep or discard (sees diff + tests + classifier stats)
 
 9. RESOLUTION
-   ├── Keep → commit stays, log entry
-   ├── Discard → git reset to checkpoint, log entry
-   ├── Crash (any phase) → git reset to checkpoint, log entry
-   └── Idle (from step 3) → log entry, no git changes
+   ├── Keep → commit stays, log entry (with learnings)
+   ├── Discard → git reset to checkpoint, log entry (with learnings)
+   ├── Crash (any phase) → git reset to checkpoint, log entry (orchestrator-synthesized learnings)
+   └── Idle (from step 4) → log entry (with learnings), no git changes
 ```
 
 ---
@@ -145,9 +148,9 @@ This is orchestrator-enforced, not a suggestion. The guardrail is organic — no
 | File                     | Purpose                                                      | Git tracked?    |
 | ------------------------ | ------------------------------------------------------------ | --------------- |
 | `evolving.config.json`   | Goal, boundaries, safety settings — enforced by orchestrator | Yes             |
-| `.evolving/prompts/*.md` | System prompts per agent — human-editable "DNA"              | Yes             |
-| `evolving.log.jsonl`     | Append-only cycle history — includes per-cycle duration, tokens, test/coverage snapshots | No (gitignored) |
-| `.evolving/lock`         | Runtime lockfile                                             | No (gitignored) |
+| `.evolving/prompts/*.md` | System prompts per agent — human-editable "DNA". Under `.evolving/<tag>/prompts/` for non-default tags. | Yes             |
+| `evolving.log.jsonl`     | Append-only cycle history — one file per tag. Under `.evolving/<tag>/` for non-default tags. | No (gitignored) |
+| `.evolving/lock`         | Runtime lockfile, keyed per tag                              | No (gitignored) |
 | `.evolving/retrospectives/*.md` | Retrospector output — suggested prompt edits for human review | No (gitignored) |
 
 **What is NOT persisted:** Codebase analysis, agent conversation history, task backlogs, any derived state. If it's derivable, don't persist it.
@@ -168,7 +171,7 @@ All safety boundaries are programmatic. The orchestrator enforces them at the to
 - **Timeout** — process-level kill
 - **File deletion control** — `deleteFile` tool only exists when explicitly enabled in config
 - **Token budget** — per-cycle ceiling kills the cycle; cumulative lifetime cap stops the entire run
-- **Branch safety** — only operates on `evolving` branch, never touches main
+- **Branch safety** — only operates on the `evolving/<tag>` branch for the active tag; never touches the user's main branch
 - **No-progress limit** — if last N cycles produced no `keep`, the loop exits with a warning log
 
 ### Crash Recovery
@@ -186,21 +189,23 @@ Any failure at any phase — including test runner crashes — resets git to che
 ## 9. CLI Interface & Onboarding
 
 ```bash
-npx evolving init              # creates config, scaffolds prompts, checks out evolving branch
-npx evolving run               # runs indefinitely
-npx evolving run --once        # runs one cycle
-npx evolving history           # shows per-cycle outcomes, duration, tokens, coverage trend
-npx evolving retrospect        # analyze recent cycles, propose prompt edits for human review
-npx evolving merge             # interactive merge of evolving branch into main
+npx evolving init [--tag <name>]       # creates config, scaffolds prompts, checks out evolving/<tag> branch (default main)
+npx evolving run  [--tag <name>]       # runs indefinitely on the given tag
+npx evolving run --once [--tag <name>] # runs one cycle
+npx evolving history [--tag <name>]    # shows per-cycle outcomes, duration, tokens, coverage trend
+npx evolving retrospect [--tag <name>] # analyze recent cycles, propose prompt edits for human review
+npx evolving merge [--tag <name>]      # interactive merge of evolving/<tag> into the user's main branch
 ```
 
-**`evolving init`** is the user's first interaction. It walks through an interactive setup: define the goal and boundaries, choose the runtime backend, then scaffolds the config file and default agent prompts. It creates and checks out the `evolving` branch and makes the initial commit. From there, `evolving run` starts the loop.
+All commands default to `--tag main` when omitted. See [decisions/004](./decisions/004-tagged-branches-for-parallel-runs.md) for the parallel-run model.
 
-**`evolving history`** renders the cycle log as a table (cycle, status, duration, tokens, coverage before→after, task) with a summary footer (keep-rate, avg duration, cumulative tokens, coverage trend). This is the project's transparency surface — it shows what the agents actually did, at what cost, with what effect.
+**`evolving init`** is the user's first interaction. It walks through an interactive setup: define the goal and boundaries, choose the runtime backend, then scaffolds the config file and default agent prompts. It creates and checks out the `evolving/<tag>` branch and makes the initial commit. From there, `evolving run` starts the loop.
+
+**`evolving history`** renders the cycle log as a table (cycle, status, duration, tokens, coverage before→after, task) with a summary footer (keep-rate, avg duration, cumulative tokens, coverage trend) and ASCII sparklines for the same series over time. This is the project's transparency surface — it shows what the agents actually did, at what cost, with what effect.
 
 **`evolving retrospect`** is how the human closes the learning loop. It invokes the Retrospector on the last N cycles (default 20), which clusters failure patterns and emits a timestamped markdown file under `.evolving/retrospectives/` containing suggested edits to each agent's system prompt — rendered as unified diffs with rationale tied to log evidence. The human reviews and applies manually. Evolving never edits prompts on its own.
 
-**`evolving merge`** is how the human brings agent work back to main. It shows the diff, asks for confirmation, and performs the merge. The orchestrator never touches main on its own — if main advances while evolving is running, the human reconciles manually.
+**`evolving merge`** is how the human brings agent work back to their main branch. It shows the diff, asks for confirmation, and performs the merge. The orchestrator never touches the user's main branch on its own — if it advances while evolving is running, the human reconciles manually.
 
 ---
 
@@ -215,11 +220,10 @@ The agent runtime is a pluggable interface. For v1, the only backend is `claude-
 - **Multi-repo support** — evolving operates on a single repository.
 - **PR creation or code review integration** — the agent commits to a branch; the human decides how to integrate.
 - **Auto-deployment** — evolving never pushes to remote or triggers deploys.
-- **Multiple concurrent evolution streams** — one branch per repo for v1. Multiple streams via branch naming is a v2 concern.
 - **Cloud service / hosted mode** — v1 is a local CLI tool only.
 - **Multi-provider agent runtime** — v1 ships with `claude-cli` only. The interface supports future backends but they are not built yet.
 - **Autonomous prompt editing** — the Retrospector only *suggests* prompt edits; humans apply them. Automating this would collapse the human/agent separation of concerns that principle #4 relies on.
-- **`evolving finalize` (v2 candidate, not built).** Post-process a long evolving branch into a set of file-disjoint "clean" branches built from the merge-base, one per logical group — so `evolving merge` has reviewable PR-shaped units instead of dozens of tiny cycle commits. Named here so the idea isn't lost; design deferred.
+- **`evolving finalize` (v2 candidate, not built).** Post-process a long `evolving/<tag>` branch into a set of file-disjoint "clean" branches built from the merge-base, one per logical group — so `evolving merge` has reviewable PR-shaped units instead of dozens of tiny cycle commits. Named here so the idea isn't lost; design deferred.
 
 ---
 

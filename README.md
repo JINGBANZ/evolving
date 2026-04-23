@@ -10,7 +10,7 @@
 
 Everything is moving and progressing. Software iterates every second, drug research progresses every day, vehicle design evolves every year. **Evolving** harnesses AI agents to continuously iterate and improve a piece of software in the same way — one small, safe, measurable change at a time.
 
-It is a plug-and-play CLI that drops into any repository. You give it a broad goal ("improve code quality", "help attract more users", "add tests", "make the app faster") and it runs a loop that discovers, plans, executes, and gates one change per cycle. Kept cycles become git commits on an isolated `evolving` branch. Discarded or crashed cycles leave no trace. The human merges when ready.
+It is a plug-and-play CLI that drops into any repository. You give it a broad goal ("improve code quality", "help attract more users", "add tests", "make the app faster") and it runs a loop that discovers, executes, and gates one change per cycle. Kept cycles become git commits on an isolated `evolving/<tag>` branch. Discarded or crashed cycles leave no trace. The human merges when ready.
 
 ## The core loop
 
@@ -18,7 +18,7 @@ It is a plug-and-play CLI that drops into any repository. You give it a broad go
 ┌─────────────────────────────────────────────────┐
 │                   One Cycle                     │
 │                                                 │
-│   Scout → Planner → Worker → Gatekeeper         │
+│        Scout → Worker → Gatekeeper              │
 │                                                 │
 │   Input: goal + history     Output: keep/discard│
 └─────────────────────────────────────────────────┘
@@ -30,27 +30,28 @@ The pipeline is **forward-only**. If something goes wrong, the cycle completes (
 
 ## The agents
 
-Four in-pipeline agents with strict, non-overlapping roles. **No agent that writes code ever evaluates its own output.**
+Three in-pipeline agents with strict, non-overlapping roles. **No agent that writes code ever evaluates its own output.**
 
-- **Scout** — read-only. Picks the single highest-impact task for this cycle. Thinks like a senior founder with ownership.
-- **Planner** — read-only. Turns the task into a concrete plan and defines a binary, testable success criterion (≤12 words, pass/fail).
-- **Worker** — read + write. Executes the plan, makes one commit. Does not freelance.
-- **Gatekeeper** — read-only. The adversary. Evaluates the diff against tests and the success criterion. Treats simplification as a positive outcome. Never sees the Worker's self-assessment.
+- **Scout** — read-only. Picks the single highest-impact task for this cycle, scopes it to fit one Worker session, and defines a binary, testable success criterion (≤12 words, pass/fail). Thinks like a senior founder with ownership.
+- **Worker** — read + write. Executes the task, makes one commit. Does brief pre-write reasoning (list files it will touch, search for callers) before editing.
+- **Gatekeeper** — read-only. The adversary. Evaluates the diff against tests, the success criterion, and diff-classifier stats that flag test-weakening. Treats simplification as a positive outcome. Never sees the Worker's self-assessment.
 
-A fifth agent, **Retrospector**, runs only on demand (`evolving retrospect`) and proposes edits to the agent prompts based on log patterns. It never modifies prompts on its own — humans apply suggestions manually.
+An off-pipeline agent, **Retrospector**, runs only on demand (`evolving retrospect`) and proposes edits to the agent prompts based on log patterns. It never modifies prompts on its own — humans apply suggestions manually.
 
 ## Quick start
 
 ```bash
-npx evolving init              # create config, scaffold prompts, check out evolving branch
-npx evolving run               # run the loop indefinitely
-npx evolving run --once        # run a single cycle
-npx evolving history           # show per-cycle outcomes, duration, tokens, coverage trend
-npx evolving retrospect        # analyze recent cycles, propose prompt edits for human review
-npx evolving merge             # interactive merge of the evolving branch into main
+npx evolving init [--tag <name>]       # create config, scaffold prompts, check out evolving/<tag> (default main)
+npx evolving run  [--tag <name>]       # run the loop indefinitely on the given tag
+npx evolving run --once [--tag <name>] # run a single cycle
+npx evolving history [--tag <name>]    # show per-cycle outcomes, duration, tokens, coverage trend
+npx evolving retrospect [--tag <name>] # analyze recent cycles, propose prompt edits for human review
+npx evolving merge [--tag <name>]      # interactive merge of evolving/<tag> into your main branch
 ```
 
-`evolving init` walks you through setting the goal, boundaries, and runtime backend, then scaffolds everything on a new `evolving` branch. `evolving run` starts the loop. `evolving merge` is how you bring agent work back to main — the orchestrator never touches main on its own.
+`evolving init` walks you through setting the goal, boundaries, and runtime backend, then scaffolds everything on a new `evolving/<tag>` branch (tag defaults to `main`). `evolving run` starts the loop. `evolving merge` is how you bring agent work back — the orchestrator never touches your main branch on its own.
+
+Multiple tags can run concurrently on the same repo for A/B prompt experiments or parallel goals. See [decisions/004](wiki/decisions/004-tagged-branches-for-parallel-runs.md).
 
 ## Bootstrapping on a project with zero tests
 
@@ -66,7 +67,8 @@ All safety boundaries are enforced programmatically — at the tool level, not b
 - **Command whitelist** uses exact match; compound commands (`;`, `&&`, `||`, pipes, backticks) are always rejected.
 - **File deletion** is off unless explicitly enabled.
 - **Token budgets** — per-cycle ceiling and a lifetime cap.
-- **Branch safety** — only operates on the `evolving` branch, never touches main, never force-pushes, rebases, or amends.
+- **Branch safety** — only operates on the configured `evolving/<tag>` branch, never touches your main branch, never force-pushes, rebases, or amends.
+- **Test-integrity guard** — a deterministic diff classifier runs before the Gatekeeper and flags cycles where tests were weakened in the same commit as feature code.
 - **No-progress limit** — exits with a warning if too many cycles pass without a keep.
 
 Quality rules (simplification bias, binary criteria, anti-overfitting) are enforced a different way — the Gatekeeper is an adversarial reviewer and rejects work that violates them. Safety failures corrupt state; quality failures cost a cycle. The mechanism matches the blast radius.

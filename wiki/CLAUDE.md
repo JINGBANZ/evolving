@@ -53,6 +53,24 @@ If you can't write at least three meaningful sentences about a topic, don't crea
 
 If `architecture.md` describes principle #5 and `specification.md` needs to refer to it, **link to it** — don't restate it. Duplication causes drift: when one copy updates and the other doesn't, the wiki lies.
 
+### 7. Write in the present. Don't narrate refactors.
+
+The wiki describes the system *as it is now*, not *how it got here*. After a refactor, the core pages should read as if the removed concept never existed. A fresh reader should not be able to tell whether a concept was removed yesterday or never existed.
+
+Anti-patterns to delete on sight in `architecture.md`, `specification.md`, `README.md`, and the root `CLAUDE.md`:
+
+- "X was removed — see ADR NNN."
+- "The original design had Y; we now do Z."
+- `~~struck-through~~` items in any list.
+- "Previously…", "No longer…", "Used to be…", "Replaced by…" framing.
+- A non-goal bullet whose removal would be the news ("No multi-tag runs — v2 only" after multi-tag ships). Just delete the line.
+
+History belongs in the git log and in ADRs (especially their Context sections). ADRs are the one exception to this convention — narration of "what changed and why" is precisely what they're for.
+
+**On ADR cross-links from core pages.** This rule does *not* contradict Convention #6. A link to an ADR is legitimate when it points at the *why* behind a currently-true statement — the surrounding prose already makes sense without clicking through. A link is a tombstone when the prose only makes sense as a reference to the removed concept.
+
+Discriminator: delete the link and re-read the paragraph. If it reads as normal present-tense description, the link was a legitimate rationale reference. If it now reads as dangling or evasive, the link was carrying the narration and the paragraph still needs rewriting.
+
 ## Wiki health (aspirational)
 
 As the project grows, these become worth enforcing:

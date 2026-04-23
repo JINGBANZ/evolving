@@ -14,27 +14,32 @@ Each agent must return output matching these schemas. Schemas are defined with [
 The JSON Schema exported from each Zod schema is injected into the corresponding agent's system prompt, so agents are given the explicit grammar rather than a prose description. This meaningfully improves reliability — agents follow schemas better than they follow English.
 
 ```typescript
-// Scout
-interface ScoutOutput {
-  what: string          // concise task title
-  why: string           // why this is the highest-impact task right now
-  where: string[]       // relevant file paths or areas
+// Scout — discriminated union. The Scout either proposes a task or declares idle.
+type ScoutOutput = ScoutTaskOutput | ScoutIdleOutput
+
+interface ScoutTaskOutput {
+  kind: "task"
+  what: string             // concise task title
+  why: string              // why this is the highest-impact task right now
+  where: string[]          // relevant file paths or areas the Worker should touch
   successCriteria: string  // binary, testable. One sentence, ≤12 words. Pass/fail when read back.
+  scopeJustification: string  // one sentence: why this fits a single Worker session
   generalizable: boolean   // anti-overfitting: "if this exact issue disappeared, would the fix still be worthwhile?"
+                           // If the Scout would set this to false, it must return `kind: "idle"` instead —
+                           // the orchestrator never receives `kind: "task"` with `generalizable: false`.
 }
 
-// Planner
-interface PlannerOutput {
-  steps: string[]       // ordered implementation steps
-  filesToModify: string[]  // files the Worker will touch
-  successCriteria: string  // binary, testable. One sentence, ≤12 words. The Gatekeeper evaluates against this verbatim.
-  riskAssessment: string   // what could go wrong
+interface ScoutIdleOutput {
+  kind: "idle"
+  learnings: string        // one sentence explaining why nothing surfaced this cycle, for the next Scout.
+                           // Required — this is the learnings field on the resulting IdleEntry.
 }
 
 // Worker
 interface WorkerOutput {
   commitHash: string    // the git commit created
-  notes: string         // short description of what was done
+  notes: string         // short description of what was done; the Gatekeeper reads this
+                        // when evaluating diff classifier signals (e.g., justifying test edits)
 }
 
 // Gatekeeper
@@ -42,17 +47,19 @@ interface GatekeeperOutput {
   status: "keep" | "discard"
   reason: string        // detailed justification
   simplification: boolean  // true if the change reduces complexity without regressing functionality
-  learnings?: string    // on discard only: one-to-two-sentence structured note on what this
-                        // attempt taught us, written for the next cycle's Scout. Optional on
-                        // keep (the commit itself is the lesson).
+  learnings: string     // one to two sentences, written for the next cycle's Scout. On keep:
+                        // what worked and where else it may apply. On discard: what failed
+                        // and what a different approach might look like. See
+                        // decisions/003-unified-learnings-field.md — required on every outcome
+                        // the Gatekeeper produces.
 }
 ```
 
-**Edge case — empty Worker diff:** If the Worker determines the plan is already satisfied or produces no meaningful changes, it must still create a commit with a message explaining why. The Gatekeeper will see an empty diff and can decide to discard.
+**Edge case — empty Worker diff:** If the Worker determines the task is already satisfied or produces no meaningful changes, it must still create a commit with a message explaining why. The Gatekeeper will see an empty diff and can decide to discard.
 
 ### Scout Anti-Overfitting Check
 
-The Scout must set `generalizable: true` before proposing a task. The self-check: "If this exact issue disappeared tomorrow, would the fix still be worthwhile?" Tasks that are hyper-specific to one edge case, or that micro-optimize without broader benefit, should be deprioritized in favor of changes that improve the codebase structurally. The orchestrator enforces this — if `generalizable` is `false`, the task is logged as `idle` and the cycle skips.
+The Scout must set `generalizable: true` before proposing a task. The self-check: "If this exact issue disappeared tomorrow, would the fix still be worthwhile?" Tasks that are hyper-specific to one edge case, or that micro-optimize without broader benefit, should be deprioritized in favor of changes that improve the codebase structurally. The Scout's system prompt enforces this: if the candidate task would have `generalizable: false`, the Scout must instead return `{ kind: "idle", learnings }` — the `kind: "task"` variant's schema requires `generalizable: true` by construction.
 
 ### Gatekeeper Simplicity Evaluation
 
@@ -60,11 +67,11 @@ The Gatekeeper sets `simplification: true` when a change reduces code complexity
 
 ### Success Criteria: Binary and Short
 
-Both `ScoutOutput.successCriteria` and `PlannerOutput.successCriteria` must be binary, testable, one sentence, and ≤12 words. This is a **quality rule enforced by the Gatekeeper**, not a programmatic schema check — see [architecture.md](./architecture.md) §12 principle #5. The intent is clarity of purpose at the articulation layer: the Worker executes against a sharp target, and the Gatekeeper evaluates against the same string verbatim. Fuzzy criteria are the most common cause of ambiguous verdicts.
+`ScoutTaskOutput.successCriteria` must be binary, testable, one sentence, and ≤12 words. This is a **quality rule enforced by the Gatekeeper**, not a programmatic schema check — see [architecture.md](./architecture.md) §12 principle #5. The intent is clarity of purpose at the articulation layer: the Worker executes against a sharp target, and the Gatekeeper evaluates against the same string verbatim. Fuzzy criteria are the most common cause of ambiguous verdicts.
 
 Enforcement is two-point:
-1. The **Planner's system prompt** states the rule as a hard requirement, with good/bad examples (see §14).
-2. The **Gatekeeper's system prompt** includes a criterion-check step *before* diff evaluation: if `successCriteria` is not binary and testable, discard with reason `non-binary success criterion` and stop. This produces a distinct signal in the log that the Retrospector can cluster on and use to suggest Planner-prompt edits.
+1. The **Scout's system prompt** states the rule as a hard requirement, with good/bad examples (see §14).
+2. The **Gatekeeper's system prompt** includes a criterion-check step *before* diff evaluation: if `successCriteria` is not binary and testable, discard with reason `non-binary success criterion` and stop. This produces a distinct signal in the log that the Retrospector can cluster on and use to suggest Scout-prompt edits.
 
 Examples:
 - ✅ "All auth routes return 401 for missing tokens."
@@ -85,7 +92,7 @@ interface RetrospectorOutput {
     cycles: number[]                 // cycle numbers cited as evidence
   }>
   suggestions: Array<{
-    promptFile: "scout" | "planner" | "worker" | "gatekeeper"
+    promptFile: "scout" | "worker" | "gatekeeper"
     diff: string                     // unified diff against the current prompt file
     rationale: string                // one line tying the edit to a pattern above
   }>
@@ -130,7 +137,6 @@ Shells out to the `claude` CLI with `--system-prompt`, `--allowedTools`, etc. Us
 ```typescript
 const toolsets = {
   scout:         [readFile, searchFiles, listFiles],
-  planner:       [readFile, searchFiles, listFiles],
   worker:        [readFile, writeFile, searchFiles, listFiles, runCommand],
   gatekeeper:    [readFile, searchFiles, listFiles],
   retrospector:  [readLog, readFile],  // readLog returns structured JSONL entries;
@@ -193,7 +199,7 @@ The Worker is the only multi-turn agent in the pipeline, so it is the only phase
 - Defaults: window 4, trip at 3 consecutive identical signatures.
 - The wall-clock timeout (§7) and token budget are the fallbacks; the detector is the *fast* trip for the common failure mode. A tight loop is caught in ~3 turns instead of ~40.
 
-The crash reason `loop-detected` is a distinct log signal the Retrospector can cluster on — recurring loops usually indicate a Planner prompt that's producing ambiguous or impossible tasks.
+The crash reason `loop-detected` is a distinct log signal the Retrospector can cluster on — recurring loops usually indicate a Scout prompt that's producing ambiguous or impossible tasks, or a Worker prompt that's weak on pre-write reasoning.
 
 ---
 
@@ -223,7 +229,6 @@ interface CycleEntryBase {
   duration_s: number           // wall-clock time for entire cycle
   tokens: {                    // per-agent token usage (0 for agents that didn't run)
     scout: number
-    planner: number
     worker: number
     gatekeeper: number
   }
@@ -231,6 +236,10 @@ interface CycleEntryBase {
     baseline?: TestSnapshot    // always present unless crash happened during baseline itself
     postWork?: TestSnapshot    // present when the Worker phase completed
   }
+  learnings: string            // one to two sentences, written for the next cycle's Scout.
+                               // Required on every entry type. See decisions/003-unified-learnings-field.md
+                               // — producers: Gatekeeper for keep/discard, Scout for idle,
+                               // orchestrator-synthesized for crash.
 }
 
 interface TestSnapshot {
@@ -244,27 +253,43 @@ interface KeepEntry extends CycleEntryBase {
   status: "keep"
   commit: string               // git commit hash
   task: string                 // task title from Scout
-  description: string          // what the Worker did
+  description: string          // factual record of what the Worker did (from WorkerOutput.notes).
+                               // Distinct from `learnings`: description answers "what happened";
+                               // learnings answers "what should the next Scout take from it."
+  diffStats: DiffStats         // from the orchestrator diff classifier
 }
 
 interface DiscardEntry extends CycleEntryBase {
   status: "discard"
   task: string
   reason: string               // why the Gatekeeper rejected
-  learnings?: string           // carried over from GatekeeperOutput.learnings — the durable lesson
-                               // from this attempt. On discard the diff is thrown away, so this is
-                               // the only memory of what was tried. Future Scouts read this.
+  diffStats: DiffStats         // preserved so the Retrospector can correlate discards with
+                               // diff shape (e.g., test-weakening patterns)
 }
 
 interface CrashEntry extends CycleEntryBase {
   status: "crash"
   task: string | null          // null if crash happened before Scout produced a task
-  phase: "baseline" | "scout" | "planner" | "worker" | "test" | "gatekeeper"
+  phase: "baseline" | "scout" | "worker" | "test" | "diff-classifier" | "gatekeeper"
   error: string
 }
 
 interface IdleEntry extends CycleEntryBase {
   status: "idle"
+}
+
+// Produced by the orchestrator's diff classifier after the Worker phase.
+// See decisions/002-diff-classifier.md.
+interface DiffStats {
+  codeFilesChanged: string[]
+  testFilesChanged: string[]
+  codeLinesAdded: number
+  codeLinesRemoved: number
+  testLinesAdded: number
+  testLinesRemoved: number
+  assertionsAdded: number
+  assertionsRemoved: number
+  testsDeleted: number
 }
 
 type CycleEntry = KeepEntry | DiscardEntry | CrashEntry | IdleEntry
@@ -277,7 +302,7 @@ type CycleEntry = KeepEntry | DiscardEntry | CrashEntry | IdleEntry
 ```typescript
 async function runCycle(config: Config, history: CycleEntry[]): Promise<void> {
   const checkpoint = getCurrentCommitHash()
-  let task: ScoutOutput | null = null
+  let task: ScoutTaskOutput | null = null
   let phase: string = "baseline"
 
   try {
@@ -291,79 +316,108 @@ async function runCycle(config: Config, history: CycleEntry[]): Promise<void> {
       : "Coverage is below threshold. You MUST pick a task that adds tests."
 
     phase = "scout"
-    task = await runAgent("scout", {
+    const scoutResult: ScoutOutput = await runAgent("scout", {
       goal: config.goal,
       history: summarizeHistory(history),
       baseline,
       constraint: scoutConstraint,
     })
 
-    if (task === null) {
-      appendLog({ status: "idle", ... })
+    if (scoutResult.kind === "idle") {
+      appendLog({ status: "idle", learnings: scoutResult.learnings, ... })
       return
     }
-
-    phase = "planner"
-    const plan = await runAgent("planner", { task })
-
-    // Validate plan: are target files outside protected paths?
-    validatePlanPaths(plan.filesToModify, config.boundaries.protectedPaths)
+    task = scoutResult  // narrowed to ScoutTaskOutput
 
     phase = "worker"
-    await runAgent("worker", { plan })
-    // Worker's commit step uses a path-scoped add — `git add <filesToModify...>`,
+    const workerOutput = await runAgent("worker", { task })
+    // Worker's commit step uses a path-scoped add — `git add <task.where...>`,
     // NEVER `git add -A` / `git add .`. This keeps accidental untracked files
     // (editor scratch, `.env`, build artifacts) out of the cycle commit.
-    // Writes to paths outside `plan.filesToModify` are already rejected at the
-    // tool layer, so the allowlist and the plan stay consistent.
+    // Writes to paths outside the tracked set are rejected at the tool layer
+    // only if they hit a protected path; otherwise the Worker may touch files
+    // beyond `task.where` and the Gatekeeper sees this via DiffStats.
 
     // Orchestrator runs authoritative tests — Worker may have run tests too, but these are the official results
     phase = "test"
     const testResults = await runTests(config.testing.command)
 
+    phase = "diff-classifier"
+    const diffStats = classifyDiff(
+      getDiff(checkpoint),
+      config.boundaries.testFilePatterns,
+    )
+
     phase = "gatekeeper"
     const verdict = await runAgent("gatekeeper", {
-      plan,
+      task,
       diff: getDiff(checkpoint),
+      diffStats,
+      workerNotes: workerOutput.notes,
       testResults,
       baseline,
     })
 
     if (verdict.status === "keep") {
-      appendLog({ status: "keep", commit: getCurrentCommitHash(), task: task.what, ... })
+      appendLog({
+        status: "keep",
+        commit: getCurrentCommitHash(),
+        task: task.what,
+        description: workerOutput.notes,
+        diffStats,
+        learnings: verdict.learnings,
+        ...
+      })
     } else {
       gitResetTo(checkpoint)
       appendLog({
         status: "discard",
         task: task.what,
         reason: verdict.reason,
+        diffStats,
         learnings: verdict.learnings,  // durable lesson from the attempt
         ...
       })
     }
   } catch (error) {
     gitResetTo(checkpoint)
-    appendLog({ status: "crash", task: task?.what ?? null, phase, error: error.message, ... })
+    appendLog({
+      status: "crash",
+      task: task?.what ?? null,
+      phase,
+      error: error.message,
+      learnings: synthesizeCrashLearnings(phase, error),
+      ...
+    })
   }
 }
 ```
 
 **`gitResetTo(checkpoint)` scope.** Implemented as `git reset --hard <checkpoint>` — restores all tracked files to the checkpoint state. It **must not** call `git clean -fd` or any variant that removes untracked files. Rationale: the user's own uncommitted work (editor tabs, scratch notes, local configs) lives outside evolving's tracked paths; a cycle's failure must not destroy it. Tracked-file reversion is sufficient because the Worker's writes are all to tracked paths (enforced by `writeFile` + the path-scoped commit above). The lockfile, log, and anything under `.evolving/` that's gitignored also survives unchanged.
 
+**`synthesizeCrashLearnings(phase, error)`.** Deterministic sentence generator keyed on `phase` and error shape. One sentence, short, specific, actionable. See [decisions/003](./decisions/003-unified-learnings-field.md).
+
+Shape per phase:
+- `baseline` / `test`: `"Test runner crashed with <error summary> — the project's own test setup is broken; a human should fix before further cycles can be judged."`
+- `scout`: `"Scout produced malformed output (<error>) — prompt may need a schema-reminder clause."`
+- `worker`: `"Worker phase <timed out | exceeded token budget | hit loop detector> — task was likely too large or stuck; next Scout should narrow scope."` Or for tool-layer rejections: `"writeFile rejected '<path>' as a protected path — respect boundaries.protectedPaths when proposing edits."`
+- `diff-classifier`: `"Diff classifier failed to parse the unified diff (<error>) — likely a novel file-type; testFilePatterns or the parser needs an update."`
+- `gatekeeper`: `"Gatekeeper produced malformed output (<error>) — prompt may need tightening around GatekeeperOutput schema."`
+
 ---
 
 ## 7. Time Budget Allocation (defaults)
 
-| Phase         | Budget     | Rationale                                 |
-|---------------|------------|-------------------------------------------|
-| Baseline test | not capped | Depends on test suite — measured, not budgeted |
-| Scout         | 2 min      | Reading + reasoning, no writing           |
-| Planner       | 2 min      | Reading + planning, no writing            |
-| Worker        | 8 min      | Bulk of the work — writing code           |
-| Post-work test| not capped | Same test suite as baseline               |
-| Gatekeeper    | 3 min      | Reading diff, evaluating test results     |
+| Phase            | Budget     | Rationale                                 |
+|------------------|------------|-------------------------------------------|
+| Baseline test    | not capped | Depends on test suite — measured, not budgeted |
+| Scout            | 3 min      | Reading + reasoning + scope decision, no writing |
+| Worker           | 9 min      | Bulk of the work — writing code           |
+| Post-work test   | not capped | Same test suite as baseline               |
+| Diff classifier  | not capped | Deterministic, runs in milliseconds       |
+| Gatekeeper       | 3 min      | Reading diff + stats, evaluating test results |
 
-Agent phases share the 15-minute budget. Test execution is outside the budget — it's a fixed cost of the project's test suite, not the agent's work.
+**How the budgets are enforced.** Each `timeBudget.<phase>` entry is a **hard per-phase wall-clock cap**: the orchestrator kills the agent process when its phase exceeds the budget, resolves the cycle as `crash` with `phase: <name>`, and moves on. `runtime.timeoutMinutes` is the **whole-cycle cap** (agent phases + tests + classifier); a cycle that somehow outruns the sum of its per-phase budgets (e.g., a pathological test suite) still gets killed by the outer cap. The [Worker loop detector](#worker-loop-detector) is a faster tripwire inside the Worker budget — it catches tight loops in ~3 turns instead of waiting 9 minutes.
 
 ---
 
@@ -371,9 +425,9 @@ Agent phases share the 15-minute budget. Test execution is outside the budget �
 
 The cycle history (`evolving.log.jsonl`) can grow large over many cycles. The orchestrator summarizes it before passing to the Scout:
 
-- **Last 20 entries:** passed in full, **including the `learnings` field on every DiscardEntry**. Discards are where memory is thin (the diff is gone), so the Scout reads these learnings verbatim to avoid re-proposing failed approaches.
-- **Older entries:** compressed to a summary — counts by status, list of kept task titles, list of tasks that were discarded twice (so Scout knows what to avoid). Discarded-entry learnings older than the 20-entry window are condensed into a bulleted "things that didn't work" list in the summary.
-- **If even the summary exceeds a token threshold** (configurable, default 4000 tokens): truncate oldest summaries first. The "things that didn't work" list is preserved preferentially — it is the highest-signal-per-token part of the history.
+- **Last 20 entries:** passed in full, **including the `learnings` field on every entry** (keep, discard, crash, idle — see [decisions/003](./decisions/003-unified-learnings-field.md)). This is the primary narrative memory — every cycle contributes one directed lesson for the next Scout.
+- **Older entries:** compressed to a summary — counts by status, list of kept task titles, list of tasks that were discarded twice (so Scout knows what to avoid), and a bulleted "things to remember" list drawn from the `learnings` of older cycles (mixing discards, keeps, and crashes — whichever produced reusable lessons).
+- **If even the summary exceeds a token threshold** (configurable, default 4000 tokens): truncate oldest summaries first. The "things to remember" list is preserved preferentially — it is the highest-signal-per-token part of the history.
 
 The Scout never reads the raw log file directly. The orchestrator always mediates.
 
@@ -381,11 +435,11 @@ The Scout never reads the raw log file directly. The orchestrator always mediate
 
 ## 9. Concurrency & Locking
 
-Only one evolving process can run per repository at a time.
+Only one evolving process can run **per tag** per repository at a time. Different tags can run in parallel (see [decisions/004](./decisions/004-tagged-branches-for-parallel-runs.md)).
 
-- On startup, the orchestrator creates `.evolving/lock` containing `{ pid, startedAt }`.
+- On startup, the orchestrator creates the lockfile at `.evolving/lock` (for the default `main` tag) or `.evolving/<tag>/lock` (for non-default tags), containing `{ pid, startedAt, tag }`.
 - On exit (clean or crash), the lock is removed. The orchestrator registers `SIGINT` and `SIGTERM` handlers that: (1) reset git to the current cycle's checkpoint if a Worker phase is in progress, (2) remove the lock file, (3) exit cleanly.
-- If a lock exists at startup: check if the PID is still alive. If yes, refuse to start. If the process is dead (stale lock), remove it and proceed with a warning.
+- If a lock exists at startup: check if the PID is still alive. If yes, refuse to start with that tag. If the process is dead (stale lock), remove it and proceed with a warning.
 
 ---
 
@@ -399,7 +453,13 @@ Only one evolving process can run per repository at a time.
     "protectedPaths": ["database/migrations/", "src/auth/", "src/api/contracts/"],
     "allowedFileExtensions": [".ts", ".tsx", ".js", ".jsx", ".json", ".css"],
     "allowDelete": false,
-    "allowedCommands": ["npm run lint", "npm run build"]
+    "allowedCommands": ["npm run lint", "npm run build"],
+    "testFilePatterns": [
+      "**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts",
+      "**/*.test.js", "**/*.test.jsx", "**/*.spec.js",
+      "**/*_test.py", "**/test_*.py",
+      "tests/**", "test/**", "__tests__/**"
+    ]
   },
   "testing": {
     "command": "npm test -- --coverage",
@@ -409,9 +469,8 @@ Only one evolving process can run per repository at a time.
     "backend": "claude-cli",
     "timeoutMinutes": 15,
     "timeBudget": {
-      "scout": 2,
-      "planner": 2,
-      "worker": 8,
+      "scout": 3,
+      "worker": 9,
       "gatekeeper": 3
     }
   },
@@ -426,6 +485,8 @@ Only one evolving process can run per repository at a time.
 }
 ```
 
+`boundaries.testFilePatterns` is consumed by the [diff classifier](./decisions/002-diff-classifier.md) to separate code changes from test changes. Language-specific assertion regexes are built in per detected language and not configurable from this file.
+
 ### Enforcement Model
 
 | What                      | Enforced by          | How                                              |
@@ -439,7 +500,8 @@ Only one evolving process can run per repository at a time.
 | File deletion             | Orchestrator (tool)  | `deleteFile` tool absent when `allowDelete: false` |
 | Token budget              | Orchestrator         | Kills cycle if token ceiling exceeded             |
 | No-progress limit         | Orchestrator         | Exits loop with warning if last N cycles produced no `keep` |
-| Branch safety             | Orchestrator         | Verifies `evolving` branch before and after each phase |
+| Branch safety             | Orchestrator         | Verifies `evolving/<tag>` branch before and after each phase |
+| Test-weakening guard      | Orchestrator (diff classifier) + Gatekeeper prompt | Classifier produces `DiffStats`; Gatekeeper treats `assertionsRemoved > 0` or `testsDeleted > 0` alongside added code as suspect. |
 | Goal                      | Agent prompt         | Injected into Scout's system prompt               |
 
 ### `allowDelete` Enforcement
@@ -463,38 +525,59 @@ Layer 1 is the last line of defense. Anything that could corrupt the repo or byp
 
 ## 11. Init Phase Details
 
-### `evolving init`
+### `evolving init [--tag <name>]`
 
-1. Creates the `evolving` branch from current HEAD.
-2. If an `evolving` branch already exists, prompts: resume from existing branch, or create a new branch with a suffix (e.g., `evolving-2`).
-3. Generates `evolving.config.json` via interactive prompts (goal, boundaries, runtime backend).
-4. Scaffolds `.evolving/prompts/` with default agent system prompts.
-5. Adds `evolving.log.jsonl`, `.evolving/lock`, and `.evolving/retrospectives/` to `.gitignore`.
-6. Commits this setup as the first commit on the evolving branch.
+1. Determines the tag (defaults to `main`) and the target branch (`evolving/<tag>`).
+2. Creates the `evolving/<tag>` branch from current HEAD. If the branch already exists, prompts: resume, or pick a different tag.
+3. Generates `evolving.config.json` via interactive prompts (goal, boundaries, runtime backend) — only on first-ever init for this repo; subsequent tag inits reuse the existing config unless `--reinit` is passed.
+4. Scaffolds the prompts directory with default agent system prompts:
+   - For tag `main`: `.evolving/prompts/`
+   - For any other tag: `.evolving/<tag>/prompts/`
+5. Adds `evolving.log.jsonl`, `.evolving/lock`, `.evolving/<tag>/`, and `.evolving/retrospectives/` to `.gitignore`.
+6. Commits this setup as the first commit on the branch.
 
 ### File Layout
 
+Default tag (`main`) — flat layout:
+
 ```
 project/
-├── evolving.config.json      # enforced by orchestrator: goal, boundaries, settings
-├── evolving.log.jsonl        # append-only cycle history (gitignored)
+├── evolving.config.json      # shared across tags: goal, boundaries, settings
+├── evolving.log.jsonl        # append-only cycle history for tag 'main' (gitignored)
 └── .evolving/
-    ├── lock                  # runtime lockfile (gitignored)
-    ├── prompts/              # system prompts per agent role (human-editable)
+    ├── lock                  # runtime lockfile for tag 'main' (gitignored)
+    ├── prompts/              # system prompts for tag 'main' (human-editable)
     │   ├── scout.md
-    │   ├── planner.md
     │   ├── worker.md
     │   ├── gatekeeper.md
     │   └── retrospector.md
-    └── retrospectives/       # Retrospector output, timestamped markdown (gitignored)
+    └── retrospectives/       # Retrospector output for tag 'main' (gitignored)
         └── 2026-04-23T14-22-01Z.md
+```
+
+Non-default tag (e.g. `perf`) — namespaced under `.evolving/<tag>/`:
+
+```
+project/
+├── evolving.config.json      # shared across tags
+└── .evolving/
+    ├── prompts/ …            # tag 'main' state (unchanged)
+    └── perf/
+        ├── lock
+        ├── evolving.log.jsonl
+        ├── prompts/
+        │   ├── scout.md
+        │   ├── worker.md
+        │   ├── gatekeeper.md
+        │   └── retrospector.md
+        └── retrospectives/
 ```
 
 ---
 
 ## 12. `evolving history` Output
 
-Reads `evolving.log.jsonl` and prints a transparency table followed by a summary footer. This is the primary surface for answering "what did the agents do, at what cost, with what effect?"
+Reads `evolving.log.jsonl` and prints a transparency table followed by a summary footer and sparklines. This is the primary surface for answering "what did the agents do, at what cost, with what effect?"
 
 **Row format (one per cycle):**
 
@@ -507,12 +590,16 @@ Cycle  Status   Duration  Tokens  Coverage  Task
   44   idle      0m 08s      3k   79        —
 ```
 
-**Summary footer:**
+**Summary footer + sparklines:**
 
 ```
 20 cycles shown · keeps 9 · discards 7 · crashes 3 · idles 1
 keep rate 45% · avg duration 5m 21s · cumulative tokens 612k
 coverage trend 62 → 79 (+17)
+
+coverage   ▁▂▃▃▄▅▅▆▆▇▇▇
+keep-rate  ▂▁▃▄▄▅▅▆▆▆▇▇
+tokens/cy  ▂▃▂▄▃▄▅▅▄▆▅▇
 ```
 
 **Rules:**
@@ -520,7 +607,9 @@ coverage trend 62 → 79 (+17)
 - Coverage column shows `before → after` for `keep`/`discard`; just `before` for `idle`; `—` if no baseline ran (crash before baseline).
 - Tokens are summed across agents per cycle; the detailed breakdown is in the raw log.
 - Task column is the Scout's `what` for keep/discard, `null` for idle, and a parenthesized error summary for crash.
+- Sparklines use Unicode block characters; each char covers an equal-sized window of the shown range.
 - Default shows the last 50 cycles; `--all` shows everything; `--since <cycle>` filters from a cycle number.
+- `--tag <name>` selects which tag's log to read (default `main`). Cross-tag comparison is not supported in v1.
 
 ---
 
@@ -554,36 +643,35 @@ The Retrospector's tool permission set excludes `writeFile`, so it cannot modify
 ### `scout.md` must include
 
 - A runtime slot for the project goal (injected by the orchestrator — not baked in).
-- The anti-overfitting self-check: *"If this exact issue disappeared tomorrow, would the fix still be worthwhile?"* Must set `generalizable` accordingly.
-- The binary-success-criteria rule with the examples from §1.
-- The `ScoutOutput` schema contract.
-
-### `planner.md` must include
-
-- The smallest-shippable-slice directive: if the task cannot fit one cycle, scope it down.
+- **Scope discipline as a hard rule**: the proposed task must fit a single Worker session (default 9-minute budget). Scout must produce `scopeJustification` — one sentence explaining why. If no small-enough task exists, return `{ kind: "idle", learnings }` instead.
+- The anti-overfitting self-check: *"If this exact issue disappeared tomorrow, would the fix still be worthwhile?"* If the answer is no, return `{ kind: "idle", learnings }` rather than proposing the task. A `kind: "task"` response always has `generalizable: true`.
 - **The binary-success-criteria rule as a hard requirement**, with the examples from §1 and these rejected patterns called out explicitly: "improve X", "make Y more robust", "refactor Z for clarity".
-- The `PlannerOutput` schema contract.
+- The `ScoutOutput` schema contract (discriminated union: `kind: "task"` or `kind: "idle"`).
 
 ### `worker.md` must include
 
-- Execute the plan in order; do not freelance beyond it.
+- Execute the task — do not freelance beyond its intent.
+- **Pre-write reasoning preamble.** Before any edit: list the files you will touch, and search for callers of any symbol you plan to rename, delete, or change the signature of. Only then write.
+- **Never ask permission to continue.** You are autonomous. If uncertain between two paths, pick one and document the choice in `notes`. The Gatekeeper judges the outcome.
 - Tests run during the Worker phase are for self-correction only; the orchestrator's post-work run is authoritative.
-- Must produce exactly one commit (an empty commit with an explanation is allowed when the plan turns out to be already satisfied).
+- Must produce exactly one commit (an empty commit with an explanation is allowed when the task turns out to be already satisfied).
+- If the cycle adds or changes feature code *and* removes test assertions, the `notes` field must explicitly justify the test edits — the Gatekeeper will treat silent test-weakening as grounds for discard.
 - The `WorkerOutput` schema contract.
 
 ### `gatekeeper.md` must include
 
-- **Two-stage evaluation, in this order:**
-  1. **Criterion check.** Is `successCriteria` actually binary and testable — can you point to a specific test result, command output, or file state that makes it pass or fail? If not, discard with `reason: "non-binary success criterion: <brief explanation>"` and stop. Do not guess what the Planner meant.
-  2. **Diff evaluation.** Assume the change is bad until proven otherwise. Check for regressions by comparing post-work test results to baseline. Treat equal functionality with less complexity as a `keep` (set `simplification: true`), not a no-op.
-- **On discard, always populate `learnings`.** One to two sentences, written for the *next cycle's Scout*. Capture: what was attempted, why it failed, and what a different approach might look like. The diff will be thrown away; this field is the only durable memory of the attempt. Examples of useful learnings: "Renaming `parseConfig` broke three unrelated callers — any rename here needs a repo-wide search first." / "Adding the auth guard at the route level caused the `/public` route to 401 — guard must be scoped to the `/app` subtree."
-- Never sees the Worker's self-assessment — only the plan, the diff, baseline tests, and post-work tests.
+- **Three-stage evaluation, in this order:**
+  1. **Criterion check.** Is `successCriteria` actually binary and testable — can you point to a specific test result, command output, or file state that makes it pass or fail? If not, discard with `reason: "non-binary success criterion: <brief explanation>"` and stop.
+  2. **Test-integrity check** (from [decisions/002](./decisions/002-diff-classifier.md)). If the `DiffStats` input shows `assertionsRemoved > 0` or `testsDeleted > 0` alongside `codeLinesAdded > 0`, the change is suspect. Discard with `reason: "test-weakening with feature change"` unless the Worker's `notes` contain an explicit, defensible justification.
+  3. **Diff evaluation.** Assume the change is bad until proven otherwise. Check for regressions by comparing post-work test results to baseline. Treat equal functionality with less complexity as a `keep` (set `simplification: true`), not a no-op.
+- **Always populate `learnings`.** Required field (see [decisions/003](./decisions/003-unified-learnings-field.md)). One to two sentences, written for the *next cycle's Scout*. On keep: what worked and where else it might apply. On discard: what was attempted, why it failed, and what a different approach might look like. Examples: "Renaming `parseConfig` broke three unrelated callers — any rename here needs a repo-wide search first." / "Route-level auth guard 401'd `/public` — guard must be scoped to `/app`." / "Simplified `formatDate` by deleting redundant branch — same pattern likely applies to `formatTime`."
+- Never sees the Worker's self-assessment beyond the `notes` field; does not see any commentary the Worker produced during its turn.
 - The `GatekeeperOutput` schema contract.
 
 ### `retrospector.md` must include
 
-- Input: last N cycle log entries and the current contents of all four in-pipeline prompt files.
-- Cluster patterns across discards, crashes, and idles. Pay special attention to recurring discard reasons — `non-binary success criterion` in particular is a direct signal the Planner prompt needs revision.
+- Input: last N cycle log entries and the current contents of the three in-pipeline prompt files (`scout.md`, `worker.md`, `gatekeeper.md`).
+- Cluster patterns across discards, crashes, and idles. Pay special attention to recurring discard reasons — `non-binary success criterion` signals the Scout prompt needs revision; `test-weakening with feature change` signals the Worker prompt needs a sharper test-integrity clause; repeated `crash:timeout` or `crash:token-budget` signals Scout is under-scoping.
 - Propose prompt edits as unified diffs against the current files, with rationale tied to specific cycles.
 - Must never write files — return `RetrospectorOutput`; the orchestrator renders the artifact.
 
