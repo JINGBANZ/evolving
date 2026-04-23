@@ -1,1 +1,103 @@
 # evolving
+
+> Continuously iterate on a software project with AI agents — autonomously, safely, and measurably.
+
+**Status:** Draft specification. Not yet implemented.
+
+---
+
+## What is this?
+
+Everything is moving and progressing. Software iterates every second, drug research progresses every day, vehicle design evolves every year. **Evolving** harnesses AI agents to continuously iterate and improve a piece of software in the same way — one small, safe, measurable change at a time.
+
+It is a plug-and-play CLI that drops into any repository. You give it a broad goal ("improve code quality", "help attract more users", "add tests", "make the app faster") and it runs a loop that discovers, plans, executes, and gates one change per cycle. Kept cycles become git commits on an isolated `evolving` branch. Discarded or crashed cycles leave no trace. The human merges when ready.
+
+## The core loop
+
+```
+┌─────────────────────────────────────────────────┐
+│                   One Cycle                     │
+│                                                 │
+│   Scout → Planner → Worker → Gatekeeper         │
+│                                                 │
+│   Input: goal + history     Output: keep/discard│
+└─────────────────────────────────────────────────┘
+        │                              │
+        └──── next cycle reads ────────┘
+```
+
+The pipeline is **forward-only**. If something goes wrong, the cycle completes (or crashes), logs the outcome, and the next cycle incorporates that history. Every cycle ends in exactly one of: `keep`, `discard`, `crash`, or `idle`. A kept cycle is a single git commit. A discarded or crashed cycle is reset.
+
+## The agents
+
+Four in-pipeline agents with strict, non-overlapping roles. **No agent that writes code ever evaluates its own output.**
+
+- **Scout** — read-only. Picks the single highest-impact task for this cycle. Thinks like a senior founder with ownership.
+- **Planner** — read-only. Turns the task into a concrete plan and defines a binary, testable success criterion (≤12 words, pass/fail).
+- **Worker** — read + write. Executes the plan, makes one commit. Does not freelance.
+- **Gatekeeper** — read-only. The adversary. Evaluates the diff against tests and the success criterion. Treats simplification as a positive outcome. Never sees the Worker's self-assessment.
+
+A fifth agent, **Retrospector**, runs only on demand (`evolving retrospect`) and proposes edits to the agent prompts based on log patterns. It never modifies prompts on its own — humans apply suggestions manually.
+
+## Quick start
+
+```bash
+npx evolving init              # create config, scaffold prompts, check out evolving branch
+npx evolving run               # run the loop indefinitely
+npx evolving run --once        # run a single cycle
+npx evolving history           # show per-cycle outcomes, duration, tokens, coverage trend
+npx evolving retrospect        # analyze recent cycles, propose prompt edits for human review
+npx evolving merge             # interactive merge of the evolving branch into main
+```
+
+`evolving init` walks you through setting the goal, boundaries, and runtime backend, then scaffolds everything on a new `evolving` branch. `evolving run` starts the loop. `evolving merge` is how you bring agent work back to main — the orchestrator never touches main on its own.
+
+## Bootstrapping on a project with zero tests
+
+Evolving works on any project, even one with no existing tests. When coverage is below the configured threshold, the orchestrator forces the Scout to pick test-building tasks until the guardrail is in place. Business-logic changes begin only when the project can verify itself.
+
+> The system writes no code until it can verify that code. Tests first, always.
+
+## Safety model
+
+All safety boundaries are enforced programmatically — at the tool level, not by asking agents nicely.
+
+- **Protected paths** reject writes before the agent sees the result.
+- **Command whitelist** uses exact match; compound commands (`;`, `&&`, `||`, pipes, backticks) are always rejected.
+- **File deletion** is off unless explicitly enabled.
+- **Token budgets** — per-cycle ceiling and a lifetime cap.
+- **Branch safety** — only operates on the `evolving` branch, never touches main, never force-pushes, rebases, or amends.
+- **No-progress limit** — exits with a warning if too many cycles pass without a keep.
+
+Quality rules (simplification bias, binary criteria, anti-overfitting) are enforced a different way — the Gatekeeper is an adversarial reviewer and rejects work that violates them. Safety failures corrupt state; quality failures cost a cycle. The mechanism matches the blast radius.
+
+## What evolving deliberately does *not* do (v1)
+
+- No multi-repo support — one project per run.
+- No PR creation, code review integration, or auto-deployment — the agent commits to a branch; you decide how to integrate.
+- No pushing to remote. No touching main.
+- No hosted / cloud mode — v1 is a local CLI only.
+- No autonomous prompt editing — the Retrospector suggests; humans apply.
+- v1 ships with the `claude-cli` runtime only. The interface supports future backends (Anthropic API, OpenAI, etc.) but none are implemented yet.
+
+## Design principles
+
+1. **Forward-only pipeline.** The loop itself is the feedback mechanism.
+2. **Measurable, discardable, repeatable.** Every cycle is an atomic unit with a clear outcome.
+3. **If it's derivable, don't persist it.** Minimal state on disk.
+4. **The human evolves the prompts. The agent evolves the project.**
+5. **Enforce safety programmatically; review quality adversarially.** The mechanism matches the blast radius.
+6. **Scoped context, not accumulated context.** Each agent gets only what it needs.
+7. **The system writes no code until it can verify that code.**
+8. **Fully autonomous.** No human handoff mid-loop. If a task fails, move on.
+9. **Creative, not mechanical.** The Scout thinks like a senior developer with ownership.
+10. **Simple over clever.** The orchestrator is a straightforward state machine. The intelligence lives in the agents and their prompts.
+
+## Specifications
+
+- [High-Level Design](docs/superpowers/specs/2026-04-03-evolving-hld.md) — vision, loop, agents, safety model, CLI.
+- [Low-Level Design](docs/superpowers/specs/2026-04-03-evolving-lld.md) — schemas, pseudocode, config, default prompt contracts.
+
+## License
+
+See [LICENSE](LICENSE).

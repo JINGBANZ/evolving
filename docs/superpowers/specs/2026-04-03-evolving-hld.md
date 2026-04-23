@@ -46,7 +46,7 @@ The creative brain. Assesses the codebase through the lens of the goal and picks
 
 ### Planner
 
-Turns the Scout's task into a concrete implementation plan. If the task is too large for one cycle, scopes it down to the smallest shippable slice. Defines what "done" looks like — both the Worker and Gatekeeper reference this.
+Turns the Scout's task into a concrete implementation plan. If the task is too large for one cycle, scopes it down to the smallest shippable slice. Defines what "done" looks like as a **binary, testable success criterion** — one sentence, ~12 words, pass/fail. This is the instrument the Gatekeeper evaluates against; fuzzy criteria produce fuzzy verdicts.
 
 **Permissions:** Read-only.
 
@@ -61,6 +61,12 @@ Executes the plan. Writes code, creates a git commit. Follows the plan — does 
 The adversary. Critically evaluates the Worker's changes. Assumes the change is bad until proven otherwise. Checks for regressions by comparing post-work test results against the baseline. Never sees the Worker's self-assessment — only the diff and test results. Treats simplification as a positive signal — equal functionality with less complexity is a keep, not a no-op.
 
 **Permissions:** Read-only. Receives test results from the orchestrator.
+
+### Retrospector (off-pipeline)
+
+A fifth agent that does **not** run as part of a cycle. Invoked manually via `npx evolving retrospect`. Reads the last N cycle log entries (default 20), clusters patterns across discards, crashes, and idles, and proposes edits to the agent prompts as a reviewable markdown artifact under `.evolving/retrospectives/`. Never writes to `.evolving/prompts/` — principle #4 holds. The human reviews and applies manually, closing the learning loop without breaching the separation of concerns between humans (who evolve prompts) and agents (who evolve the project).
+
+**Permissions:** Read-only. Reads `evolving.log.jsonl` and `.evolving/prompts/*.md`. Writes only to `.evolving/retrospectives/`, which the orchestrator handles — the agent returns a structured output, not direct file writes.
 
 ---
 
@@ -142,8 +148,9 @@ This is orchestrator-enforced, not a suggestion. The guardrail is organic — no
 | ------------------------ | ------------------------------------------------------------ | --------------- |
 | `evolving.config.json`   | Goal, boundaries, safety settings — enforced by orchestrator | Yes             |
 | `.evolving/prompts/*.md` | System prompts per agent — human-editable "DNA"              | Yes             |
-| `evolving.log.jsonl`     | Append-only cycle history                                    | No (gitignored) |
+| `evolving.log.jsonl`     | Append-only cycle history — includes per-cycle duration, tokens, test/coverage snapshots | No (gitignored) |
 | `.evolving/lock`         | Runtime lockfile                                             | No (gitignored) |
+| `.evolving/retrospectives/*.md` | Retrospector output — suggested prompt edits for human review | No (gitignored) |
 
 **What is NOT persisted:** Codebase analysis, agent conversation history, task backlogs, any derived state. If it's derivable, don't persist it.
 
@@ -184,11 +191,16 @@ Any failure at any phase — including test runner crashes — resets git to che
 npx evolving init              # creates config, scaffolds prompts, checks out evolving branch
 npx evolving run               # runs indefinitely
 npx evolving run --once        # runs one cycle
-npx evolving history           # shows the log
+npx evolving history           # shows per-cycle outcomes, duration, tokens, coverage trend
+npx evolving retrospect        # analyze recent cycles, propose prompt edits for human review
 npx evolving merge             # interactive merge of evolving branch into main
 ```
 
 **`evolving init`** is the user's first interaction. It walks through an interactive setup: define the goal and boundaries, choose the runtime backend, then scaffolds the config file and default agent prompts. It creates and checks out the `evolving` branch and makes the initial commit. From there, `evolving run` starts the loop.
+
+**`evolving history`** renders the cycle log as a table (cycle, status, duration, tokens, coverage before→after, task) with a summary footer (keep-rate, avg duration, cumulative tokens, coverage trend). This is the project's transparency surface — it shows what the agents actually did, at what cost, with what effect.
+
+**`evolving retrospect`** is how the human closes the learning loop. It invokes the Retrospector on the last N cycles (default 20), which clusters failure patterns and emits a timestamped markdown file under `.evolving/retrospectives/` containing suggested edits to each agent's system prompt — rendered as unified diffs with rationale tied to log evidence. The human reviews and applies manually. Evolving never edits prompts on its own.
 
 **`evolving merge`** is how the human brings agent work back to main. It shows the diff, asks for confirmation, and performs the merge. The orchestrator never touches main on its own — if main advances while evolving is running, the human reconciles manually.
 
@@ -208,6 +220,7 @@ The agent runtime is a pluggable interface. For v1, the only backend is `claude-
 - **Multiple concurrent evolution streams** — one branch per repo for v1. Multiple streams via branch naming is a v2 concern.
 - **Cloud service / hosted mode** — v1 is a local CLI tool only.
 - **Multi-provider agent runtime** — v1 ships with `claude-cli` only. The interface supports future backends but they are not built yet.
+- **Autonomous prompt editing** — the Retrospector only *suggests* prompt edits; humans apply them. Automating this would collapse the human/agent separation of concerns that principle #4 relies on.
 
 ---
 
@@ -217,7 +230,7 @@ The agent runtime is a pluggable interface. For v1, the only backend is `claude-
 2. **Measurable, discardable, repeatable.** Every cycle is an atomic unit with a clear outcome.
 3. **If it's derivable, don't persist it.** Minimal state on disk.
 4. **The human evolves the prompts. The agent evolves the project.**
-5. **Enforce, don't suggest.** Safety boundaries are programmatic, not prompt-based.
+5. **Enforce, don't suggest.** Safety-critical boundaries (protected paths, allowed commands, branch safety, token budgets) are enforced programmatically at the tool level — agents cannot bypass them. Quality rules (binary success criteria, simplification bias, anti-overfitting) are enforced by the Gatekeeper as adversarial review. Safety failures corrupt state; quality failures cost a cycle. The mechanism matches the blast radius.
 6. **Scoped context, not accumulated context.** Each agent gets only what it needs.
 7. **The system writes no code until it can verify that code.** Tests first, always.
 8. **Fully autonomous.** No human handoff. If a task fails, move on.
