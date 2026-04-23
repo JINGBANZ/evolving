@@ -1,8 +1,6 @@
-# Evolving — High-Level Design
+# Architecture
 
-**Date:** 2026-04-03
-**Status:** Draft
-**Author:** Forrest + Claude
+> Living document. Edit in place as the design evolves — do not append dated copies. Pairs with [specification.md](./specification.md) for schemas and pseudocode.
 
 ---
 
@@ -81,7 +79,7 @@ The orchestrator is plain TypeScript code (not an agent). It owns the pipeline, 
 - **Enforces boundaries:** Protected paths, file extensions, allowed commands, timeouts, token budgets — all enforced programmatically at the tool level, not by prompting agents to behave.
 - **Enforces coverage gating:** If coverage is below the configured threshold, the orchestrator injects a hard constraint forcing the Scout to pick test tasks. This is how the guardrail bootstraps itself.
 - **Manages git safety:** Creates a checkpoint at the start of each cycle. On discard or crash, resets to checkpoint. Only operates on the `evolving` branch. Never force-pushes, rebases, or touches main.
-- **Manages history:** Summarizes cycle history before passing to the Scout. Prevents context bloat. See LLD for summarization strategy.
+- **Manages history:** Summarizes cycle history before passing to the Scout. Prevents context bloat. See [specification.md](./specification.md) §8 for the summarization strategy.
 - **Validates structured output:** Each agent must return output matching an expected schema. Malformed output = crash.
 
 ---

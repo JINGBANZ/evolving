@@ -95,8 +95,9 @@ Quality rules (simplification bias, binary criteria, anti-overfitting) are enfor
 
 ## Specifications
 
-- [High-Level Design](docs/superpowers/specs/2026-04-03-evolving-hld.md) — vision, loop, agents, safety model, CLI.
-- [Low-Level Design](docs/superpowers/specs/2026-04-03-evolving-lld.md) — schemas, pseudocode, config, default prompt contracts.
+- [Architecture](wiki/architecture.md) — vision, loop, agents, safety model, CLI.
+- [Specification](wiki/specification.md) — schemas, pseudocode, config, prompt contracts.
+- [Decisions log](wiki/decisions/) — ADRs for non-obvious design choices.
 
 ## License
 

@@ -1,9 +1,6 @@
-# Evolving — Low-Level Design
+# Specification
 
-**Date:** 2026-04-03
-**Status:** Draft
-**Author:** Forrest + Claude
-**Parent:** [High-Level Design](./2026-04-03-evolving-hld.md)
+> Living document. Edit in place as the design evolves — do not append dated copies. The concrete side of [architecture.md](./architecture.md): schemas, pseudocode, config, prompt contracts.
 
 ---
 
@@ -63,7 +60,7 @@ The Gatekeeper sets `simplification: true` when a change reduces code complexity
 
 ### Success Criteria: Binary and Short
 
-Both `ScoutOutput.successCriteria` and `PlannerOutput.successCriteria` must be binary, testable, one sentence, and ≤12 words. This is a **quality rule enforced by the Gatekeeper**, not a programmatic schema check — see HLD principle #5. The intent is clarity of purpose at the articulation layer: the Worker executes against a sharp target, and the Gatekeeper evaluates against the same string verbatim. Fuzzy criteria are the most common cause of ambiguous verdicts.
+Both `ScoutOutput.successCriteria` and `PlannerOutput.successCriteria` must be binary, testable, one sentence, and ≤12 words. This is a **quality rule enforced by the Gatekeeper**, not a programmatic schema check — see [architecture.md](./architecture.md) §12 principle #5. The intent is clarity of purpose at the articulation layer: the Worker executes against a sharp target, and the Gatekeeper evaluates against the same string verbatim. Fuzzy criteria are the most common cause of ambiguous verdicts.
 
 Enforcement is two-point:
 1. The **Planner's system prompt** states the rule as a hard requirement, with good/bad examples (see §14).
