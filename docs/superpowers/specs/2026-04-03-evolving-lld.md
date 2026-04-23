@@ -45,6 +45,9 @@ interface GatekeeperOutput {
   status: "keep" | "discard"
   reason: string        // detailed justification
   simplification: boolean  // true if the change reduces complexity without regressing functionality
+  learnings?: string    // on discard only: one-to-two-sentence structured note on what this
+                        // attempt taught us, written for the next cycle's Scout. Optional on
+                        // keep (the commit itself is the lesson).
 }
 ```
 
@@ -251,6 +254,9 @@ interface DiscardEntry extends CycleEntryBase {
   status: "discard"
   task: string
   reason: string               // why the Gatekeeper rejected
+  learnings?: string           // carried over from GatekeeperOutput.learnings — the durable lesson
+                               // from this attempt. On discard the diff is thrown away, so this is
+                               // the only memory of what was tried. Future Scouts read this.
 }
 
 interface CrashEntry extends CycleEntryBase {
@@ -308,6 +314,11 @@ async function runCycle(config: Config, history: CycleEntry[]): Promise<void> {
 
     phase = "worker"
     await runAgent("worker", { plan })
+    // Worker's commit step uses a path-scoped add — `git add <filesToModify...>`,
+    // NEVER `git add -A` / `git add .`. This keeps accidental untracked files
+    // (editor scratch, `.env`, build artifacts) out of the cycle commit.
+    // Writes to paths outside `plan.filesToModify` are already rejected at the
+    // tool layer, so the allowlist and the plan stay consistent.
 
     // Orchestrator runs authoritative tests — Worker may have run tests too, but these are the official results
     phase = "test"
@@ -325,7 +336,13 @@ async function runCycle(config: Config, history: CycleEntry[]): Promise<void> {
       appendLog({ status: "keep", commit: getCurrentCommitHash(), task: task.what, ... })
     } else {
       gitResetTo(checkpoint)
-      appendLog({ status: "discard", task: task.what, reason: verdict.reason, ... })
+      appendLog({
+        status: "discard",
+        task: task.what,
+        reason: verdict.reason,
+        learnings: verdict.learnings,  // durable lesson from the attempt
+        ...
+      })
     }
   } catch (error) {
     gitResetTo(checkpoint)
@@ -333,6 +350,8 @@ async function runCycle(config: Config, history: CycleEntry[]): Promise<void> {
   }
 }
 ```
+
+**`gitResetTo(checkpoint)` scope.** Implemented as `git reset --hard <checkpoint>` — restores all tracked files to the checkpoint state. It **must not** call `git clean -fd` or any variant that removes untracked files. Rationale: the user's own uncommitted work (editor tabs, scratch notes, local configs) lives outside evolving's tracked paths; a cycle's failure must not destroy it. Tracked-file reversion is sufficient because the Worker's writes are all to tracked paths (enforced by `writeFile` + the path-scoped commit above). The lockfile, log, and anything under `.evolving/` that's gitignored also survives unchanged.
 
 ---
 
@@ -355,9 +374,9 @@ Agent phases share the 15-minute budget. Test execution is outside the budget �
 
 The cycle history (`evolving.log.jsonl`) can grow large over many cycles. The orchestrator summarizes it before passing to the Scout:
 
-- **Last 20 entries:** passed in full (recent context matters most).
-- **Older entries:** compressed to a summary — counts by status, list of kept task titles, list of tasks that were discarded twice (so Scout knows what to avoid).
-- **If even the summary exceeds a token threshold** (configurable, default 4000 tokens): truncate oldest summaries first.
+- **Last 20 entries:** passed in full, **including the `learnings` field on every DiscardEntry**. Discards are where memory is thin (the diff is gone), so the Scout reads these learnings verbatim to avoid re-proposing failed approaches.
+- **Older entries:** compressed to a summary — counts by status, list of kept task titles, list of tasks that were discarded twice (so Scout knows what to avoid). Discarded-entry learnings older than the 20-entry window are condensed into a bulleted "things that didn't work" list in the summary.
+- **If even the summary exceeds a token threshold** (configurable, default 4000 tokens): truncate oldest summaries first. The "things that didn't work" list is preserved preferentially — it is the highest-signal-per-token part of the history.
 
 The Scout never reads the raw log file directly. The orchestrator always mediates.
 
@@ -560,6 +579,7 @@ The Retrospector's tool permission set excludes `writeFile`, so it cannot modify
 - **Two-stage evaluation, in this order:**
   1. **Criterion check.** Is `successCriteria` actually binary and testable — can you point to a specific test result, command output, or file state that makes it pass or fail? If not, discard with `reason: "non-binary success criterion: <brief explanation>"` and stop. Do not guess what the Planner meant.
   2. **Diff evaluation.** Assume the change is bad until proven otherwise. Check for regressions by comparing post-work test results to baseline. Treat equal functionality with less complexity as a `keep` (set `simplification: true`), not a no-op.
+- **On discard, always populate `learnings`.** One to two sentences, written for the *next cycle's Scout*. Capture: what was attempted, why it failed, and what a different approach might look like. The diff will be thrown away; this field is the only durable memory of the attempt. Examples of useful learnings: "Renaming `parseConfig` broke three unrelated callers — any rename here needs a repo-wide search first." / "Adding the auth guard at the route level caused the `/public` route to 401 — guard must be scoped to the `/app` subtree."
 - Never sees the Worker's self-assessment — only the plan, the diff, baseline tests, and post-work tests.
 - The `GatekeeperOutput` schema contract.
 

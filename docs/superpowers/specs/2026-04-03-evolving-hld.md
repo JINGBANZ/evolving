@@ -221,6 +221,7 @@ The agent runtime is a pluggable interface. For v1, the only backend is `claude-
 - **Cloud service / hosted mode** — v1 is a local CLI tool only.
 - **Multi-provider agent runtime** — v1 ships with `claude-cli` only. The interface supports future backends but they are not built yet.
 - **Autonomous prompt editing** — the Retrospector only *suggests* prompt edits; humans apply them. Automating this would collapse the human/agent separation of concerns that principle #4 relies on.
+- **`evolving finalize` (v2 candidate, not built).** Post-process a long evolving branch into a set of file-disjoint "clean" branches built from the merge-base, one per logical group — so `evolving merge` has reviewable PR-shaped units instead of dozens of tiny cycle commits. Named here so the idea isn't lost; design deferred.
 
 ---
 
