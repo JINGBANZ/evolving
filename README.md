@@ -59,6 +59,16 @@ Evolving works on any project, even one with no existing tests. When coverage is
 
 > The system writes no code until it can verify that code. Tests first, always.
 
+## What a run looks like
+
+Per-phase time budgets (Scout 3m, Worker 9m, Gatekeeper 3m) are ceilings, not averages. In practice, typical cycles complete well inside those caps plus the project's own test-suite duration. Rough calibration:
+
+- **~4–8 minutes per cycle** on a project with a fast test suite; 15–25 minutes on a slow one.
+- **~3–8 cycles per hour**, depending almost entirely on test-suite speed.
+- **~25–60 cycles overnight** (8-hour run), of which a healthy project typically keeps 30–50%; the rest are discards, crashes, or idles.
+
+You wake up to `evolving history` — a per-cycle table of outcome, duration, tokens, and coverage, plus sparklines for coverage and any configured scalar metrics. The raw log is JSONL if you want to analyze it yourself.
+
 ## Safety model
 
 All safety boundaries are enforced programmatically — at the tool level, not by asking agents nicely.

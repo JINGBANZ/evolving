@@ -686,23 +686,31 @@ The Retrospector's tool permission set excludes `writeFile`, so it cannot modify
 
 `evolving init` scaffolds `.evolving/prompts/*.md` with defaults. Humans are free to edit these over time (directly, or with Retrospector assistance), but each default **must** contain specific clauses that encode the quality rules this spec relies on. These clauses are the contract between the orchestrator and the agents; removing one breaks an assumption elsewhere in the pipeline.
 
+### Shared preamble (orchestrator-injected)
+
+The orchestrator prepends a shared preamble to every agent's system prompt at runtime, so each `.evolving/prompts/*.md` file stays focused on role-specific clauses. The preamble is assembled in code, not editable in the prompt files, and contains:
+
+- **Project goal.** From `evolving.config.json`. Every agent needs this for framing — Scout to pick the task, Worker to resolve ambiguity in the task, Gatekeeper to weigh "worth it for this project."
+- **Cycle orientation.** Current cycle number; relevant history summary per agent (Scout gets the full summarization from §8, Gatekeeper gets the current cycle's baseline + post-work test results, etc.).
+- **Autonomy framing.** "You are operating inside evolving's cycle loop. The orchestrator runs you, validates your output against a schema, and moves on. You are fully autonomous; no human will answer questions during your turn."
+- **Output schema.** The JSON Schema exported from the role's Zod schema (see §1). Agents follow schemas better when given the grammar directly than when given prose.
+
+The per-agent subsections below describe only what each prompt *file* must contain — role-specific rules that don't belong in the shared preamble. The Retrospector reads the prompt files, not the preamble; the shared preamble is orchestrator-enforced behavior, not human-evolvable DNA.
+
 ### `scout.md` must include
 
-- A runtime slot for the project goal (injected by the orchestrator — not baked in).
 - **Scope discipline as a hard rule**: the proposed task must fit a single Worker session (default 9-minute budget). Scout must produce `scopeJustification` — one sentence explaining why. If no small-enough task exists, return `{ kind: "idle", learnings }` instead.
 - The anti-overfitting self-check: *"If this exact issue disappeared tomorrow, would the fix still be worthwhile?"* If the answer is no, return `{ kind: "idle", learnings }` rather than proposing the task. A `kind: "task"` response always has `generalizable: true`.
 - **The binary-success-criteria rule as a hard requirement**, with the examples from §1 and these rejected patterns called out explicitly: "improve X", "make Y more robust", "refactor Z for clarity".
-- The `ScoutOutput` schema contract (discriminated union: `kind: "task"` or `kind: "idle"`).
 
 ### `worker.md` must include
 
 - Execute the task — do not freelance beyond its intent.
 - **Pre-write reasoning preamble.** Before any edit: list the files you will touch, and search for callers of any symbol you plan to rename, delete, or change the signature of. Only then write.
-- **Never ask permission to continue.** You are autonomous. If uncertain between two paths, pick one and document the choice in `notes`. The Gatekeeper judges the outcome.
+- **When uncertain between two paths, pick one and document the choice in `notes`.** The Gatekeeper judges the outcome — not the deliberation.
 - Tests run during the Worker phase are for self-correction only; the orchestrator's post-work run is authoritative.
 - Must produce exactly one commit (an empty commit with an explanation is allowed when the task turns out to be already satisfied).
 - If the cycle adds or changes feature code *and* removes test assertions, the `notes` field must explicitly justify the test edits — the Gatekeeper will treat silent test-weakening as grounds for discard.
-- The `WorkerOutput` schema contract.
 
 ### `gatekeeper.md` must include
 
@@ -710,10 +718,15 @@ The Retrospector's tool permission set excludes `writeFile`, so it cannot modify
   1. **Criterion check.** Is `successCriteria` actually binary and testable — can you point to a specific test result, command output, or file state that makes it pass or fail? If not, discard with `reason: "non-binary success criterion: <brief explanation>"` and stop.
   2. **Test-integrity check** (from [decisions/002](./decisions/002-diff-classifier.md)). If the `DiffStats` input shows `assertionsRemoved > 0` or `testsDeleted > 0` alongside `codeLinesAdded > 0`, the change is suspect. Discard with `reason: "test-weakening with feature change"` unless the Worker's `notes` contain an explicit, defensible justification.
   3. **Diff evaluation.** Assume the change is bad until proven otherwise. Check for regressions by comparing post-work test results to baseline. Treat equal functionality with less complexity as a `keep` (set `simplification: true`), not a no-op.
+- **Magnitude-vs-complexity trade-offs (concrete guidance for stage 3).** A passing criterion is necessary but not sufficient — the Gatekeeper also weighs the *cost* of the keep. Reference patterns:
+  - ✅ **Clean keep.** Criterion passes; diff is ~10–40 lines confined to `task.where`; no directional scalars regress; no assertions removed → `keep`, `simplification: false`.
+  - ✅ **Simplification keep.** Criterion unchanged or trivially restated; diff removes more lines than it adds; all tests stay green → `keep`, `simplification: true`. A zero-behavior-change cycle that deletes dead code is a win, not a no-op.
+  - ❌ **Over-engineering discard.** Criterion passes but the diff is 150+ lines of branching or helper indirection for a task the Scout sized for one Worker session, and a cleaner 20-line approach was plausible → `discard` with reason referencing over-engineering.
+  - ❌ **Scope-creep discard.** Criterion passes but the diff touches files unrelated to `task.where` without justification in the Worker's `notes` → `discard` with reason `scope creep`; the Worker exceeded the task's intent.
+  - ❌ **Marginal-win-with-cost discard.** Criterion passes narrowly (e.g., a single new assertion) while two or more directional scalars regress (e.g., `lint: +6`, `type_errors: +2`) → lean `discard`. The cost of the keep exceeds its value; a cleaner implementation probably exists.
 - **Scalar metrics are supporting evidence, not a hard gate** (from [decisions/005](./decisions/005-scalar-metrics.md)). The `scalarStats` input reports baseline/post-work values, an optional `direction`, and an `improved` flag per metric. Only metrics with a declared `direction` are weighed — a regression on a directional scalar raises suspicion weight against a keep but does not by itself force a discard. Scalars are noisy (Lighthouse ±5 pts, benchmark jitter) and the binary success criterion plus test integrity remain the primary gate. When multiple directional scalars regress alongside a marginal success-criterion pass, lean toward discard. When directional scalars improve alongside equal functionality, lean toward keep and set `simplification: true`. **Observational metrics** (no declared direction, e.g. LOC) are informational only — do not weigh their delta, since their expected direction depends on whether the task was a feature add, a refactor, or a simplification. `null` endpoints (metric failed or skipped this cycle) are treated as unchanged.
 - **Always populate `learnings`.** Required field (see [decisions/003](./decisions/003-unified-learnings-field.md)). One to two sentences, written for the *next cycle's Scout*. On keep: what worked and where else it might apply. On discard: what was attempted, why it failed, and what a different approach might look like. Examples: "Renaming `parseConfig` broke three unrelated callers — any rename here needs a repo-wide search first." / "Route-level auth guard 401'd `/public` — guard must be scoped to `/app`." / "Simplified `formatDate` by deleting redundant branch — same pattern likely applies to `formatTime`."
 - Never sees the Worker's self-assessment beyond the `notes` field; does not see any commentary the Worker produced during its turn.
-- The `GatekeeperOutput` schema contract.
 
 ### `retrospector.md` must include
 
