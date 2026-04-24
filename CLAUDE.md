@@ -37,6 +37,16 @@ The wiki describes the contract; the code implements it. When they disagree, one
 
 New agent roles, new tools, new CLI commands, and new log entry types are all defined in `wiki/specification.md`. Extend the existing schemas; don't invent parallel ones. If the spec doesn't cover what you need, say so explicitly rather than improvising.
 
+### Intermediate docs are scratch; the wiki is the durable home.
+
+Design specs, implementation plans, brainstorm notes, and other intermediate artifacts (e.g., anything a session-level workflow produces under `docs/`, `docs/superpowers/`, `docs/plans/`, or similar) may be created freely during work on a section — they are useful working memory.
+
+**They must never be committed to the repo.**
+
+At section completion, extract whatever durable content belongs in the wiki (following `wiki/CLAUDE.md` conventions — update core pages, add an ADR for non-obvious decisions), then discard the intermediate file. Not every section produces a wiki change; if an intermediate doc is purely process scaffolding with nothing durable, discard it without a wiki update.
+
+The repo's durable record is `wiki/` + git history. Fossilized parallel documentation under `docs/` is exactly what `wiki/CLAUDE.md` convention #1 (edit in place, no dated copies) exists to prevent — this rule extends the same discipline to intermediate artifacts.
+
 ## Editing the wiki
 
 When working on any file under `wiki/`, read `wiki/CLAUDE.md` first. It defines the conventions for keeping the wiki a healthy, living knowledge base (when to create new pages, when to write an ADR, how to cross-reference, etc.). Those rules aren't repeated here — this file is about the project, not about maintaining its documentation.
