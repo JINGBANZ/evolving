@@ -4,7 +4,7 @@
   "description": "Autonomously iterate on a codebase with a Scout → Worker → Gatekeeper loop.",
   "type": "module",
   "bin": {
-    "evolving": "./dist/cli.js"
+    "evolving": "dist/cli.js"
   },
   "files": [
     "dist",
