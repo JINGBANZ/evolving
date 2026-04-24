@@ -208,6 +208,14 @@ All commands default to `--tag main` when omitted. See [decisions/004](./decisio
 
 **`evolving merge`** is how the human brings agent work back to their main branch. It shows the diff, asks for confirmation, and performs the merge. The orchestrator never touches the user's main branch on its own — if it advances while evolving is running, the human reconciles manually.
 
+### What a run looks like
+
+Per-phase time budgets ([specification.md §7](./specification.md#7-time-budget-allocation-defaults), Scout 3m / Worker 9m / Gatekeeper 3m) are ceilings, not averages. In practice, typical cycles complete well inside those caps plus the project's own test-suite duration. Rough calibration:
+
+- **~4–8 minutes per cycle** on a project with a fast test suite; 15–25 minutes on a slow one.
+- **~3–8 cycles per hour**, depending almost entirely on test-suite speed.
+- **~25–60 cycles overnight** (8-hour run), of which a healthy project typically keeps 30–50%; the rest are discards, crashes, or idles.
+
 ### Distribution
 
 Evolving is distributed as an unscoped npm package `evolving`. The CLI is the only exported surface — consumers run it via `npx evolving <command>` or install globally. The published tarball contains only the built CLI plus `README.md` and `LICENSE`; the `wiki/` and source do not ship. ESM-only, targets Node ≥20.
