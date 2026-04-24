@@ -1,7 +1,7 @@
 {
   "name": "evolving",
-  "version": "0.0.1",
-  "description": "Autonomously iterate on a codebase with a Scout → Worker → Gatekeeper loop.",
+  "version": "0.0.2",
+  "description": "An autonomous CLI that iterates on a codebase toward a user-defined goal.",
   "type": "module",
   "bin": {
     "evolving": "dist/cli.js"
