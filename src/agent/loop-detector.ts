@@ -4,10 +4,6 @@
  * Tracks tool-call signatures and text outputs across turns. If the same
  * signature repeats N times in a row, `record*` returns a non-null
  * `LoopDetectionInfo` and the caller should end the phase.
- *
- * Used inside the Worker phase only — Scout/Planner/Gatekeeper are
- * short single-shot analyses where looping doesn't meaningfully happen.
- *
  */
 
 export interface LoopDetectionConfig {

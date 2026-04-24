@@ -1,0 +1,42 @@
+# 006. Runtime adapter disables Claude Code built-in tools; exposes the spec's toolset via an in-process MCP server
+
+**Status:** accepted
+
+> See [runtime.md](../runtime.md) for what the runtime does and how it works. This ADR records why we picked that shape over the alternatives.
+
+## Context
+
+The v1 backend for `AgentRuntime` ([specification.md §2](../specification.md#2-agent-runtime-interface)) shells out to the Claude Code CLI. Claude Code ships built-in tools — `Read`, `Edit`, `Write`, `Bash`, `Grep`, `Glob`, `Agent` — whose behavior conflicts with the Tool Layer Contract in [specification.md §3](../specification.md#3-tool-permissions-per-agent) in several load-bearing places:
+
+- **Bash** truncates output at ~30k characters and discards the tail. §3's `runCommand` requires head + marker + spill-to-temp-file so the agent can re-read the tail when it matters. §3 explicitly forbids blind head+tail truncation.
+- **Bash** permissions use wildcard patterns (e.g., `Bash(npm run *)`). §3 requires exact-match against `allowedCommands` and unconditional rejection of compound commands, regardless of allowlist.
+- **Grep** / **Glob** surface no `wasTruncated` signal. §3's `searchFiles` / `listFiles` require it so the agent can refine a query when truncated.
+- **Read** applies a 2000-line default cap. §3's `readFile` uses explicit pagination with no implicit cap.
+- **Edit** / **Write** can be restricted by `permissions.deny`, but `cat > file` inside Bash bypasses those rules. §10 layer-1 framework-disallowed invariants need to live inside the tool body itself, not in editable config.
+
+The contract also requires a uniform `ToolResult { data, isError }` shape, Zod input validation with structured error returns, and a `maxResultSizeChars` hard backstop — none of which Claude Code's built-ins expose.
+
+## Decision
+
+The `claude-cli` backend disables every Claude Code built-in tool and exposes the spec's toolset through an in-process MCP server. Each phase runs as a fresh Claude Code subprocess.
+
+## Alternatives considered
+
+- **Use Claude Code's built-ins as-is and relax the spec.** Rejected: the Tool Layer Contract is load-bearing for safety — spill-to-file guards against mid-diff truncation; exact-match + compound rejection guards against shell injection; framework-disallowed writes guard `.git/`. Softening those to match Claude Code's defaults weakens the system.
+- **Layer `permissions.deny` rules to approximate the spec without disabling built-ins.** Rejected: Bash leaks through `cat > file` / `cp` / `mv`, and the spec's exact-match requirement does not translate to wildcard permissions. The approximation leaks at exactly the places the invariants matter most.
+- **Reuse one long-lived Claude Code session across all three phases, via subagent dispatch with per-subagent `tools` palettes.** Saves per-cycle boot overhead (community reports ~50k tokens per subprocess boot). Couples the phases' invariants — tool palettes, system prompts, permissions — through Claude Code's subagent model instead of through explicit `AgentRuntime.run()` arguments, so the orchestrator can no longer specify a phase entirely at its call site. Deferred as an internal optimization of the `claude-cli` adapter; revisit if subscription rate limits or observed token economics force it.
+
+## Consequences
+
+**Easier:**
+- [Specification.md §3](../specification.md#3-tool-permissions-per-agent)'s Tool Layer Contract holds exactly as written. No spec amendment.
+- `src/tool/` is the only surface agents touch — uniform `ToolResult`, Zod inputs, per-tool size strategy, §10 layer-1 invariants inside the tool bodies.
+- Each phase's inputs are fully specified at the `AgentRuntime.run()` call site. No hidden cross-phase state.
+
+**Harder:**
+- Every cycle pays three Claude Code subprocess boots. Tokens spent on boot overhead count against `safety.maxTokensPerCycle` and against Claude subscription rate limits.
+- `--disallowedTools` must be maintained as Claude Code adds new built-ins. See [runtime.md](../runtime.md) for the maintenance invariant.
+
+**What would invalidate this:**
+- If maintaining `--disallowedTools` against Claude Code's evolving built-in catalog becomes a recurring source of leaks, Claude Code stops being usable as a harness — the right move is to drop the CLI path entirely and run the loop on bare Anthropic SDK.
+- If per-cycle boot overhead is measured at a level that prevents practical autonomous runs on a Claude subscription, migrate to reusing one Claude Code session per cycle with subagent dispatch. The change is internal to the adapter.

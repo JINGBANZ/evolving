@@ -1,6 +1,6 @@
 # Decisions
 
-An append-only log of non-obvious design choices. Each file captures **why** a decision was made, what alternatives were rejected, and what would invalidate it. The core wiki pages (`architecture.md`, `specification.md`) describe *what* the system does; decisions describe *why* it does it that way.
+An append-only log of non-obvious design choices. Each file captures **why** a decision was made, what alternatives were rejected, and what would invalidate it. The core wiki pages (`architecture.md`, `specification.md`, and other pages under `wiki/`) describe *what the system is and how it works*; decisions describe *why we chose this approach over the alternatives we considered*.
 
 ## When to add a decision
 
@@ -11,6 +11,12 @@ Add an ADR when a choice is:
 - **Hard to recover.** Explored alternatives, rejected reasons, or domain constraints would be expensive to rediscover.
 
 Don't add an ADR for trivial preferences, style choices, or things the code already makes obvious.
+
+## What NOT to capture in an ADR
+
+- **How the system works.** Implementation details, APIs, invocation shapes, module layouts, config schemas — these belong in wiki pages. A future contributor asking "how does X work?" should find the answer in the wiki, not by reading ADRs.
+- **Change narration.** "We used to do A; now we do B" is history. It belongs in an ADR only as *Context* for the *why* — never as a substitute for updating the wiki's present-tense description.
+- **Concrete test:** if you deleted the ADR file tomorrow, would a contributor still be able to understand how the system works by reading the wiki? If no, the ADR is carrying load that belongs in the wiki.
 
 ## File naming
 
@@ -29,7 +35,7 @@ Numbers don't reset, don't skip, don't get reused. A superseded ADR stays in pla
 What was the situation? What forces were in play?
 
 ## Decision
-What did we choose? Stated plainly.
+What did we choose? State it plainly. If the chosen approach has significant "how it works" detail, describe it in a wiki page and link to that page here — don't duplicate.
 
 ## Alternatives considered
 Brief notes on what was rejected and why. One or two sentences each.
@@ -38,7 +44,7 @@ Brief notes on what was rejected and why. One or two sentences each.
 What does this make easier, harder, or impossible? What would invalidate this decision?
 ```
 
-Keep each ADR short — one screen if possible. If it needs to be long, it probably belongs in the spec, not here.
+Keep each ADR short — one screen if possible. If the decision grows long, that usually means the "how it works" content has leaked in; move it to a wiki page and leave the ADR with just the decision, alternatives, and consequences.
 
 ## Superseding, not deleting
 
@@ -51,3 +57,6 @@ When a decision is reversed, write a new ADR that supersedes the old one. Update
 - [003 — `learnings` is a required field on every cycle log entry](./003-unified-learnings-field.md)
 - [004 — Tagged branch naming (`evolving/<run-tag>`) for parallel runs](./004-tagged-branches-for-parallel-runs.md)
 - [005 — Scalar metrics as secondary Gatekeeper signals](./005-scalar-metrics.md)
+- [006 — Runtime adapter disables Claude Code built-in tools; exposes the spec's toolset via an in-process MCP server](./006-runtime-adapter.md)
+- [007 — Defer streaming tool-event parsing and the Worker loop detector to v2](./007-defer-streaming-and-loop-detector.md)
+- [008 — Evolving ships as a CLI-only ESM npm package targeting Node ≥20](./008-npm-package-shape.md)

@@ -6,7 +6,7 @@ Guide for any Claude session working in this repo. Read this first.
 
 A CLI tool that runs a fixed **Scout → Worker → Gatekeeper** pipeline in a loop to autonomously iterate on a codebase toward a user-defined goal. Every cycle ends in `keep`, `discard`, `crash`, or `idle` — a kept cycle is one git commit; everything else leaves no trace. Humans evolve the agent prompts; agents evolve the project.
 
-**Status:** draft specification. Implementation has started (`src/`) but is early — currently a loop detector and two tool helpers.
+**Status:** draft specification. Implementation has started (`src/`) but is early — currently a CLI entry point, a loop detector primitive, and two tool helpers.
 
 ## Repo layout
 
@@ -15,7 +15,8 @@ CLAUDE.md         You are here. Project identity + universal rules.
 README.md         Public-facing project description.
 LICENSE           MIT.
 src/              Implementation.
-  agent/          Agent runtime primitives (e.g., loop detector).
+  cli.ts          CLI entry point.
+  agent/          Agent runtime primitives.
   tool/           Tool-layer utilities (e.g., command output truncation).
 wiki/             Living project documentation. See wiki/index.md for the page list.
 ```

@@ -126,7 +126,7 @@ interface AgentResult {
 
 ### v1 Backend: `claude-cli`
 
-Shells out to the `claude` CLI with `--system-prompt`, `--allowedTools`, etc. Uses existing Claude subscription, zero API key setup.
+Shells out to the `claude` CLI as a fresh subprocess per phase. Uses the existing Claude subscription — no API key required. See [runtime.md](./runtime.md) for the invocation shape, tool wiring, tripwires, and maintenance invariants.
 
 **Future backends (v2+):** Direct API calls to Anthropic, OpenAI, etc. The interface is designed to support this, but only `claude-cli` is implemented for v1.
 
@@ -189,17 +189,6 @@ CycleEntry[]       // most recent first, parsed from JSONL
 - The test command from config is included in `allowedCommands` so the Worker can run tests during development as a feedback loop. The orchestrator's post-work test run is the authoritative result passed to the Gatekeeper.
 
 Scout and Gatekeeper have no `runCommand` — they receive test results from the orchestrator as context.
-
-### Worker Loop Detector
-
-The Worker is the only multi-turn agent in the pipeline, so it is the only phase that can realistically loop (stuck retrying the same edit, re-running the same search). The Worker runner wraps a `LoopDetector` instance (see `src/agent/loop-detector.ts`).
-
-- On each turn, after the agent emits tool calls and text, the runner calls `detector.recordToolCalls(blocks)` and `detector.recordText(text)`.
-- If either returns a `LoopDetectionInfo`, the runner ends the Worker phase immediately and the orchestrator resolves the cycle as `crash` with `phase: "worker"` and `reason: "loop-detected: <detail>"`.
-- Defaults: window 4, trip at 3 consecutive identical signatures.
-- The wall-clock timeout (§7) and token budget are the fallbacks; the detector is the *fast* trip for the common failure mode. A tight loop is caught in ~3 turns instead of ~40.
-
-The crash reason `loop-detected` is a distinct log signal the Retrospector can cluster on — recurring loops usually indicate a Scout prompt that's producing ambiguous or impossible tasks, or a Worker prompt that's weak on pre-write reasoning.
 
 ---
 
@@ -424,7 +413,7 @@ async function runCycle(config: Config, history: CycleEntry[]): Promise<void> {
 Shape per phase:
 - `baseline` / `test`: `"Test runner crashed with <error summary> — the project's own test setup is broken; a human should fix before further cycles can be judged."`
 - `scout`: `"Scout produced malformed output (<error>) — prompt may need a schema-reminder clause."`
-- `worker`: `"Worker phase <timed out | exceeded token budget | hit loop detector> — task was likely too large or stuck; next Scout should narrow scope."` Or for tool-layer rejections: `"writeFile rejected '<path>' as a protected path — respect boundaries.protectedPaths when proposing edits."`
+- `worker`: `"Worker phase <timed out | exceeded token budget> — task was likely too large or stuck; next Scout should narrow scope."` Or for tool-layer rejections: `"writeFile rejected '<path>' as a protected path — respect boundaries.protectedPaths when proposing edits."`
 - `diff-classifier`: `"Diff classifier failed to parse the unified diff (<error>) — likely a novel file-type; testFilePatterns or the parser needs an update."`
 - `gatekeeper`: `"Gatekeeper produced malformed output (<error>) — prompt may need tightening around GatekeeperOutput schema."`
 
@@ -441,7 +430,7 @@ Shape per phase:
 | Diff classifier  | not capped | Deterministic, runs in milliseconds       |
 | Gatekeeper       | 3 min      | Reading diff + stats, evaluating test results |
 
-**How the budgets are enforced.** Each `timeBudget.<phase>` entry is a **hard per-phase wall-clock cap**: the orchestrator kills the agent process when its phase exceeds the budget, resolves the cycle as `crash` with `phase: <name>`, and moves on. `runtime.timeoutMinutes` is the **whole-cycle cap** (agent phases + tests + classifier); a cycle that somehow outruns the sum of its per-phase budgets (e.g., a pathological test suite) still gets killed by the outer cap. The [Worker loop detector](#worker-loop-detector) is a faster tripwire inside the Worker budget — it catches tight loops in ~3 turns instead of waiting 9 minutes.
+**How the budgets are enforced.** Each `timeBudget.<phase>` entry is a **hard per-phase wall-clock cap**: the orchestrator kills the agent process when its phase exceeds the budget, resolves the cycle as `crash` with `phase: <name>`, and moves on. `runtime.timeoutMinutes` is the **whole-cycle cap** (agent phases + tests + classifier); a cycle that somehow outruns the sum of its per-phase budgets (e.g., a pathological test suite) still gets killed by the outer cap.
 
 ---
 

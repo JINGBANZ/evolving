@@ -27,7 +27,14 @@ Before changing a wiki page, read it end to end. The spec is dense and cross-ref
 
 When you make a design decision that a future reader could reasonably question ("why didn't you do X instead?"), add an ADR under `wiki/decisions/`. Format and when-to-write rules are in `wiki/decisions/README.md`.
 
-Don't bury decision rationale in the core pages — it bloats them and loses the alternatives context. Core pages say *what* the system does; ADRs say *why* we chose it over alternatives.
+**The split:** core wiki pages describe *what the system is and how it works*; ADRs describe *why we chose this approach over the alternatives*. A reader asking "how does X work?" should always find the answer in a core page, not in an ADR.
+
+Two directions this rule cuts:
+
+- **Don't bury decision rationale in core pages.** Alternatives and rejected reasons belong in ADRs, not scattered through `architecture.md`, `specification.md`, or other core pages.
+- **Don't use ADRs as primary documentation.** If an ADR's "Decision" section is describing the chosen thing in more than a sentence or two — invocation shapes, full APIs, module layouts — that content belongs in a core page. The ADR states what was chosen and links out.
+
+Concrete test for the second direction: if you deleted the ADR file tomorrow, would a contributor still be able to understand how the system works by reading the wiki? If no, the ADR is carrying load that belongs in the wiki.
 
 ### 4. Default to extending existing pages. Promote to a new page only when earned.
 

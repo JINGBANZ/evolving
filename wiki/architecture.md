@@ -208,11 +208,15 @@ All commands default to `--tag main` when omitted. See [decisions/004](./decisio
 
 **`evolving merge`** is how the human brings agent work back to their main branch. It shows the diff, asks for confirmation, and performs the merge. The orchestrator never touches the user's main branch on its own — if it advances while evolving is running, the human reconciles manually.
 
+### Distribution
+
+Evolving is distributed as an unscoped npm package `evolving`. The CLI is the only exported surface — consumers run it via `npx evolving <command>` or install globally. The published tarball contains only the built CLI plus `README.md` and `LICENSE`; the `wiki/` and source do not ship. ESM-only, targets Node ≥20.
+
 ---
 
 ## 10. Agent Runtime
 
-The agent runtime is a pluggable interface. For v1, the only backend is `claude-cli` (shells out to the Claude CLI, uses existing subscription). The interface is designed to support future backends (direct API calls to Anthropic, OpenAI, etc.) without changing the orchestrator.
+The agent runtime is the pluggable boundary that drives each pipeline phase as an agent session. v1 ships a single backend (`claude-cli`) that invokes the Claude CLI as a fresh subprocess per phase and uses the existing Claude subscription. See [runtime.md](./runtime.md) for how the backend works, the tool-wiring model, and per-phase tripwires.
 
 ---
 

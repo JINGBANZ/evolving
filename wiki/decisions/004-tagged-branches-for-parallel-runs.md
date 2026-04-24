@@ -4,7 +4,7 @@
 
 ## Context
 
-The original spec assumed a single `evolving` branch per repository. "Multiple concurrent evolution streams" was listed as a v1 non-goal in `architecture.md` §11. The lockfile (`.evolving/lock`) ensured only one orchestrator process per repo.
+The original spec assumed a single `evolving` branch per repository. "Multiple concurrent evolution streams" was listed as a v1 non-goal. The lockfile (`.evolving/lock`) ensured only one orchestrator process per repo.
 
 Three real use cases want parallel runs on the same repo:
 
@@ -16,15 +16,11 @@ The cost of making this work is small: branch naming convention + a tag-keyed lo
 
 ## Decision
 
-Branches follow the convention **`evolving/<run-tag>`**, with default `evolving/main`. The orchestrator accepts a `--tag <name>` flag on `init` and `run`; if omitted, it defaults to `main`.
+Branches follow the convention **`evolving/<run-tag>`**, with default `evolving/main`. Per-tag state (lockfile, log, prompts, retrospectives) is namespaced under `.evolving/<tag>/`, except the default tag which lives flat under `.evolving/` to keep the common case uncluttered. Multiple tags can run concurrently in the same repo; tags do not share state.
 
-- `evolving init --tag perf` creates the branch `evolving/perf` and namespaces state under `.evolving/perf/`.
-- The default tag `main` is a special case: its state lives directly under `.evolving/` (not `.evolving/main/`) to keep the default layout flat. Only non-default tags get a subdirectory.
-- The lockfile is keyed per tag: `.evolving/lock` for `main`, `.evolving/<tag>/lock` for others. Multiple tags can run concurrently in the same repo.
-- `evolving history`, `evolving retrospect`, `evolving merge` all accept `--tag <name>`, defaulting to `main`.
-- Each tag has its own prompts directory and log file. Tags do not share state.
+The orchestrator never touches the user's main branch on its own — `evolving merge --tag <name>` is the explicit merge surface.
 
-`evolving merge --tag <name>` merges `evolving/<tag>` back into the user's main branch (e.g., `main` or `master`); the orchestrator never touches the user's main branch on its own.
+See [specification.md §9](../specification.md#9-concurrency--locking) for locking, [§11](../specification.md#11-init-phase-details) for the per-tag file layout, and [architecture.md §9](../architecture.md#9-cli-interface--onboarding) for the CLI `--tag` flag behavior.
 
 ## Alternatives considered
 

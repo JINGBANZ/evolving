@@ -8,63 +8,21 @@ The Gatekeeper's current decision surface is binary: pass/fail tests, the binary
 
 This leaves a real gap:
 
-- A cycle that keeps tests green while doubling bundle size, adding 500 lines of dead code, or tanking a benchmark passes the Gatekeeper on equal footing with a lean simplification. The simplification bias in `gatekeeper.md` rests entirely on prose-level judgment of the diff.
-- Many projects have an obvious numeric proxy for "did this make the codebase healthier": LOC, lint-warning count, type-error count, bundle size, p95 latency, Lighthouse score. None of these are available to the Gatekeeper today.
-- `evolving history` shows a coverage sparkline but no other trend, so a user running evolving overnight cannot see "is the code getting smaller, faster, cleaner" at a glance — only "are tests passing and is coverage up."
+- A cycle that keeps tests green while doubling bundle size, adding 500 lines of dead code, or tanking a benchmark passes the Gatekeeper on equal footing with a lean simplification. The simplification bias rests entirely on prose-level judgment of the diff.
+- Many projects have an obvious numeric proxy for "did this make the codebase healthier": LOC, lint-warning count, type-error count, bundle size, p95 latency, Lighthouse score. None are available to the Gatekeeper today.
+- `evolving history` shows a coverage sparkline but no other trend — a user running evolving overnight cannot see "is the code getting smaller, faster, cleaner" at a glance, only "are tests passing and is coverage up."
 
 Karpathy's autoresearch runs a minimal version of this idea: one scalar (`val_bpb`), keep-if-improved. That's too narrow for evolving's general-purpose scope, but the underlying shape — every cycle lands a numeric delta on the same axis — is worth borrowing.
 
 ## Decision
 
-Introduce a `metrics` block in `evolving.config.json`. Each entry is a named scalar defined by a command that prints a number, plus an **optional** direction:
+Introduce a `metrics` block in `evolving.config.json`: a map of named scalars, each defined by a command that prints a number, plus an **optional** direction. Metrics with `direction` set are *directional* (the Gatekeeper weighs regressions as suspicion against a keep); metrics without `direction` are *observational* (trend-rendered in `evolving history`, not fed into Gatekeeper logic). `loc` and `coverage` are default-on built-ins.
 
-```json
-"metrics": {
-  "loc":        { "command": "tokei --output json src | jq .Total.code" },
-  "lint":       { "command": "npm run lint:count --silent",              "direction": "lower" },
-  "lighthouse": { "command": "node scripts/lighthouse.mjs",              "direction": "higher", "sampleEveryNCycles": 10 }
-}
-```
+Metric commands run at baseline and post-work under the same command-whitelist machinery as `runCommand`. A command that fails or produces non-numeric output records `null` and the cycle continues — metric failures never crash.
 
-**Directional vs observational metrics.** Metrics split into two kinds:
+The Gatekeeper treats directional scalars as **supporting evidence, not a hard gate**. The binary success criterion and test integrity remain the primary gate.
 
-- **Directional** (`direction: "lower"` or `"higher"`) — quality aggregates whose good direction is task-independent: coverage, lint-warning count, type-error count, Lighthouse score, p95 latency, benchmark ms. Regressing these is a signal regardless of what the Scout picked.
-- **Observational** (direction omitted) — volume metrics whose good direction depends on the task: LOC, bundle size, dep count, file count. A feature legitimately grows them; a refactor legitimately shrinks them. They are captured and trend-rendered in `evolving history` for long-run drift awareness, but are not fed into the Gatekeeper's weighing logic — a fixed direction would false-signal on whichever side isn't happening this cycle.
-
-The absence of the `direction` field is the observational signal — no sentinel value like `"neutral"` or `"-"`. This keeps the Gatekeeper logic as "if direction is defined, weigh the delta; otherwise skip," with no special enum case.
-
-**Orchestrator behavior:**
-
-- Runs each metric command at **baseline** (cycle start) and **post-work** (after Worker, before Gatekeeper). Both values and the delta are captured in the log entry.
-- Metric commands execute under the same command-whitelist machinery as `runCommand` (compound commands rejected; exact string match to allowlist). A metric command is implicitly added to `allowedCommands` when declared in `metrics`.
-- If a metric command exits non-zero or prints non-numeric output, the value is recorded as `null` and the orchestrator continues. A metric failure never crashes the cycle.
-- `sampleEveryNCycles: N` runs the metric only on cycles where `cycleNumber % N === 0`. Between samples, the value is `null` and treated as unchanged by the Gatekeeper. This is the escape valve for expensive metrics like Lighthouse (~30–60s, needs a running server).
-
-**Built-in default-on metrics (zero user config):**
-
-- `coverage` — already exists, directional (`higher` better), promoted into the `metrics` surface for uniform display and history.
-- `loc` — observational (no direction), computed via `tokei` with `cloc` as fallback. If neither is on PATH at cycle start, the orchestrator logs "LOC metric unavailable — `brew install tokei` to enable" once per run and omits the metric; it does not fail the cycle.
-
-**Gatekeeper input extension.** The Gatekeeper receives a new `scalarStats` object:
-
-```typescript
-interface ScalarStats {
-  [metricName: string]: {
-    baseline: number | null
-    postWork: number | null
-    direction?: "lower" | "higher"   // omitted = observational; not weighed by Gatekeeper
-    improved: boolean | null          // null if direction omitted or either endpoint is null
-  }
-}
-```
-
-**Gatekeeper prompt addition (secondary signal, not a veto):**
-
-> Directional scalar metrics (those with a declared direction) are supporting evidence, not a hard gate. A regression on a directional scalar raises suspicion weight against a keep, but does not by itself force a discard — scalars are noisy (Lighthouse ±5, benchmark jitter) and binary success criteria plus test integrity remain the primary gate. When multiple directional scalars regress alongside a marginal success-criterion pass, lean toward discard. When directional scalars improve alongside equal functionality, lean toward keep and set `simplification: true`. Observational scalars (no declared direction, e.g. LOC) are informational only — do not weigh their delta.
-
-**Log entry extension.** `CycleEntryBase` gains `metrics?: ScalarStats`, preserved on keep and discard so the Retrospector and `evolving history` can trend them.
-
-**`evolving history` extension.** One sparkline per defined metric, rendered under the coverage line. No other rendering changes.
+See [specification.md §5](../specification.md#5-log-entry-schema) for `ScalarStats`, [§10](../specification.md#10-configuration-schema) for the `metrics` config shape, [§12](../specification.md#12-evolving-history-output) for the history sparkline rendering, and [§14](../specification.md#14-default-agent-prompt-contents) for the Gatekeeper's scalar-weighing clause.
 
 ## Alternatives considered
 
