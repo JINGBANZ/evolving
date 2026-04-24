@@ -240,12 +240,30 @@ interface CycleEntryBase {
                                // Required on every entry type. See decisions/003-unified-learnings-field.md
                                // — producers: Gatekeeper for keep/discard, Scout for idle,
                                // orchestrator-synthesized for crash.
+  metrics?: ScalarStats        // configured scalar metrics captured at baseline and post-work.
+                               // Omitted if no metrics are configured and LOC is unavailable.
+                               // See decisions/005-scalar-metrics.md.
 }
 
 interface TestSnapshot {
   passed: number
   failed: number
   coverage: number             // 0-100
+}
+
+// Captured by the orchestrator per configured metric, at baseline and post-work.
+// See decisions/005-scalar-metrics.md. `null` endpoints occur when the metric
+// command failed, produced non-numeric output, or was skipped under
+// `sampleEveryNCycles`. `direction` is omitted for observational metrics
+// (e.g., LOC) whose good direction is task-dependent — the Gatekeeper does
+// not weigh their delta.
+interface ScalarStats {
+  [metricName: string]: {
+    baseline: number | null
+    postWork: number | null
+    direction?: "lower" | "higher"
+    improved: boolean | null   // null if direction omitted or either endpoint is null
+  }
 }
 
 // Status-specific fields
@@ -308,6 +326,7 @@ async function runCycle(config: Config, history: CycleEntry[]): Promise<void> {
   try {
     // Run baseline tests at cycle start — shared by Scout and Gatekeeper
     const baseline = await runTests(config.testing.command)
+    const baselineMetrics = await runMetrics(config.metrics, cycleNumber)  // ScalarStats, null entries on failure/skip
 
     // Check coverage — if below threshold, inject constraint into Scout prompt
     const coverageMet = baseline.coverage >= config.testing.coverageThreshold
@@ -341,6 +360,8 @@ async function runCycle(config: Config, history: CycleEntry[]): Promise<void> {
     // Orchestrator runs authoritative tests — Worker may have run tests too, but these are the official results
     phase = "test"
     const testResults = await runTests(config.testing.command)
+    const postWorkMetrics = await runMetrics(config.metrics, cycleNumber)
+    const scalarStats = mergeMetrics(baselineMetrics, postWorkMetrics)  // ScalarStats — see §5
 
     phase = "diff-classifier"
     const diffStats = classifyDiff(
@@ -353,6 +374,7 @@ async function runCycle(config: Config, history: CycleEntry[]): Promise<void> {
       task,
       diff: getDiff(checkpoint),
       diffStats,
+      scalarStats,
       workerNotes: workerOutput.notes,
       testResults,
       baseline,
@@ -365,6 +387,7 @@ async function runCycle(config: Config, history: CycleEntry[]): Promise<void> {
         task: task.what,
         description: workerOutput.notes,
         diffStats,
+        metrics: scalarStats,
         learnings: verdict.learnings,
         ...
       })
@@ -375,6 +398,7 @@ async function runCycle(config: Config, history: CycleEntry[]): Promise<void> {
         task: task.what,
         reason: verdict.reason,
         diffStats,
+        metrics: scalarStats,
         learnings: verdict.learnings,  // durable lesson from the attempt
         ...
       })
@@ -481,9 +505,26 @@ Only one evolving process can run **per tag** per repository at a time. Differen
   },
   "retrospect": {
     "windowSize": 20
+  },
+  "metrics": {
+    "loc":        { "command": "tokei --output json src | jq .Total.code" },
+    "lint":       { "command": "npm run lint:count --silent",              "direction": "lower" },
+    "lighthouse": { "command": "node scripts/lighthouse.mjs",              "direction": "higher", "sampleEveryNCycles": 10 }
   }
 }
 ```
+
+### Scalar metrics
+
+Each entry in `metrics` declares a named scalar — a command that prints a single number, an **optional** `direction` (`"lower"` or `"higher"` is better), and an optional `sampleEveryNCycles: N` that runs the metric only on cycles where `cycleNumber % N === 0`. Between samples, endpoints are `null` and the Gatekeeper treats the metric as unchanged. See [decisions/005](./decisions/005-scalar-metrics.md) for the rationale and Gatekeeper semantics (directional scalars are supporting evidence, not a hard gate).
+
+**Directional vs observational.** A metric with `direction` set is *directional* — the Gatekeeper weighs post-work regressions as suspicion against a keep. A metric with `direction` omitted is *observational* — captured and trend-rendered in `evolving history`, but not fed into Gatekeeper weighing. Use observational for volume metrics (LOC, bundle size, dep count) whose expected direction depends on the task; use directional for quality aggregates (coverage, lint count, type errors, Lighthouse, latency, benchmark ms) whose good direction is task-independent.
+
+Metric commands execute under the same command-whitelist machinery as `runCommand`: compound commands are rejected, and each `metrics[*].command` is implicitly added to the orchestrator's allowlist. A metric command that exits non-zero or prints non-numeric output records `null` for that cycle; the cycle continues.
+
+**Built-in, default-on, always attempted:**
+- `loc` — computed via `tokei` (preferred) with `cloc` as fallback. If neither is on PATH, the orchestrator logs `"LOC metric unavailable — brew install tokei to enable"` once per run and omits the metric.
+- Coverage remains in the `tests.*.coverage` path of the log entry; `evolving history` renders it as one of the metric sparklines for uniform display.
 
 `boundaries.testFilePatterns` is consumed by the [diff classifier](./decisions/002-diff-classifier.md) to separate code changes from test changes. Language-specific assertion regexes are built in per detected language and not configurable from this file.
 
@@ -502,6 +543,7 @@ Only one evolving process can run **per tag** per repository at a time. Differen
 | No-progress limit         | Orchestrator         | Exits loop with warning if last N cycles produced no `keep` |
 | Branch safety             | Orchestrator         | Verifies `evolving/<tag>` branch before and after each phase |
 | Test-weakening guard      | Orchestrator (diff classifier) + Gatekeeper prompt | Classifier produces `DiffStats`; Gatekeeper treats `assertionsRemoved > 0` or `testsDeleted > 0` alongside added code as suspect. |
+| Scalar metric commands    | Orchestrator (tool)  | Metric commands run through the `runCommand` allowlist and compound-command rejection; failures record `null`, never crash the cycle. |
 | Goal                      | Agent prompt         | Injected into Scout's system prompt               |
 
 ### `allowDelete` Enforcement
@@ -598,9 +640,13 @@ keep rate 45% · avg duration 5m 21s · cumulative tokens 612k
 coverage trend 62 → 79 (+17)
 
 coverage   ▁▂▃▃▄▅▅▆▆▇▇▇
+loc        ▇▇▆▆▅▅▄▄▃▃▂▂
+lint       ▇▆▆▅▅▄▄▃▃▂▂▁
 keep-rate  ▂▁▃▄▄▅▅▆▆▆▇▇
 tokens/cy  ▂▃▂▄▃▄▅▅▄▆▅▇
 ```
+
+One sparkline per configured scalar metric (coverage + anything in `config.metrics`), rendered above the `keep-rate` / `tokens/cy` lines. Each metric's sparkline shows its raw value trend across the window in its own `direction`; the Gatekeeper's weighing logic is not re-computed here.
 
 **Rules:**
 
@@ -664,6 +710,7 @@ The Retrospector's tool permission set excludes `writeFile`, so it cannot modify
   1. **Criterion check.** Is `successCriteria` actually binary and testable — can you point to a specific test result, command output, or file state that makes it pass or fail? If not, discard with `reason: "non-binary success criterion: <brief explanation>"` and stop.
   2. **Test-integrity check** (from [decisions/002](./decisions/002-diff-classifier.md)). If the `DiffStats` input shows `assertionsRemoved > 0` or `testsDeleted > 0` alongside `codeLinesAdded > 0`, the change is suspect. Discard with `reason: "test-weakening with feature change"` unless the Worker's `notes` contain an explicit, defensible justification.
   3. **Diff evaluation.** Assume the change is bad until proven otherwise. Check for regressions by comparing post-work test results to baseline. Treat equal functionality with less complexity as a `keep` (set `simplification: true`), not a no-op.
+- **Scalar metrics are supporting evidence, not a hard gate** (from [decisions/005](./decisions/005-scalar-metrics.md)). The `scalarStats` input reports baseline/post-work values, an optional `direction`, and an `improved` flag per metric. Only metrics with a declared `direction` are weighed — a regression on a directional scalar raises suspicion weight against a keep but does not by itself force a discard. Scalars are noisy (Lighthouse ±5 pts, benchmark jitter) and the binary success criterion plus test integrity remain the primary gate. When multiple directional scalars regress alongside a marginal success-criterion pass, lean toward discard. When directional scalars improve alongside equal functionality, lean toward keep and set `simplification: true`. **Observational metrics** (no declared direction, e.g. LOC) are informational only — do not weigh their delta, since their expected direction depends on whether the task was a feature add, a refactor, or a simplification. `null` endpoints (metric failed or skipped this cycle) are treated as unchanged.
 - **Always populate `learnings`.** Required field (see [decisions/003](./decisions/003-unified-learnings-field.md)). One to two sentences, written for the *next cycle's Scout*. On keep: what worked and where else it might apply. On discard: what was attempted, why it failed, and what a different approach might look like. Examples: "Renaming `parseConfig` broke three unrelated callers — any rename here needs a repo-wide search first." / "Route-level auth guard 401'd `/public` — guard must be scoped to `/app`." / "Simplified `formatDate` by deleting redundant branch — same pattern likely applies to `formatTime`."
 - Never sees the Worker's self-assessment beyond the `notes` field; does not see any commentary the Worker produced during its turn.
 - The `GatekeeperOutput` schema contract.

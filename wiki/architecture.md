@@ -78,6 +78,7 @@ The orchestrator is plain TypeScript code (not an agent). It owns the pipeline, 
 
 - **Runs the pipeline:** Scout → Worker → Gatekeeper, sequentially.
 - **Runs authoritative tests:** The orchestrator runs tests at two fixed points — baseline (start of cycle) and post-work (after Worker). These are the results the Gatekeeper sees. The Worker may also run tests during its phase for its own feedback loop, but those results are not passed to the Gatekeeper.
+- **Captures scalar metrics:** Runs each configured metric command at baseline and post-work, passes baseline/post-work values and deltas to the Gatekeeper as supporting evidence. Metric failures are recorded as null, never crash the cycle. See [decisions/005](./decisions/005-scalar-metrics.md).
 - **Classifies the diff:** After the Worker phase, runs the deterministic [diff classifier](./decisions/002-diff-classifier.md) to produce code-vs-test line counts, assertion deltas, and test-deletion counts. Passes these stats to the Gatekeeper alongside the diff.
 - **Enforces boundaries:** Protected paths, file extensions, allowed commands, timeouts, token budgets — all enforced programmatically at the tool level, not by prompting agents to behave.
 - **Enforces coverage gating:** If coverage is below the configured threshold, the orchestrator injects a hard constraint forcing the Scout to pick test tasks. This is how the guardrail bootstraps itself.
