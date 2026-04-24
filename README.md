@@ -51,7 +51,7 @@ npx evolving merge [--tag <name>]      # interactive merge of evolving/<tag> int
 
 `evolving init` walks you through setting the goal, boundaries, and runtime backend, then scaffolds everything on a new `evolving/<tag>` branch (tag defaults to `main`). `evolving run` starts the loop. `evolving merge` is how you bring agent work back — the orchestrator never touches your main branch on its own.
 
-Multiple tags can run concurrently on the same repo for A/B prompt experiments or parallel goals. See [decisions/004](wiki/decisions/004-tagged-branches-for-parallel-runs.md).
+Multiple tags can run concurrently on the same repo for A/B prompt experiments or parallel goals.
 
 ## Bootstrapping on a project with zero tests
 
@@ -83,7 +83,7 @@ All safety boundaries are enforced programmatically — at the tool level, not b
 
 Quality rules (simplification bias, binary criteria, anti-overfitting) are enforced a different way — the Gatekeeper is an adversarial reviewer and rejects work that violates them. Safety failures corrupt state; quality failures cost a cycle. The mechanism matches the blast radius.
 
-## What evolving deliberately does *not* do (v1)
+## What evolving deliberately does _not_ do (v1)
 
 - No multi-repo support — one project per run.
 - No PR creation, code review integration, or auto-deployment — the agent commits to a branch; you decide how to integrate.
@@ -107,10 +107,8 @@ Quality rules (simplification bias, binary criteria, anti-overfitting) are enfor
 
 ## Specifications
 
-- [Architecture](wiki/architecture.md) — vision, loop, agents, safety model, CLI.
-- [Specification](wiki/specification.md) — schemas, pseudocode, config, prompt contracts.
-- [Decisions log](wiki/decisions/) — ADRs for non-obvious design choices.
+Architecture and design documentation will be published alongside the first implementation release.
 
 ## License
 
-See [LICENSE](LICENSE).
+[MIT](LICENSE).
