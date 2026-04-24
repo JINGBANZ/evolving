@@ -1,0 +1,45 @@
+{
+  "name": "evolving",
+  "version": "0.0.1",
+  "description": "Autonomously iterate on a codebase with a Scout → Worker → Gatekeeper loop.",
+  "type": "module",
+  "bin": {
+    "evolving": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc",
+    "prepublishOnly": "npm run build"
+  },
+  "keywords": [
+    "autonomous",
+    "agent",
+    "cli",
+    "evolution",
+    "claude",
+    "llm",
+    "codegen",
+    "orchestrator"
+  ],
+  "license": "MIT",
+  "author": "Forrest",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JINGBANZ/evolving.git"
+  },
+  "homepage": "https://github.com/JINGBANZ/evolving#readme",
+  "bugs": {
+    "url": "https://github.com/JINGBANZ/evolving/issues"
+  },
+  "devDependencies": {
+    "@types/node": "^25.6.0",
+    "typescript": "^6.0.3"
+  }
+}
