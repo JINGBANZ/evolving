@@ -501,9 +501,9 @@ Only one evolving process can run **per tag** per repository at a time. Differen
     "windowSize": 20
   },
   "metrics": {
-    "loc":        { "command": "tokei --output json src | jq .Total.code" },
-    "lint":       { "command": "npm run lint:count --silent",              "direction": "lower" },
-    "lighthouse": { "command": "node scripts/lighthouse.mjs",              "direction": "higher", "sampleEveryNCycles": 10 }
+    "lint":       { "command": "npm run lint:count --silent",  "direction": "lower" },
+    "bundle":     { "command": "node scripts/bundle-size.mjs", "direction": "lower" },
+    "lighthouse": { "command": "node scripts/lighthouse.mjs",  "direction": "higher", "sampleEveryNCycles": 10 }
   }
 }
 ```
@@ -514,9 +514,10 @@ Each entry in `metrics` declares a named scalar — a command that prints a sing
 
 **Directional vs observational.** A metric with `direction` set is *directional* — the Gatekeeper weighs post-work regressions as suspicion against a keep. A metric with `direction` omitted is *observational* — captured and trend-rendered in `evolving history`, but not fed into Gatekeeper weighing. Use observational for volume metrics (LOC, bundle size, dep count) whose expected direction depends on the task; use directional for quality aggregates (coverage, lint count, type errors, Lighthouse, latency, benchmark ms) whose good direction is task-independent.
 
-Metric commands execute under the same command-whitelist machinery as `runCommand`: compound commands are rejected, and each `metrics[*].command` is implicitly added to the orchestrator's allowlist. A metric command that exits non-zero or prints non-numeric output records `null` for that cycle; the cycle continues.
+Metric commands execute under the same command-whitelist machinery as `runCommand`: compound commands (containing `;`, `&&`, `||`, `|`, backticks, or `$()`) are rejected, and each `metrics[*].command` is implicitly added to the orchestrator's allowlist (an entry is allowlisted against itself). A metric command that exits non-zero, prints non-numeric output, fails compound rejection, or times out records `null` for that cycle; the cycle continues. **Pipelines must be wrapped in a script** (`node scripts/loc.mjs` instead of `tokei … | jq …`) — see [decisions/012](./decisions/012-no-compound-metric-commands.md).
 
-**Built-in, default-on, always attempted:**
+**Built-in, default-on, always attempted:** these are computed by the orchestrator directly, not through user-config `metrics[*]` entries — they bypass the compound-rejection gate because no user command is involved.
+
 - `loc` — computed via `tokei` (preferred) with `cloc` as fallback. If neither is on PATH, the orchestrator logs `"LOC metric unavailable — brew install tokei to enable"` once per run and omits the metric.
 - Coverage remains in the `tests.*.coverage` path of the log entry; `evolving history` renders it as one of the metric sparklines for uniform display.
 

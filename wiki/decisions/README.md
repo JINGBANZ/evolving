@@ -63,3 +63,4 @@ When a decision is reversed, write a new ADR that supersedes the old one. Update
 - [009 — Quality gates: Biome + Husky + lint-staged + Bun test, 95% coverage floor](./009-quality-gates.md)
 - [010 — Path-scope check is symlink-aware via `realpath`, not lexical-only](./010-symlink-aware-path-scope.md)
 - [011 — `.git/` mutation block matches any path segment, not just the top level](./011-git-segment-rejection-at-any-depth.md)
+- [012 — Metric commands cannot be shell pipelines; user-config `loc` is not a thing](./012-no-compound-metric-commands.md)

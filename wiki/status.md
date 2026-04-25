@@ -116,6 +116,10 @@ Order is roughly the next chunks we'd take in, but not strict — pick what unbl
 
 _(persistence shipped in chunk 6 — see "Built → Persistence" above)_
 
+### Built-in metrics (`loc`)
+
+- Spec §10 says `loc` is computed by the orchestrator via `tokei`/`cloc` directly, **not** via a user-config `MetricEntry`. The user-facing `metrics-runner.ts` covers the `metrics[*]` path; the built-in computation is its own module the orchestrator chunk will add (probably `src/orchestrator/builtin-metrics.ts`). See [ADR 012](./decisions/012-no-compound-metric-commands.md) for why these are split.
+
 ### CLI commands beyond stub
 
 - `init` (interactive setup, branch creation, prompt scaffolding) — [spec §11](./specification.md#11-init-phase-details)
@@ -140,3 +144,4 @@ If anything in the wiki currently disagrees with `src/`, list it here so a futur
 
 - **`readFile` body duplicated in `scoped-read-file.ts`.** The pagination + EOF-marker + path-scope flow is reimplemented rather than wrapped (no clean post-process hook for the additional glob check). Risk: header format / pagination semantics drift between the two files. Fix when next touching either: extract a shared inner helper. Tracked here so the next edit in this neighborhood doesn't compound the duplication.
 - **Retrospector glob narrowing belongs to the orchestrator chunk.** `defaultRetrospectorGlobs()` returns both `.evolving/prompts/*.md` and `.evolving/*/prompts/*.md`. That's the right fallback for callers that don't yet know the active tag, but the orchestrator should pass a single tag-narrowed glob (`.evolving/prompts/*.md` for `main`, `.evolving/<tag>/prompts/*.md` otherwise) so the Retrospector cannot inspect prompts from other tags. Wire this in the orchestrator chunk.
+- **`MetricSnapshot` collapses every failure cause into `null`.** `runMetrics` returns `null` whether the cause was compound rejection, non-zero exit, non-numeric stdout, timeout, spawn error, or `sampleEveryNCycles` skip. Spec §10's wire shape (`number | null`) doesn't carry a reason, so this matches the spec — but the orchestrator wire-up chunk needs a logging surface so a user can distinguish "metric is misconfigured" from "metric was skipped this cycle." Resolve before metrics run autonomously.
