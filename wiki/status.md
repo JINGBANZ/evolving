@@ -38,9 +38,12 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 - `src/tool/types.ts` (`Tool`, `ToolResult`, `ToolContext`, `applyHardBackstop`, `DEFAULT_MAX_RESULT_SIZE_CHARS`) → [spec §3 tool layer contract](./specification.md#tool-layer-contract)
 - `src/tool/head-limit.ts` (`applyHeadLimit` — head-limit + `wasTruncated` flag) → [spec §3 tool layer table](./specification.md#tool-layer-contract)
 - `src/tool/truncate-command-output.ts` (`truncateCommandOutput` — head + marker + spill) → [spec §3 tool layer table](./specification.md#tool-layer-contract)
-- `src/tool/path-scope.ts` (`resolveInsideCwd` — lexical + symlink-aware cwd-scope check; layer-1 invariant from spec §10) → [spec §10 enforcement model](./specification.md#enforcement-model)
+- `src/tool/path-scope.ts` (`resolveInsideCwd` — lexical + symlink-aware cwd-scope check; layer-1 invariant from spec §10) → [spec §10 enforcement model](./specification.md#enforcement-model), [ADR 010](./decisions/010-symlink-aware-path-scope.md)
+- `src/tool/validate-command.ts` (`validateCommand` — pure compound + allowlist gate; `tokenizeCommand` — quote-aware argv splitter) → [spec §3 tool permissions](./specification.md#3-tool-permissions-per-agent), [spec §10 enforcement model](./specification.md#enforcement-model)
 - `src/tool/read-file.ts` (`readFile` — line-based pagination, cwd-scoped) → [spec §3 tool layer table](./specification.md#tool-layer-contract)
 - `src/tool/list-files.ts` (`listFiles` — single-level head-limited directory listing, cwd-scoped) → [spec §3 tool layer table](./specification.md#tool-layer-contract)
+- `src/tool/run-command.ts` (`createRunCommand` factory — closure over allowlist + timeout; `shell: false` execution; head+marker+spill output truncation) → [spec §3 tool layer table](./specification.md#tool-layer-contract)
+- `src/tool/search-files.ts` (`searchFiles` — ripgrep wrapper; head-limited matches with `wasTruncated`; cwd-scoped) → [spec §3 tool layer table](./specification.md#tool-layer-contract)
 
 ### Agent runtime (partial)
 
@@ -68,9 +71,9 @@ Order is roughly the next chunks we'd take in, but not strict — pick what unbl
 
 ### Tool implementations and in-process MCP server
 
-- `writeFile`, `runCommand`, `searchFiles`, `readLog`, `deleteFile` — [spec §3](./specification.md#3-tool-permissions-per-agent)
+- `writeFile`, `readLog`, `deleteFile` — [spec §3](./specification.md#3-tool-permissions-per-agent)
 - In-process MCP server that exposes the tools to the runtime — [ADR 006](./decisions/006-runtime-adapter.md)
-- Boundary enforcement: protected paths, file extensions, command allowlist, compound-command rejection — [spec §10 enforcement model](./specification.md#enforcement-model)
+- Boundary enforcement still pending for `writeFile`: protected paths, file extensions — [spec §10 enforcement model](./specification.md#enforcement-model). (Command allowlist + compound-command rejection are already done in `src/tool/validate-command.ts`.)
 
 ### `claude-cli` runtime adapter
 
