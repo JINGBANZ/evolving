@@ -1,0 +1,82 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`ScoutOutput exports a JSON Schema snapshot 1`] = `
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "generalizable": {
+          "const": true,
+          "type": "boolean",
+        },
+        "kind": {
+          "const": "task",
+          "type": "string",
+        },
+        "scopeJustification": {
+          "minLength": 1,
+          "type": "string",
+        },
+        "successCriteria": {
+          "minLength": 1,
+          "type": "string",
+        },
+        "what": {
+          "minLength": 1,
+          "type": "string",
+        },
+        "where": {
+          "items": {
+            "minLength": 1,
+            "type": "string",
+          },
+          "type": "array",
+        },
+        "why": {
+          "minLength": 1,
+          "type": "string",
+        },
+      },
+      "required": [
+        "kind",
+        "what",
+        "why",
+        "where",
+        "successCriteria",
+        "scopeJustification",
+        "generalizable",
+      ],
+      "type": "object",
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "idle",
+          "type": "string",
+        },
+        "learnings": {
+          "minLength": 1,
+          "type": "string",
+        },
+      },
+      "required": [
+        "kind",
+        "learnings",
+      ],
+      "type": "object",
+    },
+  ],
+  "~standard": {
+    "jsonSchema": {
+      "input": [Function],
+      "output": [Function],
+    },
+    "validate": [Function],
+    "vendor": "zod",
+    "version": 1,
+  },
+}
+`;
