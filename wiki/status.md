@@ -92,9 +92,11 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 - `src/agent-runtime/default-prompts.ts` — exports the four role prompts (`SCOUT_PROMPT_DEFAULT`, `WORKER_PROMPT_DEFAULT`, `GATEKEEPER_PROMPT_DEFAULT`, `RETROSPECTOR_PROMPT_DEFAULT`) plus a `PROMPT_FILES` map keyed by filename. Each prompt contains every clause spec §14 marks as required (binary success criteria, scope discipline, three-stage Gatekeeper evaluation, etc.). The orchestrator prepends the shared preamble (goal, history, autonomy framing, JSON Schema) at runtime; these files contain only role-specific guidance.
 - `src/persistence/scaffold-prompts.ts` (`scaffoldPrompts(promptsDir) → { written, kept }`) — `mkdir -p` the dir, write each missing file, **never** overwrite existing files (humans evolve these). Used by `evolving init` and idempotent on re-run.
 
-### Agent runtime (partial)
+### Agent runtime
 
 - `src/agent-runtime/loop-detector.ts` (loop-detector primitive) → [ADR 007](./decisions/007-defer-streaming-and-loop-detector.md)
+- `src/agent-runtime/mcp-server.ts` (`buildEvolvingMcpServer`, `toSdkTool`, `mcpToolName`, `MCP_SERVER_NAME`) — converts the project's `Tool<T>[]` palette into a Claude Agent SDK in-process MCP server (`createSdkMcpServer`). Each tool's Zod object schema becomes the MCP tool's input schema; `ToolResult { data, isError }` becomes a `CallToolResult` with one text-content block; the per-tool `maxResultSizeChars` hard backstop runs after the tool's own size strategy. Tools are exposed to agents as `mcp__evolving__<name>`. → [ADR 006](./decisions/006-runtime-adapter.md)
+- `src/agent-runtime/runtime.ts` (`createClaudeCliRuntime`, `AgentRuntime`, `AgentResult`, `AgentRunOptions`) — implements [spec §2](./specification.md#2-agent-runtime-interface) over the Claude Agent SDK's `query()`. Disables every Claude Code built-in via `tools: []` (future-proof; no maintenance deny-list), wires our MCP server via `mcpServers`, lists role tools in `allowedTools`, and uses an `AbortController` for the per-phase timeout. Status maps: `result: success` → `ok`; `result: error_*` or query-throws → `error`; abort-fired → `timeout`. The `queryFn` injection seam lets tests exercise argv assembly, output extraction, and timeout handling without spawning a real Claude Code process. → [runtime.md](./runtime.md), [ADR 006](./decisions/006-runtime-adapter.md), [ADR 007](./decisions/007-defer-streaming-and-loop-detector.md)
 
 ### CLI entry
 
@@ -115,14 +117,6 @@ See [ADR 009](./decisions/009-quality-gates.md) for the toolchain rationale.
 ## Not yet built
 
 Order is roughly the next chunks we'd take in, but not strict — pick what unblocks the most downstream work.
-
-### In-process MCP server and runtime wiring
-
-- In-process MCP server that exposes the tools to the runtime — [ADR 006](./decisions/006-runtime-adapter.md). The runtime adapter consumes `buildToolset(role, config, paths)` directly; it does not pick its own palette.
-
-### `claude-cli` runtime adapter
-
-- Subprocess spawning, system-prompt assembly, schema-validated output capture, per-phase timeout — [`runtime.md`](./runtime.md), [ADR 006](./decisions/006-runtime-adapter.md)
 
 ### Orchestrator
 
