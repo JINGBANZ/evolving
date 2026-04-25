@@ -12,7 +12,12 @@
 
 import { spawn } from "node:child_process";
 
-const SAFE_FLAGS = ["--no-optional-locks"];
+// Flags here MUST come before the subcommand. `--no-optional-locks` is a
+// top-level git flag (e.g., `git --no-optional-locks status`); placing it
+// after the subcommand would make git treat it as a subcommand argument
+// and silently break the lock-avoidance contract. Reviewers: do not
+// re-order the spread in `runGit` below.
+const LEADING_FLAGS = ["--no-optional-locks"];
 
 export class GitError extends Error {
   constructor(
@@ -27,7 +32,7 @@ export class GitError extends Error {
 
 export function runGit(cwd: string, args: readonly string[]): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn("git", [...SAFE_FLAGS, ...args], { cwd });
+    const child = spawn("git", [...LEADING_FLAGS, ...args], { cwd });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (d: Buffer) => {

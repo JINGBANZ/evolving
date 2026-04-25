@@ -15,7 +15,7 @@
  *     entangling.
  */
 
-import { runGit } from "./run-git.js";
+import { GitError, runGit } from "./run-git.js";
 
 export class BranchSafetyError extends Error {
   constructor(
@@ -38,12 +38,20 @@ export async function verifyOnBranch(cwd: string, expected: string): Promise<voi
   let actual: string;
   try {
     actual = await getCurrentBranch(cwd);
-  } catch {
-    throw new BranchSafetyError(
-      `HEAD is detached or branch lookup failed; expected '${expected}'`,
-      expected,
-      "(detached)",
-    );
+  } catch (err) {
+    // `git symbolic-ref --quiet HEAD` exits with code 1 specifically when
+    // HEAD is detached. Other failures (binary missing, corrupt repo,
+    // permission errors) get distinct exit codes and we let them bubble
+    // up — misclassifying a broken git as a detached HEAD would mislead
+    // the orchestrator's debugging.
+    if (err instanceof GitError && err.exitCode === 1) {
+      throw new BranchSafetyError(
+        `HEAD is detached; expected '${expected}'`,
+        expected,
+        "(detached)",
+      );
+    }
+    throw err;
   }
   if (actual !== expected) {
     throw new BranchSafetyError(

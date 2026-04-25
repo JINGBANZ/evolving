@@ -104,6 +104,14 @@ describe("isCleanWorkingTree", () => {
     });
   });
 
+  test("returns false when there are staged-but-uncommitted changes", async () => {
+    await withTempGitRepo(commitInitial, async (repo) => {
+      writeFileSync(join(repo, "a.txt"), "modified");
+      git(repo, ["add", "a.txt"]);
+      expect(await isCleanWorkingTree(repo)).toBe(false);
+    });
+  });
+
   test("returns true when only gitignored files exist", async () => {
     await withTempGitRepo(commitInitial, async (repo) => {
       writeFileSync(join(repo, ".gitignore"), "scratch.log\n");
