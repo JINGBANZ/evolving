@@ -6,7 +6,11 @@ import {
   runScout,
   runWorker,
 } from "../../src/agent-runtime/run-agent.js";
-import type { AgentResult, AgentRunOptions, AgentRuntime } from "../../src/agent-runtime/runtime.js";
+import type {
+  AgentResult,
+  AgentRunOptions,
+  AgentRuntime,
+} from "../../src/agent-runtime/runtime.js";
 import type { AgentRole, ToolsetPaths } from "../../src/agent-runtime/toolset.js";
 import { scoutOutput, scoutOutputJsonSchema } from "../../src/schema/agent-output.js";
 import type { Config } from "../../src/schema/config.js";
@@ -209,7 +213,7 @@ describe("runAgent — schema validation + retry", () => {
     expect(result.durationMs).toBe(55); // 25 + 30
     expect(calls).toHaveLength(2);
     const retryInput = calls[1]?.input ?? "";
-    expect(retryInput).toContain("did not validate");
+    expect(retryInput).toContain("did not parse");
     expect(retryInput).toContain("find a task"); // original task preserved
   });
 
@@ -255,6 +259,24 @@ describe("runAgent — runtime failure passthrough", () => {
     expect(calls).toHaveLength(1); // no retry on runtime failure
   });
 
+  test("first-call error maps to runtime-failed and does not double-count tokens", async () => {
+    const { runtime, calls } = fakeRuntime({
+      responses: [{ output: "boom", tokensUsed: 42, durationMs: 99, status: "error" }],
+    });
+    const result = await runScout(baseDeps(runtime), "x");
+    expect(result.kind).toBe("runtime-failed");
+    if (result.kind === "runtime-failed") {
+      expect(result.runtimeStatus).toBe("error");
+      // Critical: do NOT sum a phantom retry — totals come from the single call.
+      expect(result.tokensUsed).toBe(42);
+      expect(result.durationMs).toBe(99);
+      expect(result.rawOutput).toBe("boom");
+      // No prior schema failure — the field stays undefined.
+      expect(result.previousSchemaError).toBeUndefined();
+    }
+    expect(calls).toHaveLength(1);
+  });
+
   test("retry-call error maps to runtime-failed and accumulates totals", async () => {
     const { runtime, calls } = fakeRuntime({
       responses: [
@@ -268,8 +290,27 @@ describe("runAgent — runtime failure passthrough", () => {
       expect(result.runtimeStatus).toBe("error");
       expect(result.tokensUsed).toBe(12);
       expect(result.durationMs).toBe(22);
+      // Causation preservation: the original schema error must be retained
+      // so the cycle log can attribute "bad output then runtime failed."
+      expect(result.previousSchemaError).toContain("not valid JSON");
+      expect(result.rawOutput).toBe("boom");
     }
     expect(calls).toHaveLength(2);
+  });
+
+  test("retry-call timeout maps to runtime-failed with the schema cause preserved", async () => {
+    const { runtime } = fakeRuntime({
+      responses: [
+        { output: "{}", tokensUsed: 5, durationMs: 10, status: "ok" }, // schema-fails
+        { output: "", tokensUsed: 0, durationMs: 100, status: "timeout" },
+      ],
+    });
+    const result = await runScout(baseDeps(runtime), "x");
+    expect(result.kind).toBe("runtime-failed");
+    if (result.kind === "runtime-failed") {
+      expect(result.runtimeStatus).toBe("timeout");
+      expect(result.previousSchemaError).toBeTruthy();
+    }
   });
 });
 

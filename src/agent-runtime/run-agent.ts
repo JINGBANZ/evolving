@@ -44,6 +44,16 @@ import { type AgentRole, buildToolset, type ToolsetPaths } from "./toolset.js";
 
 export interface PreambleContext {
   cycleNumber: number;
+  /**
+   * Role-appropriate history context per spec §14. The caller is
+   * responsible for picking the right shape for the role:
+   *   - Scout: full history summary from `summarizeHistory()` (spec §8).
+   *   - Worker / Gatekeeper: cycle-local context (e.g., baseline test
+   *     results, current task) — the per-cycle history is in the system
+   *     prompt only as orientation, not as the operative input.
+   * This module passes the string through verbatim; it does no further
+   * formatting.
+   */
   historySummary: string;
 }
 
@@ -82,6 +92,14 @@ export type RunAgentResult<TOutput> =
       runtimeStatus: "timeout" | "error";
       tokensUsed: number;
       durationMs: number;
+      /**
+       * Set when the first call returned a schema-malformed result and
+       * the retry then hit a runtime failure. Preserves the original
+       * Zod / JSON-parse error so the cycle log can attribute the
+       * crash to "agent emitted bad output then runtime failed,"
+       * not just "runtime failed."
+       */
+      previousSchemaError?: string;
     };
 
 /**
@@ -179,7 +197,17 @@ export async function runAgent<TOutput>(
   const totalDuration = first.durationMs + retry.durationMs;
 
   if (retry.status !== "ok") {
-    return runtimeFailed({ ...retry, tokensUsed: totalTokens, durationMs: totalDuration });
+    // Preserve the first-attempt schema error — the retry runtime-fail isn't
+    // the root cause; the agent already produced bad output once and only
+    // got a chance to retry because of that.
+    return {
+      kind: "runtime-failed",
+      rawOutput: retry.output,
+      runtimeStatus: retry.status === "timeout" ? "timeout" : "error",
+      tokensUsed: totalTokens,
+      durationMs: totalDuration,
+      previousSchemaError: firstParse.error,
+    };
   }
   const retryParse = parseOutput(retry.output, params.schema);
   if (retryParse.ok) {
@@ -279,10 +307,14 @@ function zodErrorToString(err: z.ZodError): string {
 }
 
 function composeRetryInput(originalInput: string, badOutput: string, error: string): string {
+  // The error string covers both `JSON.parse` failures ("output was not valid
+  // JSON: ...") and Zod validation failures ("path: message; ..."), so the
+  // intro must be neutral enough to fit either. "did not parse as the required
+  // output schema" reads correctly for both.
   return [
-    "Your previous response did not validate against the required output schema.",
+    "Your previous response did not parse as the required output schema.",
     "",
-    `Schema validation error: ${error}`,
+    `Parsing error: ${error}`,
     "",
     "Your previous output was:",
     "```",
