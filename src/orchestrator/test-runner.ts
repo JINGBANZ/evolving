@@ -18,6 +18,13 @@
  * `success` from the exit code and `raw` carrying the full output for
  * the Gatekeeper to read. The Gatekeeper is not reading our parsed
  * counts as primary evidence — `raw` and `success` are.
+ *
+ * **A returned `0` for `passed`/`failed`/`skipped` is ambiguous.** It
+ * means *either* "the test runner reported zero" *or* "we couldn't parse
+ * the format." Anyone reading these counts as a hard signal is wrong;
+ * consult `raw` and `success` first. Keeping the schema field a `number`
+ * (rather than `number | null`) avoids a wire-format change for what is
+ * already a best-effort pretty-print.
  */
 
 import { spawn } from "node:child_process";
@@ -87,8 +94,10 @@ const COVERAGE_PATTERNS = [
   /\bAll\s+files\b[^\n]*?\|\s*(\d{1,3}(?:\.\d+)?)\s*\|/i,
   // istanbul/jest "All files" line: "All files |   99.75 |   100 |"
   /\bAll\s+files\b\s*\|?\s*(\d{1,3}(?:\.\d+)?)/i,
-  // generic "Coverage: 99.5%" / "coverage: 99.5"
-  /\bcoverage[^\d]*(\d{1,3}(?:\.\d+)?)/i,
+  // generic "Coverage: 99.5%" / "coverage: 99.5". The `(?!\.\d)` lookahead
+  // rejects version strings like "coverage v1.2.3" — without it, the regex
+  // would happily extract `1` (or `1.2`) from the first version segment.
+  /\bcoverage[^\d\n]*?(\d{1,3}(?:\.\d+)?)(?!\.\d)/i,
 ];
 
 function extractFirstNumber(

@@ -59,6 +59,16 @@ describe("parseTestOutput", () => {
     expect(r.coverage).toBe(0);
   });
 
+  test("rejects version-string false positives like 'coverage v1.2.3'", () => {
+    const r = parseTestOutput("running coverage v1.2.3 with the test suite", true);
+    expect(r.coverage).toBe(0);
+  });
+
+  test("still parses 'Coverage: 99' without a decimal", () => {
+    const r = parseTestOutput("Coverage: 99", true);
+    expect(r.coverage).toBe(99);
+  });
+
   test("preserves raw output verbatim", () => {
     const raw = "  weird   spacing   \n5 pass\n";
     const r = parseTestOutput(raw, true);
