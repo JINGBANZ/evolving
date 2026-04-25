@@ -84,6 +84,10 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 
 - `src/orchestrator/test-runner.ts` (`runTests(opts) → TestResult`; `parseTestOutput(raw, success)`) — orchestrator-owned test execution per spec §4. Same compound-rejection gate as `runCommand` (defense-in-depth against malformed config). Captures combined stdout/stderr; parses passed/failed/skipped/coverage best-effort across bun, jest, vitest, and istanbul-style outputs; falls back to 0 + the verbatim `raw` field when patterns don't match. `success` is driven by exit code — the single non-fuzzy signal we always have. The Worker may run tests during its phase for self-correction, but the Gatekeeper sees only `runTests`'s output.
 
+### Cycle loop
+
+- `src/orchestrator/run-cycle.ts` (`runCycle(deps) → CycleEntry`) — wires every primitive per spec §6. Captures the git checkpoint, runs baseline tests + scalar metrics + built-in LOC, injects the coverage-gating constraint into the Scout's input when below threshold, runs Scout → Worker → post-work tests + metrics → diff classifier → Gatekeeper, and resolves into one of `keep`/`discard`/`crash`/`idle`. Discard and crash branches reset to the checkpoint via `git reset --hard` (untracked files survive — see `git/checkpoint.ts`). Cumulative `safety.maxTokensPerCycle` enforcement runs after each agent phase. The function is pure-ish: it returns the assembled `CycleEntry` and does no log-writing or signal handling — those are caller (CLI) concerns. Built-in LOC is packed into `metrics.loc` as an observational scalar (no direction); the entry is omitted entirely when neither tokei nor cloc is on PATH.
+
 ### Git plumbing primitives
 
 - `src/git/run-git.ts` (`runGit(cwd, args) → Promise<string>`; `GitError` with `args` + `exitCode`) — shared subprocess helper. `--no-optional-locks` keeps these calls from deadlocking with concurrent user-side git operations.
@@ -123,12 +127,10 @@ See [ADR 009](./decisions/009-quality-gates.md) for the toolchain rationale.
 
 Order is roughly the next chunks we'd take in, but not strict — pick what unblocks the most downstream work.
 
-### Orchestrator
+### Orchestrator outer loop
 
-- Cycle loop (`runCycle`) — [spec §6](./specification.md#6-orchestrator-pseudocode). Git checkpoint + reset primitives are built (`src/git/checkpoint.ts`); the cycle loop wires them.
-- Lockfile signal-handler integration (SIGINT/SIGTERM → git reset + release) — primitives are built; the orchestrator wires them. [spec §9](./specification.md#9-concurrency--locking)
-
-_(persistence shipped in chunk 6 — see "Built → Persistence" above)_
+- Lockfile signal-handler integration (SIGINT/SIGTERM → git reset + release) — primitives are built (`src/persistence/lockfile.ts`, `src/git/checkpoint.ts`); the run-once / run-loop entry point in the CLI wires them. [spec §9](./specification.md#9-concurrency--locking)
+- Multi-cycle outer loop with `safety.maxCyclesWithoutProgress`, lifetime token cap, history reload between cycles — also a CLI concern.
 
 ### CLI commands beyond stub
 

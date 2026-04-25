@@ -1,0 +1,601 @@
+/**
+ * The cycle loop. Wires the primitives in `src/agent-runtime/`,
+ * `src/orchestrator/`, `src/git/`, and `src/diff-classifier/` per spec §6:
+ *
+ *   1. Capture the git checkpoint at HEAD.
+ *   2. Run baseline tests + baseline scalar metrics + built-in LOC.
+ *   3. If coverage < threshold, inject a hard "pick a test task" constraint
+ *      into the Scout's input.
+ *   4. Run the Scout. On `idle` → log idle and return.
+ *   5. Run the Worker. The Worker creates the commit via its tools; we
+ *      read HEAD after for the diff.
+ *   6. Run post-work tests + post-work scalar metrics + post-work LOC.
+ *   7. Run the diff classifier on the checkpoint→HEAD range.
+ *   8. Run the Gatekeeper.
+ *   9. On `keep` → log keep. On `discard` → reset to checkpoint, log discard.
+ *      Any phase failure (schema, runtime, exception) → reset, log crash.
+ *
+ * The function is **pure-ish**: it consumes externalized deps (runtime,
+ * config, history, paths) and returns the assembled `CycleEntry` it
+ * produced. The caller (CLI / `evolving run`) is responsible for the
+ * outer-loop concerns: lockfile lifecycle, signal handlers, log-writer
+ * persistence, history reload, and per-cycle wall-clock cap. Keeping
+ * those at the caller layer means `runCycle` stays testable end-to-end
+ * with all I/O mocked.
+ *
+ * **Cumulative token cap.** Spec §10 / `safety.maxTokensPerCycle` is
+ * enforced here, evaluated after each agent phase returns. If the
+ * running total exceeds the cap, the cycle resolves as a crash with
+ * `phase` set to whichever phase just put it over the line.
+ */
+
+import { synthesizeCrashLearnings } from "../agent-runtime/crash-learnings.js";
+import { summarizeHistory } from "../agent-runtime/history.js";
+import {
+  type RunAgentBase,
+  runGatekeeper,
+  runScout,
+  runWorker,
+} from "../agent-runtime/run-agent.js";
+import type { AgentRuntime } from "../agent-runtime/runtime.js";
+import type { AgentRole, ToolsetPaths } from "../agent-runtime/toolset.js";
+import { classifyDiff } from "../diff-classifier/index.js";
+import { getCurrentCommitHash, resetToCommit } from "../git/checkpoint.js";
+import { getGitDiffSummary } from "../git/diff-summary.js";
+import { runGit } from "../git/run-git.js";
+import type { Config } from "../schema/config.js";
+import type {
+  CrashEntry,
+  CycleEntry,
+  DiffStats,
+  DiscardEntry,
+  IdleEntry,
+  KeepEntry,
+  ScalarStats,
+  TestSnapshot,
+} from "../schema/log-entry.js";
+import type { TestResult } from "../schema/test-result.js";
+import { runBuiltinLoc } from "./builtin-metrics.js";
+import { type MetricSnapshot, mergeScalarStats, runMetrics } from "./metrics-runner.js";
+import { runTests } from "./test-runner.js";
+
+export interface CycleDeps {
+  cwd: string;
+  config: Config;
+  cycleNumber: number;
+  /** Prior cycle entries, ascending. Used for history summarization. */
+  history: readonly CycleEntry[];
+  runtime: AgentRuntime;
+  rolePrompts: Record<AgentRole, string>;
+  toolsetPaths: ToolsetPaths;
+}
+
+export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
+  const startedAt = Date.now();
+  const tokenTotals = { scout: 0, worker: 0, gatekeeper: 0 };
+  let phase: CrashEntry["phase"] = "baseline";
+  let task: string | null = null;
+  let baselineSnap: TestSnapshot | undefined;
+  let postWorkSnap: TestSnapshot | undefined;
+
+  let checkpoint: string;
+  try {
+    checkpoint = await getCurrentCommitHash(deps.cwd);
+  } catch (err) {
+    // Pre-checkpoint failure — nothing to reset, no tests captured.
+    return crashEntry(deps, phase, err, startedAt, tokenTotals, null, undefined, undefined);
+  }
+
+  try {
+    // ----- Baseline tests + metrics ------------------------------------
+    const baseline = await runTests({ cwd: deps.cwd, command: deps.config.testing.command });
+    baselineSnap = toSnapshot(baseline);
+    if (!baseline.success) {
+      return crashEntry(
+        deps,
+        "baseline",
+        new Error(summarize(baseline.raw)),
+        startedAt,
+        tokenTotals,
+        null,
+        baselineSnap,
+        undefined,
+      );
+    }
+    const baselineMetrics = await runMetrics({
+      cwd: deps.cwd,
+      cycleNumber: deps.cycleNumber,
+      metrics: deps.config.metrics,
+    });
+    const baselineLoc = await runBuiltinLoc({ cwd: deps.cwd });
+
+    // ----- Scout -------------------------------------------------------
+    phase = "scout";
+    const coverageMet = baseline.coverage >= deps.config.testing.coverageThreshold;
+    const constraint = coverageMet
+      ? null
+      : `Coverage is ${baseline.coverage}% (threshold ${deps.config.testing.coverageThreshold}%). You MUST pick a task that adds tests.`;
+    const base = baseRunDeps(deps);
+    const scoutInput = formatScoutInput(deps.config.goal, baseline, constraint);
+    const scoutResult = await runScout(base, scoutInput);
+    tokenTotals.scout = scoutResult.tokensUsed;
+
+    if (scoutResult.kind !== "ok") {
+      return crashFromAgent(
+        deps,
+        "scout",
+        scoutResult,
+        startedAt,
+        tokenTotals,
+        null,
+        baselineSnap,
+        undefined,
+      );
+    }
+    if (scoutResult.output.kind === "idle") {
+      return idleEntryOf(deps, scoutResult.output.learnings, startedAt, tokenTotals, baselineSnap);
+    }
+    task = scoutResult.output.what;
+    if (overTokenBudget(tokenTotals, deps.config)) {
+      return crashEntry(
+        deps,
+        "scout",
+        new Error("token budget exceeded after Scout phase"),
+        startedAt,
+        tokenTotals,
+        task,
+        baselineSnap,
+        undefined,
+      );
+    }
+
+    // ----- Worker ------------------------------------------------------
+    phase = "worker";
+    const workerInput = formatWorkerInput(scoutResult.output);
+    const workerResult = await runWorker(base, workerInput);
+    tokenTotals.worker = workerResult.tokensUsed;
+    if (workerResult.kind !== "ok") {
+      return crashFromAgent(
+        deps,
+        "worker",
+        workerResult,
+        startedAt,
+        tokenTotals,
+        task,
+        baselineSnap,
+        undefined,
+      );
+    }
+    const workerNotes = workerResult.output.notes;
+    if (overTokenBudget(tokenTotals, deps.config)) {
+      return crashEntry(
+        deps,
+        "worker",
+        new Error("token budget exceeded after Worker phase"),
+        startedAt,
+        tokenTotals,
+        task,
+        baselineSnap,
+        undefined,
+      );
+    }
+
+    // ----- Post-work tests + metrics ----------------------------------
+    phase = "test";
+    const postWork = await runTests({ cwd: deps.cwd, command: deps.config.testing.command });
+    postWorkSnap = toSnapshot(postWork);
+    const postWorkMetrics = await runMetrics({
+      cwd: deps.cwd,
+      cycleNumber: deps.cycleNumber,
+      metrics: deps.config.metrics,
+    });
+    const postWorkLoc = await runBuiltinLoc({ cwd: deps.cwd });
+    const scalarStats = composeScalarStats(
+      baselineMetrics,
+      postWorkMetrics,
+      baselineLoc.value,
+      postWorkLoc.value,
+      deps.config,
+    );
+
+    // ----- Diff classification ----------------------------------------
+    phase = "diff-classifier";
+    const diffSummary = await getGitDiffSummary({
+      cwd: deps.cwd,
+      ref: checkpoint,
+      testFilePatterns: deps.config.boundaries.testFilePatterns,
+    });
+    const diffStats = classifyDiff(diffSummary, deps.config.boundaries.testFilePatterns);
+    const rawDiff = await runGit(deps.cwd, ["diff", `${checkpoint}..HEAD`]);
+
+    // ----- Gatekeeper -------------------------------------------------
+    phase = "gatekeeper";
+    const gateInput = formatGatekeeperInput({
+      task: scoutResult.output,
+      rawDiff,
+      diffStats,
+      scalarStats,
+      workerNotes,
+      baseline: baselineSnap,
+      postWork: postWorkSnap,
+    });
+    const gateResult = await runGatekeeper(base, gateInput);
+    tokenTotals.gatekeeper = gateResult.tokensUsed;
+    if (gateResult.kind !== "ok") {
+      return crashFromAgent(
+        deps,
+        "gatekeeper",
+        gateResult,
+        startedAt,
+        tokenTotals,
+        task,
+        baselineSnap,
+        postWorkSnap,
+        () => resetToCommit(deps.cwd, checkpoint),
+      );
+    }
+    if (overTokenBudget(tokenTotals, deps.config)) {
+      await safeReset(deps.cwd, checkpoint);
+      return crashEntry(
+        deps,
+        "gatekeeper",
+        new Error("token budget exceeded after Gatekeeper phase"),
+        startedAt,
+        tokenTotals,
+        task,
+        baselineSnap,
+        postWorkSnap,
+      );
+    }
+
+    // ----- Resolution -------------------------------------------------
+    if (gateResult.output.status === "keep") {
+      const finalCommit = await getCurrentCommitHash(deps.cwd);
+      return keepEntryOf(deps, {
+        startedAt,
+        tokenTotals,
+        baselineSnap,
+        postWorkSnap,
+        commit: finalCommit,
+        task,
+        description: workerNotes,
+        diffStats,
+        metrics: scalarStats,
+        learnings: gateResult.output.learnings,
+      });
+    }
+    await resetToCommit(deps.cwd, checkpoint);
+    return discardEntryOf(deps, {
+      startedAt,
+      tokenTotals,
+      baselineSnap,
+      postWorkSnap,
+      task,
+      reason: gateResult.output.reason,
+      diffStats,
+      metrics: scalarStats,
+      learnings: gateResult.output.learnings,
+    });
+  } catch (err) {
+    // Catch-all: any unexpected exception during the loop. Reset so the
+    // working tree is clean before the next cycle, then log the crash.
+    await safeReset(deps.cwd, checkpoint);
+    return crashEntry(deps, phase, err, startedAt, tokenTotals, task, baselineSnap, postWorkSnap);
+  }
+}
+
+// -------------------------------------------------------------------- //
+// Input formatters                                                      //
+// -------------------------------------------------------------------- //
+
+function formatScoutInput(goal: string, baseline: TestResult, constraint: string | null): string {
+  const parts: string[] = [
+    `Goal: ${goal}`,
+    "",
+    "Baseline test results:",
+    `- success: ${baseline.success}`,
+    `- passed: ${baseline.passed}`,
+    `- failed: ${baseline.failed}`,
+    `- skipped: ${baseline.skipped}`,
+    `- coverage: ${baseline.coverage}%`,
+  ];
+  if (constraint) {
+    parts.push("");
+    parts.push(`HARD CONSTRAINT: ${constraint}`);
+  }
+  parts.push("", "Pick one task for this cycle and return your output as JSON.");
+  return parts.join("\n");
+}
+
+function formatWorkerInput(task: {
+  what: string;
+  why: string;
+  where: readonly string[];
+  successCriteria: string;
+  scopeJustification: string;
+}): string {
+  return [
+    "## Task",
+    "",
+    `What: ${task.what}`,
+    `Why: ${task.why}`,
+    `Where: ${task.where.join(", ")}`,
+    `Success criterion: ${task.successCriteria}`,
+    `Scope: ${task.scopeJustification}`,
+    "",
+    "Execute the task. Produce exactly one commit. Return your output as JSON.",
+  ].join("\n");
+}
+
+interface GatekeeperFormatInput {
+  task: { what: string; why: string; successCriteria: string };
+  rawDiff: string;
+  diffStats: DiffStats;
+  scalarStats: ScalarStats;
+  workerNotes: string;
+  baseline: TestSnapshot | undefined;
+  postWork: TestSnapshot | undefined;
+}
+
+function formatGatekeeperInput(input: GatekeeperFormatInput): string {
+  return [
+    "## Task under review",
+    `What: ${input.task.what}`,
+    `Why: ${input.task.why}`,
+    `Success criterion: ${input.task.successCriteria}`,
+    "",
+    "## Worker notes",
+    input.workerNotes || "(empty)",
+    "",
+    "## Test results",
+    `- baseline:  ${snapshotLine(input.baseline)}`,
+    `- post-work: ${snapshotLine(input.postWork)}`,
+    "",
+    "## Diff stats (deterministic classifier output)",
+    "```json",
+    JSON.stringify(input.diffStats, null, 2),
+    "```",
+    "",
+    "## Scalar metrics",
+    "```json",
+    JSON.stringify(input.scalarStats, null, 2),
+    "```",
+    "",
+    "## Diff",
+    "```diff",
+    input.rawDiff || "(empty)",
+    "```",
+    "",
+    "Apply the three-stage evaluation in order. Return your verdict as JSON.",
+  ].join("\n");
+}
+
+function snapshotLine(snap: TestSnapshot | undefined): string {
+  if (!snap) return "(not captured)";
+  return `passed=${snap.passed} failed=${snap.failed} coverage=${snap.coverage}%`;
+}
+
+// -------------------------------------------------------------------- //
+// Result-shape helpers                                                  //
+// -------------------------------------------------------------------- //
+
+function baseRunDeps(deps: CycleDeps): RunAgentBase {
+  return {
+    runtime: deps.runtime,
+    config: deps.config,
+    rolePrompts: deps.rolePrompts,
+    toolsetPaths: deps.toolsetPaths,
+    workingDir: deps.cwd,
+    preamble: {
+      cycleNumber: deps.cycleNumber,
+      historySummary: summarizeHistory(deps.history),
+    },
+  };
+}
+
+function toSnapshot(r: TestResult): TestSnapshot {
+  return { passed: r.passed, failed: r.failed, coverage: r.coverage };
+}
+
+function composeScalarStats(
+  baselineMetrics: MetricSnapshot,
+  postWorkMetrics: MetricSnapshot,
+  baselineLoc: number | null,
+  postWorkLoc: number | null,
+  config: Config,
+): ScalarStats {
+  const out = mergeScalarStats(baselineMetrics, postWorkMetrics, config.metrics);
+  // Built-in LOC: observational (no direction). Omitted entirely if both
+  // endpoints are null AND no source was on PATH (the "neither tokei nor cloc"
+  // case) — we don't pollute the log with a meaningless entry.
+  if (baselineLoc !== null || postWorkLoc !== null) {
+    out.loc = { baseline: baselineLoc, postWork: postWorkLoc, improved: null };
+  }
+  return out;
+}
+
+function overTokenBudget(
+  totals: { scout: number; worker: number; gatekeeper: number },
+  config: Config,
+): boolean {
+  const sum = totals.scout + totals.worker + totals.gatekeeper;
+  return sum > config.safety.maxTokensPerCycle;
+}
+
+interface BaseEntryFields {
+  startedAt: number;
+  tokenTotals: { scout: number; worker: number; gatekeeper: number };
+  baselineSnap: TestSnapshot | undefined;
+  postWorkSnap: TestSnapshot | undefined;
+}
+
+function commonFields(
+  deps: CycleDeps,
+  fields: BaseEntryFields,
+): {
+  cycle: number;
+  timestamp: string;
+  duration_s: number;
+  tokens: { scout: number; worker: number; gatekeeper: number };
+  tests?: { baseline?: TestSnapshot; postWork?: TestSnapshot };
+} {
+  const tests =
+    fields.baselineSnap || fields.postWorkSnap
+      ? {
+          ...(fields.baselineSnap ? { baseline: fields.baselineSnap } : {}),
+          ...(fields.postWorkSnap ? { postWork: fields.postWorkSnap } : {}),
+        }
+      : undefined;
+  return {
+    cycle: deps.cycleNumber,
+    timestamp: new Date().toISOString(),
+    duration_s: (Date.now() - fields.startedAt) / 1000,
+    tokens: fields.tokenTotals,
+    ...(tests ? { tests } : {}),
+  };
+}
+
+function keepEntryOf(
+  deps: CycleDeps,
+  f: BaseEntryFields & {
+    commit: string;
+    task: string | null;
+    description: string;
+    diffStats: DiffStats;
+    metrics: ScalarStats;
+    learnings: string;
+  },
+): KeepEntry {
+  return {
+    ...commonFields(deps, f),
+    status: "keep",
+    commit: f.commit,
+    task: f.task ?? "(unknown)",
+    description: f.description || "(none)",
+    diffStats: f.diffStats,
+    metrics: f.metrics,
+    learnings: f.learnings,
+  };
+}
+
+function discardEntryOf(
+  deps: CycleDeps,
+  f: BaseEntryFields & {
+    task: string | null;
+    reason: string;
+    diffStats: DiffStats;
+    metrics: ScalarStats;
+    learnings: string;
+  },
+): DiscardEntry {
+  return {
+    ...commonFields(deps, f),
+    status: "discard",
+    task: f.task ?? "(unknown)",
+    reason: f.reason,
+    diffStats: f.diffStats,
+    metrics: f.metrics,
+    learnings: f.learnings,
+  };
+}
+
+function idleEntryOf(
+  deps: CycleDeps,
+  learnings: string,
+  startedAt: number,
+  tokenTotals: { scout: number; worker: number; gatekeeper: number },
+  baselineSnap: TestSnapshot | undefined,
+): IdleEntry {
+  return {
+    ...commonFields(deps, { startedAt, tokenTotals, baselineSnap, postWorkSnap: undefined }),
+    status: "idle",
+    learnings,
+  };
+}
+
+function crashEntry(
+  deps: CycleDeps,
+  phase: CrashEntry["phase"],
+  err: unknown,
+  startedAt: number,
+  tokenTotals: { scout: number; worker: number; gatekeeper: number },
+  task: string | null,
+  baselineSnap: TestSnapshot | undefined,
+  postWorkSnap: TestSnapshot | undefined,
+): CrashEntry {
+  const message = err instanceof Error ? err.message : String(err);
+  return {
+    ...commonFields(deps, { startedAt, tokenTotals, baselineSnap, postWorkSnap }),
+    status: "crash",
+    task,
+    phase,
+    error: message || `crashed in ${phase}`,
+    learnings: synthesizeCrashLearnings(phase, message),
+  };
+}
+
+/**
+ * Convert a non-ok `runAgent` result into a CrashEntry. The cleanup
+ * callback (when supplied) runs the post-Worker reset; phases earlier
+ * than the Worker have nothing to reset because no commit was made.
+ */
+async function crashFromAgent(
+  deps: CycleDeps,
+  phase: CrashEntry["phase"],
+  result:
+    | { kind: "schema-failed"; rawOutput: string; zodError: string }
+    | {
+        kind: "runtime-failed";
+        rawOutput: string;
+        runtimeStatus: "timeout" | "error";
+        previousSchemaError?: string;
+      },
+  startedAt: number,
+  tokenTotals: { scout: number; worker: number; gatekeeper: number },
+  task: string | null,
+  baselineSnap: TestSnapshot | undefined,
+  postWorkSnap: TestSnapshot | undefined,
+  cleanup?: () => Promise<void>,
+): Promise<CrashEntry> {
+  if (cleanup) await safeRun(cleanup);
+  let errorMessage: string;
+  if (result.kind === "schema-failed") {
+    errorMessage = `agent output failed schema validation: ${result.zodError}`;
+  } else if (result.runtimeStatus === "timeout") {
+    errorMessage = "agent runtime timed out";
+  } else {
+    const prefix = result.previousSchemaError
+      ? `prior schema error: ${result.previousSchemaError}; then runtime error: `
+      : "agent runtime error: ";
+    errorMessage = `${prefix}${result.rawOutput || "(no diagnostic)"}`;
+  }
+  return crashEntry(
+    deps,
+    phase,
+    new Error(errorMessage),
+    startedAt,
+    tokenTotals,
+    task,
+    baselineSnap,
+    postWorkSnap,
+  );
+}
+
+async function safeReset(cwd: string, checkpoint: string | undefined): Promise<void> {
+  if (!checkpoint) return;
+  await safeRun(() => resetToCommit(cwd, checkpoint));
+}
+
+async function safeRun(fn: () => Promise<void>): Promise<void> {
+  try {
+    await fn();
+  } catch {
+    // Swallow — this runs inside crash-handling and we already have an error
+    // to surface; a secondary cleanup failure shouldn't mask it.
+  }
+}
+
+function summarize(s: string, max = 200): string {
+  const flat = s.trim().replace(/\s+/g, " ");
+  return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`;
+}
