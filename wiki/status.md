@@ -76,6 +76,10 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 
 - `src/orchestrator/metrics-runner.ts` (`runMetrics(opts) → MetricSnapshot`; `mergeScalarStats(baseline, postWork, metrics) → ScalarStats`) — spawns each configured metric command at baseline + post-work, parses numeric stdout, records `null` on failure, non-numeric output, compound rejection, timeout, or skip via `sampleEveryNCycles`. Compound rejection reuses `validateCommand` with `[entry.command]` as the implicit single-entry allowlist (per spec §10 line 513). Merge step computes the `improved` flag from the configured `direction`; observational metrics (no direction) get `improved: null` per spec §5.
 
+### Built-in metrics
+
+- `src/orchestrator/builtin-metrics.ts` (`runBuiltinLoc(opts) → LocResult`) — orchestrator-side LOC computation per spec §10. Tries `tokei --output json` first, falls back to `cloc --json .` if tokei is missing, exits non-zero, or produces unusable output. `LocResult` discriminates "neither tool on PATH" (`source: null`) from "tool ran but result was unusable" (`source: "tokei"|"cloc"`, `value: null`) so the orchestrator can log the "brew install tokei" hint at most once per run. Bypasses the user-config compound-rejection gate per [ADR 012](./decisions/012-no-compound-metric-commands.md) — no user command is involved.
+
 ### Git plumbing primitives
 
 - `src/git/run-git.ts` (`runGit(cwd, args) → Promise<string>`; `GitError` with `args` + `exitCode`) — shared subprocess helper. `--no-optional-locks` keeps these calls from deadlocking with concurrent user-side git operations.
@@ -126,10 +130,6 @@ Order is roughly the next chunks we'd take in, but not strict — pick what unbl
 - Lockfile signal-handler integration (SIGINT/SIGTERM → git reset + release) — primitives are built; the orchestrator wires them. [spec §9](./specification.md#9-concurrency--locking)
 
 _(persistence shipped in chunk 6 — see "Built → Persistence" above)_
-
-### Built-in metrics (`loc`)
-
-- Spec §10 says `loc` is computed by the orchestrator via `tokei`/`cloc` directly, **not** via a user-config `MetricEntry`. The user-facing `metrics-runner.ts` covers the `metrics[*]` path; the built-in computation is its own module the orchestrator chunk will add (probably `src/orchestrator/builtin-metrics.ts`). See [ADR 012](./decisions/012-no-compound-metric-commands.md) for why these are split.
 
 ### CLI commands beyond stub
 
