@@ -138,4 +138,12 @@ describe("checkMutationPath", () => {
       }
     });
   });
+
+  test("non-existent cwd falls back to lexical resolution and still validates", async () => {
+    // realpath(cwd) fails (ENOENT) — the policy gate should fall back to
+    // the lexical cwd rather than crash, and continue applying its checks.
+    const ghostCwd = join(tmpdir(), `evolving-mut-ghost-${Date.now()}`);
+    const r = await checkMutationPath("foo.ts", ghostCwd, policy);
+    expect(r.ok).toBe(true);
+  });
 });

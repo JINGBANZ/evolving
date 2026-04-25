@@ -100,4 +100,12 @@ describe("resolveInsideCwd", () => {
       expect(r.ok).toBe(true);
     });
   });
+
+  test("non-existent cwd falls back to lexical resolution", async () => {
+    // realpath(cwd) fails (ENOENT) — the resolver should not crash; it
+    // falls back to the lexical cwd and accepts paths inside it.
+    const ghostCwd = join(tmpdir(), `evolving-pathscope-ghost-${Date.now()}`);
+    const r = await resolveInsideCwd("inside.txt", ghostCwd);
+    expect(r.ok).toBe(true);
+  });
 });

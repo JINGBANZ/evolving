@@ -112,4 +112,22 @@ describe("searchFiles tool", () => {
     expect(searchFiles.inputSchema.safeParse({ pattern: "x", limit: 0 }).success).toBe(false);
     expect(searchFiles.inputSchema.safeParse({ pattern: "x" }).success).toBe(true);
   });
+
+  test("returns a clear message when ripgrep is not on PATH", async () => {
+    // PATH is process-global — relies on bun's serial-by-default test
+    // execution within a file. If anyone adds `test.concurrent` here,
+    // this test becomes a landmine for whichever sibling test spawns rg.
+    await withTempDir(async (cwd) => {
+      writeFileSync(join(cwd, "a.txt"), "hello\n");
+      const original = process.env.PATH;
+      process.env.PATH = "/nonexistent-evolving-path-isolation";
+      try {
+        const r = await searchFiles.execute({ pattern: "hello" }, { cwd });
+        expect(r.isError).toBe(true);
+        expect(r.data).toContain("ripgrep ('rg') is not on PATH");
+      } finally {
+        process.env.PATH = original;
+      }
+    });
+  });
 });

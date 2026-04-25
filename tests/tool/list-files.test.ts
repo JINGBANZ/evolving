@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { listFiles } from "../../src/tool/list-files.js";
@@ -69,5 +69,16 @@ describe("listFiles tool", () => {
   test("default path is '.'", () => {
     const parsed = listFiles.inputSchema.parse({});
     expect(parsed.path).toBe(".");
+  });
+
+  test("broken symlink is annotated as 'other' rather than crashing the listing", async () => {
+    await withTempDir(async (cwd) => {
+      writeFileSync(join(cwd, "real.txt"), "");
+      symlinkSync(join(cwd, "does-not-exist"), join(cwd, "broken"));
+      const r = await listFiles.execute({ path: "." }, { cwd });
+      expect(r.isError).toBe(false);
+      expect(r.data).toContain("broken  (other)");
+      expect(r.data).toContain("real.txt  (file)");
+    });
   });
 });

@@ -70,10 +70,13 @@ async function annotate(dir: string, name: string): Promise<Entry> {
     const s = await stat(resolve(dir, name));
     if (s.isDirectory()) return { name, kind: "directory" };
     if (s.isFile()) return { name, kind: "file" };
-    return { name, kind: "other" };
   } catch {
-    return { name, kind: "other" };
+    // Broken symlinks, permission errors, race deletions, etc. fall through
+    // to "other" — same as FIFOs/sockets/devices that stat resolves but that
+    // are neither files nor directories. The agent gets a single uniform
+    // signal: this entry exists but isn't a normal file or dir.
   }
+  return { name, kind: "other" };
 }
 
 function errorMessage(err: unknown): string {
