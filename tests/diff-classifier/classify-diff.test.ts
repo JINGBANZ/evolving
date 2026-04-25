@@ -8,7 +8,7 @@ const empty: GitDiffSummary = { files: [] };
 function mk(file: Partial<GitDiffSummary["files"][number]>): GitDiffSummary["files"][number] {
   return {
     path: "x.ts",
-    status: "modified",
+    wasDeleted: false,
     linesAdded: 0,
     linesRemoved: 0,
     addedLines: [],
@@ -88,8 +88,8 @@ describe("classifyDiff", () => {
   test("whole-file test deletion counts once", () => {
     const summary: GitDiffSummary = {
       files: [
-        mk({ path: "src/a.test.ts", status: "deleted", linesRemoved: 50 }),
-        mk({ path: "src/b.ts", status: "deleted", linesRemoved: 20 }),
+        mk({ path: "src/a.test.ts", wasDeleted: true, linesRemoved: 50 }),
+        mk({ path: "src/b.ts", wasDeleted: true, linesRemoved: 20 }),
       ],
     };
     const s = classifyDiff(summary, testPatterns);
@@ -98,9 +98,9 @@ describe("classifyDiff", () => {
     expect(s.testFilesChanged).toEqual(["src/a.test.ts"]);
   });
 
-  test("renamed test file NOT counted as deleted", () => {
+  test("non-deleted test file (e.g., renamed or modified) NOT counted as deleted", () => {
     const summary: GitDiffSummary = {
-      files: [mk({ path: "src/a.test.ts", status: "renamed" })],
+      files: [mk({ path: "src/a.test.ts", wasDeleted: false })],
     };
     const s = classifyDiff(summary, testPatterns);
     expect(s.testsDeleted).toBe(0);

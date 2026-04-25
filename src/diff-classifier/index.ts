@@ -4,7 +4,9 @@ import { isTestFile } from "./is-test-file.js";
 
 export interface GitDiffFile {
   path: string;
-  status: "added" | "modified" | "deleted" | "renamed";
+  /** True if the file was deleted between the base ref and HEAD.
+   *  Renames do not count as deletions; the file appears at its new path. */
+  wasDeleted: boolean;
   linesAdded: number;
   linesRemoved: number;
   /** Populated only for test files. */
@@ -45,7 +47,7 @@ export function classifyDiff(
       const ext = extension(file.path);
       assertionsAdded += countAssertions(file.addedLines, ext);
       assertionsRemoved += countAssertions(file.removedLines, ext);
-      if (file.status === "deleted") testsDeleted += 1;
+      if (file.wasDeleted) testsDeleted += 1;
     } else {
       codeFilesChanged.push(file.path);
       codeLinesAdded += file.linesAdded;

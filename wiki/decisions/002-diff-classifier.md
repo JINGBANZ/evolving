@@ -22,10 +22,10 @@ See [specification.md §5](../specification.md#5-log-entry-schema) for the `Diff
 
 The classifier is split along a pure/impure seam to keep the test-weakening signal independently verifiable:
 
-- **`src/git/diff-summary.ts`** — impure. Shells out to git plumbing (`diff --numstat`, `diff --name-status`, `diff -- <path>` for test files) and returns a structured `GitDiffSummary`. Integration-tested against real temp git repos.
+- **`src/git/diff-summary.ts`** — impure. Shells out to git plumbing (`diff --numstat -M` for file list + line counts, `diff --diff-filter=D --name-only -M` for the deleted-paths set, `diff -- <path>` per test file for content) and returns a structured `GitDiffSummary`. Integration-tested against real temp git repos. All git invocations carry `--no-optional-locks` so they don't deadlock with concurrent user-initiated git operations in the same repo.
 - **`src/diff-classifier/`** — pure. `classifyDiff(summary, testFilePatterns) → DiffStats` consumes a plain-object `GitDiffSummary` and emits the stats the Gatekeeper sees. Unit-tested with fixtures; never touches git or the filesystem.
 
-The `GitDiffSummary` shape is defined once in `src/diff-classifier/index.ts` and imported by the git helper. Content diffs (`addedLines`/`removedLines`) are populated **only for test files** — code files only need line counts, saving I/O.
+The `GitDiffSummary` shape is defined once in `src/diff-classifier/index.ts` and imported by the git helper. Each `GitDiffFile` carries a `wasDeleted: boolean` (the only file-level kind distinction the classifier needs — for bumping `testsDeleted`); the A/M/R distinctions git draws are not material to the test-weakening signal. Content diffs (`addedLines`/`removedLines`) are populated **only for test files** — code files only need line counts, saving I/O.
 
 ### Test-file detection
 

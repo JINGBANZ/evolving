@@ -31,7 +31,7 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 
 ### Git helper
 
-- `src/git/diff-summary.ts` (`getGitDiffSummary({ cwd, ref, testFilePatterns }) → GitDiffSummary`) — shells out to `git diff --numstat`, `--name-status`, and `diff -- <path>` for test files. Content diffs populated only for test files (efficiency contract — see [ADR 002](./decisions/002-diff-classifier.md)).
+- `src/git/diff-summary.ts` (`getGitDiffSummary({ cwd, ref, testFilePatterns }) → GitDiffSummary`) — shells out to `git diff --numstat -M` (file list + line counts) and `git diff --diff-filter=D --name-only -M` (deleted-paths set), then runs `git diff -- <path>` per **test file only** for content extraction. Content diffs populated only for test files (efficiency contract — see [ADR 002](./decisions/002-diff-classifier.md)).
 
 ### Tool layer (partial)
 

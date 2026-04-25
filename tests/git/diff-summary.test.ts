@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { getGitDiffSummary } from "../../src/git/diff-summary.js";
+import { getGitDiffSummary, normalizeRenamePath } from "../../src/git/diff-summary.js";
 import { withTempGitRepo } from "../helpers/temp-git-repo.js";
 
 function git(repo: string, args: string[]): void {
@@ -35,7 +35,7 @@ describe("getGitDiffSummary", () => {
         expect(summary.files).toHaveLength(1);
         const f = must(summary.files[0], "first diff file");
         expect(f.path).toBe("a.ts");
-        expect(f.status).toBe("modified");
+        expect(f.wasDeleted).toBe(false);
         expect(f.linesAdded).toBe(1);
         expect(f.linesRemoved).toBe(0);
         expect(f.addedLines).toEqual([]);
@@ -44,7 +44,7 @@ describe("getGitDiffSummary", () => {
     );
   });
 
-  test("new file: status=added, linesRemoved=0", async () => {
+  test("new file: appears in summary, linesRemoved=0, not deleted", async () => {
     await withTempGitRepo(
       async (repo) => {
         writeFileSync(join(repo, "seed.ts"), "x\n");
@@ -64,13 +64,13 @@ describe("getGitDiffSummary", () => {
           summary.files.find((x) => x.path === "new.ts"),
           "new.ts entry",
         );
-        expect(f.status).toBe("added");
+        expect(f.wasDeleted).toBe(false);
         expect(f.linesRemoved).toBe(0);
       },
     );
   });
 
-  test("file deletion: status=deleted", async () => {
+  test("file deletion: wasDeleted=true", async () => {
     await withTempGitRepo(
       async (repo) => {
         writeFileSync(join(repo, "a.ts"), "x\n");
@@ -90,12 +90,12 @@ describe("getGitDiffSummary", () => {
           summary.files.find((x) => x.path === "a.ts"),
           "a.ts entry",
         );
-        expect(f.status).toBe("deleted");
+        expect(f.wasDeleted).toBe(true);
       },
     );
   });
 
-  test("git mv: status=renamed", async () => {
+  test("git mv: file appears at new path, not flagged as deleted", async () => {
     await withTempGitRepo(
       async (repo) => {
         writeFileSync(join(repo, "a.ts"), "some content line one\nline two\nline three\n");
@@ -111,11 +111,15 @@ describe("getGitDiffSummary", () => {
           ref: "HEAD~1",
           testFilePatterns: [],
         });
+        // With -M rename detection, the file appears once at its new path
+        // and is NOT flagged as deleted (which would otherwise trip the
+        // classifier's testsDeleted counter).
         const renamed = must(
-          summary.files.find((x) => x.status === "renamed"),
-          "renamed entry",
+          summary.files.find((x) => x.path === "b.ts"),
+          "renamed entry at new path",
         );
-        expect(renamed.path).toBe("b.ts");
+        expect(renamed.wasDeleted).toBe(false);
+        expect(summary.files.find((x) => x.path === "a.ts")).toBeUndefined();
       },
     );
   });
@@ -200,5 +204,23 @@ describe("getGitDiffSummary", () => {
         ).rejects.toThrow();
       },
     );
+  });
+});
+
+describe("normalizeRenamePath", () => {
+  test("top-level rename: 'old.ts => new.ts' → 'new.ts'", () => {
+    expect(normalizeRenamePath("old.ts => new.ts")).toBe("new.ts");
+  });
+
+  test("in-directory rename: 'pkg/{old.ts => new.ts}' → 'pkg/new.ts'", () => {
+    expect(normalizeRenamePath("pkg/{old.ts => new.ts}")).toBe("pkg/new.ts");
+  });
+
+  test("intermediate-dir rename: 'src/{a => b}/util.ts' → 'src/b/util.ts'", () => {
+    expect(normalizeRenamePath("src/{a => b}/util.ts")).toBe("src/b/util.ts");
+  });
+
+  test("non-rename path passes through unchanged", () => {
+    expect(normalizeRenamePath("src/parser.ts")).toBe("src/parser.ts");
   });
 });
