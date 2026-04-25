@@ -18,10 +18,7 @@ export interface CommandTruncationResult {
   fullOutputPath?: string;
 }
 
-export function truncateCommandOutput(
-  content: string,
-  maxChars: number,
-): CommandTruncationResult {
+export function truncateCommandOutput(content: string, maxChars: number): CommandTruncationResult {
   if (content.length <= maxChars) {
     return { output: content, wasTruncated: false };
   }

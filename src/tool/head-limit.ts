@@ -13,10 +13,7 @@ export interface HeadLimitResult<T> {
   totalSeen: number;
 }
 
-export function applyHeadLimit<T>(
-  items: readonly T[],
-  limit: number,
-): HeadLimitResult<T> {
+export function applyHeadLimit<T>(items: readonly T[], limit: number): HeadLimitResult<T> {
   return {
     items: items.slice(0, limit),
     wasTruncated: items.length > limit,
