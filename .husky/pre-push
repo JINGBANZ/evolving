@@ -1,1 +1,8 @@
+#!/usr/bin/env sh
+# Hook environment hygiene:
+# - Detach stdin so git's push-protocol stream doesn't leak into bun test.
+# - Unset GIT_* vars so nested git invocations in tests don't inherit
+#   the outer repo's gitdir/worktree/index.
+exec </dev/null
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
 bun test

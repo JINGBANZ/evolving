@@ -20,7 +20,7 @@
     "check": "biome check .",
     "check:fix": "biome check --write .",
     "test": "bun test",
-    "prepare": "husky",
+    "prepare": "husky && git config core.hooksPath .husky",
     "prepublishOnly": "npm run build"
   },
   "keywords": [

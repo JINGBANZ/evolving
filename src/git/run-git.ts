@@ -19,6 +19,26 @@ import { spawn } from "node:child_process";
 // re-order the spread in `runGit` below.
 const LEADING_FLAGS = ["--no-optional-locks"];
 
+// Env vars git exports when running hooks (and which any nested git
+// invocation will silently honor, ignoring our `cwd`). If we don't strip
+// them, a hook-driven `bun test` run would have its sandbox `git init`
+// and `git commit` calls write into the outer repo. Stripping them at
+// the spawn boundary is defense-in-depth: the hook also unsets them, but
+// this guards against any caller env we don't control.
+const GIT_ENV_VARS_TO_STRIP = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_PREFIX",
+  "GIT_COMMON_DIR",
+] as const;
+
+function sanitizedEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const key of GIT_ENV_VARS_TO_STRIP) delete env[key];
+  return env;
+}
+
 export class GitError extends Error {
   constructor(
     message: string,
@@ -32,7 +52,7 @@ export class GitError extends Error {
 
 export function runGit(cwd: string, args: readonly string[]): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn("git", [...LEADING_FLAGS, ...args], { cwd });
+    const child = spawn("git", [...LEADING_FLAGS, ...args], { cwd, env: sanitizedEnv() });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (d: Buffer) => {
