@@ -13,6 +13,17 @@
  * proceed with a one-line warning the caller can surface to the user.
  * Stale detection uses `process.kill(pid, 0)` — POSIX signal 0 probes
  * existence without delivering anything.
+ *
+ * TOCTTOU note for stale replacement: between `readLock` + `isPidAlive`
+ * and the replacement `writeFile`, a third process could write the lock
+ * with its own live PID. We deliberately do NOT add fcntl locking here.
+ * Under spec §9's "one process per tag" invariant, the only candidate
+ * racer is *another acquirer of the same dead lock* — they reach the
+ * same conclusion and overwrite with their own valid PID. Whichever
+ * write lands second wins; the next acquireLock will see that live PID
+ * and refuse correctly. The window is two syscalls and self-healing
+ * within one acquisition cycle. Don't "fix" this with flock — it's not
+ * broken; it's bounded.
  */
 
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";

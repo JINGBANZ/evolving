@@ -27,7 +27,18 @@ const sampleData = {
   tag: "main",
 };
 
+// Sanity: confirm the dead-PID fixture used in stale-replacement tests really
+// is dead on this machine before relying on it. /proc/sys/kernel/pid_max on
+// every supported platform is well below this; a future kernel that raises it
+// would invalidate the assumption — fail loudly here so tests don't pass for
+// the wrong reason.
+const DEAD_PID = 999_999_999;
+
 describe("acquireLock / releaseLock", () => {
+  test("DEAD_PID test fixture really is dead", () => {
+    expect(isPidAlive(DEAD_PID)).toBe(false);
+  });
+
   test("creates the lockfile when none exists", async () => {
     await withTempDir(async (dir) => {
       const path = join(dir, ".evolving", "lock");
@@ -77,10 +88,10 @@ describe("acquireLock / releaseLock", () => {
   test("replaces a stale lockfile (dead PID) with a warning", async () => {
     await withTempDir(async (dir) => {
       const path = join(dir, "lock");
-      // PID 0 / very-high PIDs are conventionally dead. Use a guaranteed-dead one:
-      // signal-probing pid 1 from a non-root process returns EPERM (treated as live);
-      // pid 999_999_999 is far above /proc/sys/kernel/pid_max on every platform.
-      const dead = { ...sampleData, pid: 999_999_999 };
+      // DEAD_PID is asserted-dead at the top of this file; relying on it here
+      // is safe because the sanity test above will fail loudly on any platform
+      // where /proc/sys/kernel/pid_max climbs to or past that value.
+      const dead = { ...sampleData, pid: DEAD_PID };
       writeFileSync(path, `${JSON.stringify(dead)}\n`);
       const result = await acquireLock(path, sampleData);
       expect(result.warningOnStale).toContain("replaced stale lockfile");
@@ -139,7 +150,6 @@ describe("isPidAlive", () => {
   });
 
   test("returns false for a clearly-dead PID", () => {
-    // Above /proc/sys/kernel/pid_max on every supported platform.
-    expect(isPidAlive(999_999_999)).toBe(false);
+    expect(isPidAlive(DEAD_PID)).toBe(false);
   });
 });
