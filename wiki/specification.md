@@ -521,9 +521,10 @@ Metric commands execute under the same command-whitelist machinery as `runComman
 
 | What                      | Enforced by          | How                                              |
 |---------------------------|----------------------|--------------------------------------------------|
-| Path stays inside `cwd`   | Orchestrator (tool)  | `readFile`, `listFiles`, `writeFile` reject paths that resolve outside the configured working directory (layer-1 framework-disallowed) |
-| Protected paths           | Orchestrator (tool)  | `writeFile` rejects writes to protected paths    |
-| File extensions           | Orchestrator (tool)  | `writeFile` rejects writes to disallowed extensions |
+| Path stays inside `cwd`   | Orchestrator (tool)  | `readFile`, `listFiles`, `searchFiles`, `writeFile`, `deleteFile` reject paths that resolve outside the configured working directory (layer-1 framework-disallowed) |
+| `.git/` segment           | Orchestrator (tool)  | `writeFile` and `deleteFile` reject any path with a `.git` segment at any depth (layer-1 framework-disallowed) — see [decisions/011](./decisions/011-git-segment-rejection-at-any-depth.md) |
+| Protected paths           | Orchestrator (tool)  | `writeFile` and `deleteFile` reject mutations inside any configured protected path |
+| File extensions           | Orchestrator (tool)  | `writeFile` rejects writes to disallowed extensions (extensions gate writes only — `deleteFile` is unaffected) |
 | Timeout                   | Orchestrator         | Process-level kill after configured time          |
 | Coverage threshold        | Orchestrator         | Checks coverage, injects hard constraint into Scout prompt |
 | Test command              | Orchestrator         | Orchestrator runs authoritative tests; Worker may also run tests for self-correction |

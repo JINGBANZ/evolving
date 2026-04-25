@@ -49,10 +49,13 @@ export async function checkMutationPath(
   const cwdReal = await realpath(cwd).catch(() => resolve(cwd));
   const rel = relative(cwdReal, scope.absolute);
 
-  if (rel === GIT_DIR || rel.startsWith(`${GIT_DIR}/`)) {
+  // Reject any `.git` segment, not just a top-level one. A vendored repo at
+  // `src/vendor/foo/.git/HEAD` is just as much repo metadata as the project's
+  // own; corrupting either is irrecoverable. See ADR 011.
+  if (rel.split("/").includes(GIT_DIR)) {
     return {
       ok: false,
-      reason: `path '${inputPath}' is inside .git/ — repository metadata is off-limits to agents (layer-1 framework-disallowed)`,
+      reason: `path '${inputPath}' contains a .git segment — repository metadata is off-limits to agents (layer-1 framework-disallowed)`,
     };
   }
 

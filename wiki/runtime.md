@@ -37,7 +37,7 @@ The flags are load-bearing:
 - **`--system-prompt` is full replacement.** Replaces Claude Code's default system prompt entirely. `--append-system-prompt` would leak the default into agent context; that is a regression.
 - **`--disallowedTools` covers every Claude Code built-in** (`Read`, `Edit`, `Write`, `Bash`, `Grep`, `Glob`, `Agent`, and any new ones Claude Code ships). See [decisions/006](./decisions/006-runtime-adapter.md) for why the built-ins are disabled.
 - **`--mcp-config` points at an in-process MCP server** constructed by the runtime. See *In-process MCP server* below.
-- **`--allowedTools` filters to the role's palette** from [specification.md §3](./specification.md#3-tool-permissions-per-agent). Scout/Gatekeeper get read-only tools; Worker adds `runCommand` and `writeFile`; Retrospector gets `readLog` and a scoped `readFile`.
+- **`--allowedTools` filters to the role's palette** from [specification.md §3](./specification.md#3-tool-permissions-per-agent). Scout/Gatekeeper get read-only tools; Worker adds `runCommand`, `writeFile`, and (when `boundaries.allowDelete: true`) `deleteFile`; Retrospector gets `readLog` and a scoped `readFile`.
 - **`--output-format json`** returns one final JSON object per phase. V1 does not consume streaming tool events; see [decisions/007](./decisions/007-defer-streaming-and-loop-detector.md).
 
 ### In-process MCP server

@@ -58,6 +58,25 @@ describe("checkMutationPath", () => {
     });
   });
 
+  test("rejects a .git segment at any depth (vendored repo)", async () => {
+    await withTempDir(async (cwd) => {
+      const r = await checkMutationPath("src/vendor/foo/.git/HEAD", cwd, policy);
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.reason).toContain(".git segment");
+    });
+  });
+
+  test("does not reject paths that merely contain '.git' as a substring", async () => {
+    await withTempDir(async (cwd) => {
+      // `.gitignore` is a single segment with `.git` as substring, not as a segment itself.
+      const r = await checkMutationPath(".gitignore", cwd, {
+        protectedPaths: [],
+        allowedFileExtensions: [""],
+      });
+      expect(r.ok).toBe(true);
+    });
+  });
+
   test("rejects protectedPaths with prefix match", async () => {
     await withTempDir(async (cwd) => {
       const r = await checkMutationPath("src/auth/login.ts", cwd, policy);
