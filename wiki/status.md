@@ -80,6 +80,10 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 
 - `src/orchestrator/builtin-metrics.ts` (`runBuiltinLoc(opts) → LocResult`) — orchestrator-side LOC computation per spec §10. Tries `tokei --output json` first, falls back to `cloc --json .` if tokei is missing, exits non-zero, or produces unusable output. `LocResult` discriminates "neither tool on PATH" (`source: null`) from "tool ran but result was unusable" (`source: "tokei"|"cloc"`, `value: null`) so the orchestrator can log the "brew install tokei" hint at most once per run. Bypasses the user-config compound-rejection gate per [ADR 012](./decisions/012-no-compound-metric-commands.md) — no user command is involved.
 
+### Authoritative test runner
+
+- `src/orchestrator/test-runner.ts` (`runTests(opts) → TestResult`; `parseTestOutput(raw, success)`) — orchestrator-owned test execution per spec §4. Same compound-rejection gate as `runCommand` (defense-in-depth against malformed config). Captures combined stdout/stderr; parses passed/failed/skipped/coverage best-effort across bun, jest, vitest, and istanbul-style outputs; falls back to 0 + the verbatim `raw` field when patterns don't match. `success` is driven by exit code — the single non-fuzzy signal we always have. The Worker may run tests during its phase for self-correction, but the Gatekeeper sees only `runTests`'s output.
+
 ### Git plumbing primitives
 
 - `src/git/run-git.ts` (`runGit(cwd, args) → Promise<string>`; `GitError` with `args` + `exitCode`) — shared subprocess helper. `--no-optional-locks` keeps these calls from deadlocking with concurrent user-side git operations.
