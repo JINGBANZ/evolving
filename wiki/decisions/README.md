@@ -61,3 +61,4 @@ When a decision is reversed, write a new ADR that supersedes the old one. Update
 - [007 — Defer streaming tool-event parsing and the Worker loop detector to v2](./007-defer-streaming-and-loop-detector.md)
 - [008 — Evolving ships as a CLI-only ESM npm package targeting Node ≥20](./008-npm-package-shape.md)
 - [009 — Quality gates: Biome + Husky + lint-staged + Bun test, 95% coverage floor](./009-quality-gates.md)
+- [010 — Path-scope check is symlink-aware via `realpath`, not lexical-only](./010-symlink-aware-path-scope.md)

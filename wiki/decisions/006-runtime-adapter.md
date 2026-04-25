@@ -11,7 +11,7 @@ The v1 backend for `AgentRuntime` ([specification.md §2](../specification.md#2-
 - **Bash** truncates output at ~30k characters and discards the tail. §3's `runCommand` requires head + marker + spill-to-temp-file so the agent can re-read the tail when it matters. §3 explicitly forbids blind head+tail truncation.
 - **Bash** permissions use wildcard patterns (e.g., `Bash(npm run *)`). §3 requires exact-match against `allowedCommands` and unconditional rejection of compound commands, regardless of allowlist.
 - **Grep** / **Glob** surface no `wasTruncated` signal. §3's `searchFiles` / `listFiles` require it so the agent can refine a query when truncated.
-- **Read** applies a 2000-line default cap. §3's `readFile` uses explicit pagination with no implicit cap.
+- **Read** applies a 2000-line default cap and surfaces no signal about it. §3's `readFile` pages explicitly: every response includes a `lines X-Y of Z` header so any truncation is addressable — a default `limit` is allowed for ergonomics, but the agent always knows whether it reached EOF.
 - **Edit** / **Write** can be restricted by `permissions.deny`, but `cat > file` inside Bash bypasses those rules. §10 layer-1 framework-disallowed invariants need to live inside the tool body itself, not in editable config.
 
 The contract also requires a uniform `ToolResult { data, isError }` shape, Zod input validation with structured error returns, and a `maxResultSizeChars` hard backstop — none of which Claude Code's built-ins expose.

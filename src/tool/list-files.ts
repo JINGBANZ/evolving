@@ -14,6 +14,7 @@ import { readdir, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { z } from "zod";
 import { applyHeadLimit } from "./head-limit.js";
+import { resolveInsideCwd } from "./path-scope.js";
 import { applyHardBackstop, type Tool, type ToolResult } from "./types.js";
 
 const inputSchema = z.object({
@@ -37,24 +38,21 @@ export const listFiles: Tool<ListFilesInput> = {
   inputSchema,
   async execute(input, ctx): Promise<ToolResult> {
     const limit = input.limit ?? DEFAULT_LIMIT;
-    const absolute = resolve(ctx.cwd, input.path);
 
-    if (!isInsideCwd(absolute, ctx.cwd)) {
-      return {
-        data: `path '${input.path}' resolves outside the working directory`,
-        isError: true,
-      };
+    const scope = await resolveInsideCwd(input.path, ctx.cwd);
+    if (!scope.ok) {
+      return { data: scope.error, isError: true };
     }
 
     let names: string[];
     try {
-      names = await readdir(absolute);
+      names = await readdir(scope.absolute);
     } catch (err) {
       return { data: errorMessage(err), isError: true };
     }
     names.sort();
 
-    const entries: Entry[] = await Promise.all(names.map((name) => annotate(absolute, name)));
+    const entries: Entry[] = await Promise.all(names.map((name) => annotate(scope.absolute, name)));
 
     const head = applyHeadLimit(entries, limit);
     const lines = head.items.map((e) =>
@@ -76,11 +74,6 @@ async function annotate(dir: string, name: string): Promise<Entry> {
   } catch {
     return { name, kind: "other" };
   }
-}
-
-function isInsideCwd(absolute: string, cwd: string): boolean {
-  const cwdResolved = resolve(cwd);
-  return absolute === cwdResolved || absolute.startsWith(`${cwdResolved}/`);
 }
 
 function errorMessage(err: unknown): string {

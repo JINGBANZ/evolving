@@ -42,7 +42,7 @@ The flags are load-bearing:
 
 ### In-process MCP server
 
-Tools live under `src/tool/*.ts`. Each module exports `{ name, zodInput, execute }` producing a `ToolResult` per the Tool Layer Contract ([specification.md §3](./specification.md#tool-layer-contract)).
+Tools live under `src/tool/*.ts`. Each module exports a `Tool<TInput>`: `{ name, description, inputSchema, execute, maxResultSizeChars? }` producing a `ToolResult` per the Tool Layer Contract ([specification.md §3](./specification.md#tool-layer-contract)).
 
 The runtime wraps these into an MCP server via the Claude Agent SDK's `createSdkMcpServer()` and passes that server's config to the subprocess via `--mcp-config`. The MCP name prefix is `mcp__evolving__<tool>`; the role-specific `--allowedTools` value is built from this prefix plus the tool names for that role.
 

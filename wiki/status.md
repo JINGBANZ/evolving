@@ -38,6 +38,7 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 - `src/tool/types.ts` (`Tool`, `ToolResult`, `ToolContext`, `applyHardBackstop`, `DEFAULT_MAX_RESULT_SIZE_CHARS`) → [spec §3 tool layer contract](./specification.md#tool-layer-contract)
 - `src/tool/head-limit.ts` (`applyHeadLimit` — head-limit + `wasTruncated` flag) → [spec §3 tool layer table](./specification.md#tool-layer-contract)
 - `src/tool/truncate-command-output.ts` (`truncateCommandOutput` — head + marker + spill) → [spec §3 tool layer table](./specification.md#tool-layer-contract)
+- `src/tool/path-scope.ts` (`resolveInsideCwd` — lexical + symlink-aware cwd-scope check; layer-1 invariant from spec §10) → [spec §10 enforcement model](./specification.md#enforcement-model)
 - `src/tool/read-file.ts` (`readFile` — line-based pagination, cwd-scoped) → [spec §3 tool layer table](./specification.md#tool-layer-contract)
 - `src/tool/list-files.ts` (`listFiles` — single-level head-limited directory listing, cwd-scoped) → [spec §3 tool layer table](./specification.md#tool-layer-contract)
 

@@ -13,8 +13,8 @@
  */
 
 import { readFile as fsReadFile } from "node:fs/promises";
-import { resolve } from "node:path";
 import { z } from "zod";
+import { resolveInsideCwd } from "./path-scope.js";
 import { applyHardBackstop, type Tool, type ToolResult } from "./types.js";
 
 const inputSchema = z.object({
@@ -36,17 +36,14 @@ export const readFile: Tool<ReadFileInput> = {
     const offset = input.offset ?? 1;
     const limit = input.limit ?? DEFAULT_LIMIT;
 
-    const absolute = resolve(ctx.cwd, input.path);
-    if (!isInsideCwd(absolute, ctx.cwd)) {
-      return {
-        data: `path '${input.path}' resolves outside the working directory`,
-        isError: true,
-      };
+    const scope = await resolveInsideCwd(input.path, ctx.cwd);
+    if (!scope.ok) {
+      return { data: scope.error, isError: true };
     }
 
     let content: string;
     try {
-      content = await fsReadFile(absolute, "utf8");
+      content = await fsReadFile(scope.absolute, "utf8");
     } catch (err) {
       return { data: errorMessage(err), isError: true };
     }
@@ -65,11 +62,6 @@ export const readFile: Tool<ReadFileInput> = {
     return { data, isError: false };
   },
 };
-
-function isInsideCwd(absolute: string, cwd: string): boolean {
-  const cwdResolved = resolve(cwd);
-  return absolute === cwdResolved || absolute.startsWith(`${cwdResolved}/`);
-}
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
