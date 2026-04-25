@@ -6,8 +6,10 @@
  *
  * Concurrency: spec §9 says only one evolving process runs per tag, so
  * we do not need a fsync-based locking dance. `appendFile` opens with
- * `O_APPEND` semantics, so even an unlikely interleaved write would be
- * safely line-atomic for entries under a pipe-buffer's worth of bytes.
+ * `O_APPEND`, and on the platforms we target (Linux, macOS) writes
+ * through `O_APPEND` to a regular file are syscall-atomic — the kernel
+ * holds the inode lock across the seek+write. Belt and suspenders given
+ * the §9 single-writer invariant.
  */
 
 import { appendFile, mkdir } from "node:fs/promises";

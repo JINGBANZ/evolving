@@ -101,10 +101,7 @@ Order is roughly the next chunks we'd take in, but not strict — pick what unbl
 - Scalar metrics runner (capture, merge, null-on-failure) — [spec §10](./specification.md#10-configuration-schema), [ADR 005](./decisions/005-scalar-metrics.md)
 - Crash-learnings synthesizer — [spec §6](./specification.md#6-orchestrator-pseudocode), [ADR 003](./decisions/003-unified-learnings-field.md)
 
-### Persistence
-
-- Config loader (file → typed object with defaults, tag-path resolution) — [spec §10](./specification.md#10-configuration-schema)
-- JSONL log writer (`evolving.log.jsonl` append) — [spec §5](./specification.md#5-log-entry-schema)
+_(persistence shipped in chunk 6 — see "Built → Persistence" above)_
 
 ### CLI commands beyond stub
 

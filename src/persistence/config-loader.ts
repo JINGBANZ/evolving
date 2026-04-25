@@ -7,6 +7,11 @@
  * config is malformed, the run cannot proceed, and a clear error message
  * is more useful than a partial config that quietly disagrees with the
  * spec's invariants.
+ *
+ * The schema in `src/schema/config.ts` is the single source of truth for
+ * required vs. optional fields and for any defaults. This loader does
+ * NOT fill missing fields — soft-filling here would create a dual
+ * source of truth that drifts the moment the schema gains a field.
  */
 
 import { readFile } from "node:fs/promises";

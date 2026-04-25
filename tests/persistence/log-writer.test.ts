@@ -63,6 +63,83 @@ describe("appendCycleEntry", () => {
     });
   });
 
+  test("accepts a keep entry with all required fields", async () => {
+    await withTempDir(async (dir) => {
+      const logPath = join(dir, "log.jsonl");
+      const keep: CycleEntry = {
+        ...baseFields,
+        status: "keep",
+        cycle: 1,
+        timestamp: new Date(2026, 0, 1).toISOString(),
+        commit: "abc123",
+        task: "Add foo",
+        description: "added foo",
+        diffStats: {
+          codeFilesChanged: ["src/foo.ts"],
+          testFilesChanged: [],
+          codeLinesAdded: 10,
+          codeLinesRemoved: 0,
+          testLinesAdded: 0,
+          testLinesRemoved: 0,
+          assertionsAdded: 0,
+          assertionsRemoved: 0,
+          testsDeleted: 0,
+        },
+      };
+      await appendCycleEntry(logPath, keep);
+      const parsed = JSON.parse(readFileSync(logPath, "utf8").trim());
+      expect(parsed.status).toBe("keep");
+      expect(parsed.commit).toBe("abc123");
+    });
+  });
+
+  test("accepts a discard entry with reason field", async () => {
+    await withTempDir(async (dir) => {
+      const logPath = join(dir, "log.jsonl");
+      const discard: CycleEntry = {
+        ...baseFields,
+        status: "discard",
+        cycle: 1,
+        timestamp: new Date(2026, 0, 1).toISOString(),
+        task: "Refactor X",
+        reason: "test regression",
+        diffStats: {
+          codeFilesChanged: [],
+          testFilesChanged: [],
+          codeLinesAdded: 0,
+          codeLinesRemoved: 0,
+          testLinesAdded: 0,
+          testLinesRemoved: 0,
+          assertionsAdded: 0,
+          assertionsRemoved: 0,
+          testsDeleted: 0,
+        },
+      };
+      await appendCycleEntry(logPath, discard);
+      const parsed = JSON.parse(readFileSync(logPath, "utf8").trim());
+      expect(parsed.reason).toBe("test regression");
+    });
+  });
+
+  test("accepts a crash entry and rejects unknown phase", async () => {
+    await withTempDir(async (dir) => {
+      const logPath = join(dir, "log.jsonl");
+      const crash: CycleEntry = {
+        ...baseFields,
+        status: "crash",
+        cycle: 1,
+        timestamp: new Date(2026, 0, 1).toISOString(),
+        task: null,
+        phase: "worker",
+        error: "boom",
+      };
+      await appendCycleEntry(logPath, crash);
+      // Unknown phase rejected.
+      const bad = { ...crash, phase: "made-up" } as unknown as CycleEntry;
+      expect(appendCycleEntry(logPath, bad)).rejects.toThrow();
+    });
+  });
+
   test("rejects malformed entries before writing anything", async () => {
     await withTempDir(async (dir) => {
       const logPath = join(dir, "log.jsonl");
