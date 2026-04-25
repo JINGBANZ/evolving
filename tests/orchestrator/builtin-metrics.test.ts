@@ -157,6 +157,15 @@ describe("runBuiltinLoc", () => {
     });
   });
 
+  test("treats invalid JSON from cloc as null", async () => {
+    await withTempCwd(async (cwd) => {
+      await withFakeBins([{ name: "cloc", body: "echo not-json-either" }], async (env) => {
+        const result = await runBuiltinLoc({ cwd, env });
+        expect(result).toEqual({ value: null, source: "cloc" });
+      });
+    });
+  });
+
   test("times out a hanging tokei without crashing", async () => {
     await withTempCwd(async (cwd) => {
       // tokei sleeps; timeout fires; no cloc on PATH → source remains tokei (it was reachable).
