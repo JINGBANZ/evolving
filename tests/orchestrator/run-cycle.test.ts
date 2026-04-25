@@ -386,21 +386,111 @@ exit 2
     });
   });
 
-  test("Worker schema-fail → CrashEntry with phase: worker; cycle log keeps the schema error", async () => {
+  test("Worker schema-fail → CrashEntry with phase: worker; reset to checkpoint", async () => {
     await withCycleRepo({}, async (cwd) => {
-      const { runtime } = fakeRuntime([
-        ok("scout", validScout()),
-        // Worker emits malformed JSON, twice — that's schema-failed.
-        {
-          match: (o) => rolePromptForTool(o) === "worker",
-          result: { output: "{ not valid", tokensUsed: 50, durationMs: 25, status: "ok" },
+      // The handler matches on every Worker call, so both `runAgent`'s
+      // first attempt and its one-shot retry receive the same malformed
+      // output — that's the path that produces `kind: "schema-failed"`.
+      // We also have the Worker create a real commit before returning bad
+      // output so the test asserts the checkpoint reset actually fires.
+      const runtime: AgentRuntime = {
+        async run(opts: AgentRunOptions) {
+          const role = rolePromptForTool(opts);
+          if (role === "scout") {
+            return {
+              output: JSON.stringify(validScout()),
+              tokensUsed: 100,
+              durationMs: 50,
+              status: "ok",
+            };
+          }
+          if (role === "worker") {
+            // Side-effect on first call: simulate the Worker committing.
+            const head = spawnSync("git", ["log", "-1", "--pretty=%s"], {
+              cwd,
+              encoding: "utf8",
+            }).stdout;
+            if (!head.includes("orphan-feat")) {
+              writeFileSync(join(cwd, "feat.ts"), "export const x = 1;\n");
+              runSync(cwd, "git", ["add", "feat.ts"]);
+              runSync(cwd, "git", ["commit", "-q", "-m", "orphan-feat"]);
+            }
+            return { output: "{ not valid", tokensUsed: 50, durationMs: 25, status: "ok" };
+          }
+          throw new Error(`unexpected role ${role}`);
         },
-      ]);
+      };
+
+      const before = spawnSync("git", ["rev-parse", "HEAD"], {
+        cwd,
+        encoding: "utf8",
+      }).stdout.trim();
       const result = await runCycle(baseDeps(cwd, runtime));
+      const after = spawnSync("git", ["rev-parse", "HEAD"], {
+        cwd,
+        encoding: "utf8",
+      }).stdout.trim();
+
       expect(result.status).toBe("crash");
+      // The Worker's orphan commit must not survive a phase-fail.
+      expect(after).toBe(before);
       if (result.status === "crash") {
         expect(result.phase).toBe("worker");
         expect(result.error).toContain("schema validation");
+        expect(result.error).toContain("not valid"); // raw-output excerpt
+      }
+    });
+  });
+
+  test("Worker token-budget overrun → reset to checkpoint", async () => {
+    await withCycleRepo({}, async (cwd) => {
+      const runtime: AgentRuntime = {
+        async run(opts: AgentRunOptions) {
+          const role = rolePromptForTool(opts);
+          if (role === "scout") {
+            return {
+              output: JSON.stringify(validScout()),
+              tokensUsed: 100,
+              durationMs: 50,
+              status: "ok",
+            };
+          }
+          if (role === "worker") {
+            writeFileSync(join(cwd, "feat.ts"), "x;\n");
+            runSync(cwd, "git", ["add", "feat.ts"]);
+            runSync(cwd, "git", ["commit", "-q", "-m", "orphan"]);
+            return {
+              output: JSON.stringify(validWorker),
+              tokensUsed: 50_000,
+              durationMs: 50,
+              status: "ok",
+            };
+          }
+          throw new Error(`unexpected role ${role}`);
+        },
+      };
+      const deps = baseDeps(cwd, runtime, {
+        safety: {
+          maxCyclesWithoutProgress: 5,
+          maxTokensPerCycle: 10_000,
+          maxTotalTokens: 100_000,
+        },
+      });
+      const before = spawnSync("git", ["rev-parse", "HEAD"], {
+        cwd,
+        encoding: "utf8",
+      }).stdout.trim();
+      const result = await runCycle(deps);
+      const after = spawnSync("git", ["rev-parse", "HEAD"], {
+        cwd,
+        encoding: "utf8",
+      }).stdout.trim();
+
+      expect(result.status).toBe("crash");
+      expect(after).toBe(before); // orphan Worker commit must be gone
+      if (result.status === "crash") {
+        expect(result.phase).toBe("worker");
+        expect(result.error).toContain("token budget");
       }
     });
   });

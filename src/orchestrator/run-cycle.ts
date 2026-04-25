@@ -155,6 +155,10 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     const workerResult = await runWorker(base, workerInput);
     tokenTotals.worker = workerResult.tokensUsed;
     if (workerResult.kind !== "ok") {
+      // The Worker may have committed before failing on its final structured
+      // output (schema-fail) or before the runtime tore down (timeout/error).
+      // Reset so the orphan commit doesn't carry into the next cycle as the
+      // implicit baseline — a kept commit must come from a Gatekeeper "keep".
       return crashFromAgent(
         deps,
         "worker",
@@ -164,10 +168,13 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
         task,
         baselineSnap,
         undefined,
+        () => resetToCommit(deps.cwd, checkpoint),
       );
     }
     const workerNotes = workerResult.output.notes;
     if (overTokenBudget(tokenTotals, deps.config)) {
+      // Same reasoning as the schema/runtime-fail path above.
+      await safeReset(deps.cwd, checkpoint);
       return crashEntry(
         deps,
         "worker",
@@ -289,6 +296,10 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
 // -------------------------------------------------------------------- //
 
 function formatScoutInput(goal: string, baseline: TestResult, constraint: string | null): string {
+  // The leading `Goal:` + `Baseline test results` markers are a stable
+  // contract: tests/orchestrator/run-cycle.test.ts disambiguates Scout
+  // vs Gatekeeper calls by sniffing for them. Don't drop the markers
+  // without updating that test's `rolePromptForTool` heuristic.
   const parts: string[] = [
     `Goal: ${goal}`,
     "",
@@ -338,6 +349,8 @@ interface GatekeeperFormatInput {
 }
 
 function formatGatekeeperInput(input: GatekeeperFormatInput): string {
+  // The leading `## Task under review` marker is the test contract
+  // alongside `formatScoutInput`'s — see the note there.
   return [
     "## Task under review",
     `What: ${input.task.what}`,
@@ -560,7 +573,9 @@ async function crashFromAgent(
   if (cleanup) await safeRun(cleanup);
   let errorMessage: string;
   if (result.kind === "schema-failed") {
-    errorMessage = `agent output failed schema validation: ${result.zodError}`;
+    // Surface a short excerpt of the bad output so the Retrospector can
+    // cluster on actual bytes, not just the abstract Zod error string.
+    errorMessage = `agent output failed schema validation: ${result.zodError} | output excerpt: ${summarize(result.rawOutput, 200)}`;
   } else if (result.runtimeStatus === "timeout") {
     errorMessage = "agent runtime timed out";
   } else {
@@ -581,8 +596,7 @@ async function crashFromAgent(
   );
 }
 
-async function safeReset(cwd: string, checkpoint: string | undefined): Promise<void> {
-  if (!checkpoint) return;
+async function safeReset(cwd: string, checkpoint: string): Promise<void> {
   await safeRun(() => resetToCommit(cwd, checkpoint));
 }
 
