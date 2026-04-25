@@ -471,7 +471,7 @@ Only one evolving process can run **per tag** per repository at a time. Differen
       "**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts",
       "**/*.test.js", "**/*.test.jsx", "**/*.spec.js",
       "**/*_test.py", "**/test_*.py",
-      "tests/**", "test/**", "__tests__/**"
+      "**/tests/**", "**/test/**", "**/__tests__/**"
     ]
   },
   "testing": {

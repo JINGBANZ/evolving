@@ -240,7 +240,34 @@ The agent runtime is the pluggable boundary that drives each pipeline phase as a
 
 ---
 
-## 12. Design Principles
+## 12. Development
+
+### Source layout
+
+```
+src/
+├── cli.ts                  CLI entry point (thin; routes to commands).
+├── schema/                 Zod v4 schemas — every module exports the schema,
+│                           the inferred TypeScript type, and a JSON Schema
+│                           (via `z.toJSONSchema`) for agent prompt injection.
+├── diff-classifier/        Pure logic — classifies a `GitDiffSummary` into
+│                           `DiffStats`. No filesystem, no git. See
+│                           [decisions/002](./decisions/002-diff-classifier.md).
+├── git/                    Impure git plumbing wrappers. The classifier's
+│                           upstream — produces the `GitDiffSummary` it consumes.
+├── agent/                  Agent runtime primitives (loop detector, etc.).
+└── tool/                   Tool-layer utilities (output truncation, etc.).
+```
+
+Tests mirror `src/` under `tests/`, not colocated. Shared helpers (e.g. `withTempGitRepo`) live under `tests/helpers/` and are not test files.
+
+### Quality gates
+
+Every commit clears [Biome](https://biomejs.dev) (format + lint, recommended ruleset plus explicit denies for `noExplicitAny`, unused imports/variables, and `useImportType`/`useConst`) and a typecheck run against `tsconfig.test.json`. Every push runs the full Bun test suite with a 95% project-wide coverage floor (lines / functions / statements). CI mirrors the local gates. See [decisions/009](./decisions/009-quality-gates.md) for the toolchain choice.
+
+---
+
+## 13. Design Principles
 
 1. **Forward-only pipeline.** The loop itself is the feedback mechanism.
 2. **Measurable, discardable, repeatable.** Every cycle is an atomic unit with a clear outcome.

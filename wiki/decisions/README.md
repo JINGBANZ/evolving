@@ -60,3 +60,4 @@ When a decision is reversed, write a new ADR that supersedes the old one. Update
 - [006 — Runtime adapter disables Claude Code built-in tools; exposes the spec's toolset via an in-process MCP server](./006-runtime-adapter.md)
 - [007 — Defer streaming tool-event parsing and the Worker loop detector to v2](./007-defer-streaming-and-loop-detector.md)
 - [008 — Evolving ships as a CLI-only ESM npm package targeting Node ≥20](./008-npm-package-shape.md)
+- [009 — Quality gates: Biome + Husky + lint-staged + Bun test, 95% coverage floor](./009-quality-gates.md)

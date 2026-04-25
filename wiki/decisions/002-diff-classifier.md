@@ -18,6 +18,19 @@ The classifier is pure logic, independent of any LLM, and is an orchestrator-sid
 
 See [specification.md §5](../specification.md#5-log-entry-schema) for the `DiffStats` shape, [§10](../specification.md#10-configuration-schema) for `boundaries.testFilePatterns`, and [§14](../specification.md#14-default-agent-prompt-contents) for the Gatekeeper's test-integrity rule.
 
+### Implementation split
+
+The classifier is split along a pure/impure seam to keep the test-weakening signal independently verifiable:
+
+- **`src/git/diff-summary.ts`** — impure. Shells out to git plumbing (`diff --numstat`, `diff --name-status`, `diff -- <path>` for test files) and returns a structured `GitDiffSummary`. Integration-tested against real temp git repos.
+- **`src/diff-classifier/`** — pure. `classifyDiff(summary, testFilePatterns) → DiffStats` consumes a plain-object `GitDiffSummary` and emits the stats the Gatekeeper sees. Unit-tested with fixtures; never touches git or the filesystem.
+
+The `GitDiffSummary` shape is defined once in `src/diff-classifier/index.ts` and imported by the git helper. Content diffs (`addedLines`/`removedLines`) are populated **only for test files** — code files only need line counts, saving I/O.
+
+### Test-file detection
+
+`isTestFile(path, patterns)` is a thin wrapper over [picomatch](https://github.com/micromatch/picomatch). Patterns must work as full-path globs — bare directory patterns like `tests/**` only match the repo root and miss nested test directories like `pkg/__tests__/`. Default patterns in [specification.md §10](../specification.md#10-configuration-schema) use the `**/...` prefix so they match at any depth.
+
 ## Alternatives considered
 
 - **Mutation testing** ([Stryker](https://stryker-mutator.io/) for JS/TS, plus equivalents for Python/Rust). Gold-standard answer to "did this test actually test anything." Rejected for per-cycle use — typically 10–100× slower than the test suite, which would dominate cycle wall-clock. May ship later as opt-in `evolving audit` running periodically off-cycle.
