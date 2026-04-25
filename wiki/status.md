@@ -60,6 +60,10 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 - `src/persistence/tag-paths.ts` (`resolveTagPaths(cwd, tag) → TagPaths`; `DEFAULT_TAG = "main"`) — pure path math for the file layout in spec §11. Default tag flat at the repo root; non-default tags namespaced under `.evolving/<tag>/`.
 - `src/persistence/log-writer.ts` (`appendCycleEntry(logPath, entry)`) — Zod-validates the entry, mkdir-p's the parent, appends one JSONL line. The writer side of the read pair with `src/tool/read-log.ts`.
 
+### History summarization
+
+- `src/agent/history.ts` (`summarizeHistory(entries, opts) → string`) — pure renderer for the Scout's prompt context per spec §8: last `recentCount` (default 20) entries in full with their `learnings`, older entries compressed to status counts + kept-titles + double-discards + a "things to remember" list. Char-based token estimation; over-budget trims older summary first, preserving the remembrance list as the highest signal-per-token chunk.
+
 ### Agent runtime (partial)
 
 - `src/agent/loop-detector.ts` (loop-detector primitive) → [ADR 007](./decisions/007-defer-streaming-and-loop-detector.md)
@@ -96,7 +100,6 @@ Order is roughly the next chunks we'd take in, but not strict — pick what unbl
 
 - Cycle loop (`runCycle`) — [spec §6](./specification.md#6-orchestrator-pseudocode)
 - Checkpoint + git reset on discard/crash — [spec §6](./specification.md#6-orchestrator-pseudocode)
-- History summarization — [spec §8](./specification.md#8-history-summarization-strategy)
 - Lockfile + tag handling — [spec §9](./specification.md#9-concurrency--locking), [ADR 004](./decisions/004-tagged-branches-for-parallel-runs.md)
 - Scalar metrics runner (capture, merge, null-on-failure) — [spec §10](./specification.md#10-configuration-schema), [ADR 005](./decisions/005-scalar-metrics.md)
 - Crash-learnings synthesizer — [spec §6](./specification.md#6-orchestrator-pseudocode), [ADR 003](./decisions/003-unified-learnings-field.md)
