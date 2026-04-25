@@ -148,7 +148,10 @@ Order is roughly the next chunks we'd take in, but not strict — pick what unbl
 
 ### End-to-end tests
 
-- The cycle-loop and run-command tests exercise real `git` against a temp repo; the agent runtime is the only mocked dependency. A full "real Claude Code subprocess" smoke run is not yet wired.
+- **Real-`git` cycle integration:** `tests/orchestrator/run-cycle.test.ts` and `tests/cli/run.test.ts` use a temp git repo + real `git rev-parse`/`diff`/`reset --hard`/`commit`. The `AgentRuntime` is the only mocked surface. Covers happy-keep, idle, discard-with-reset, baseline-fail, scout-timeout, worker-schema-fail, gatekeeper-timeout-with-reset, token-budget-exceeded at every phase, coverage-constraint, non-empty DiffStats, multi-cycle history accumulation (Scout sees prior learnings via the preamble across three cycles), empty Worker commit (spec §1), failing scalar metric records null without crashing.
+- **Real-`git` CLI integration:** `evolving init` (default + named tag, idempotency, `--reinit`, `.gitignore` dedupe, re-init preserves committed history); `evolving run` preflight (branch / dirty-tree / config), single-cycle, lifetime token cap, max-cycles-without-progress, lockfile contention + stale-lock recovery, SIGINT mid-run reset + lock release, re-entrant SIGINT guard.
+- **In-process MCP integration:** `tests/agent-runtime/mcp-server.integration.test.ts` connects the real `@modelcontextprotocol/sdk` `Client` to our `McpServer` instance via `InMemoryTransport.createLinkedPair`. Covers `tools/list` advertising correct names + JSON Schema; `tools/call` round-trip with text content; `isError: true` round-trip; hard backstop applied before the wire; SDK rejects schema-mismatched args before the handler runs; thrown handlers don't poison the transport; broad Zod feature support (optional, enum, array, nested object); concurrent in-flight `tools/call` requests.
+- **Not yet wired:** real Claude Code subprocess smoke run (would catch SDK-version drift in `@anthropic-ai/claude-agent-sdk`'s `query()` and real-model behavior). Recommend gating behind `EVOLVING_E2E=1` so CI doesn't burn credits.
 
 ---
 

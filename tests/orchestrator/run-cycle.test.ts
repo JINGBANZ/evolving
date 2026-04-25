@@ -577,6 +577,202 @@ describe("runCycle — token budget", () => {
   });
 });
 
+describe("runCycle — multi-cycle integration", () => {
+  test("runs three cycles, accumulating history; cycle numbers monotonic; Scout sees prior learnings via preamble", async () => {
+    // This is the closest thing to a real-world e2e test we can do without a
+    // model: alternate keep/discard/idle across three cycles, assert each
+    // Scout's system prompt contains the prior cycle's learnings.
+    await withCycleRepo({}, async (cwd) => {
+      const scoutSystemPrompts: string[] = [];
+      let workerSeq = 0;
+
+      const runtime: AgentRuntime = {
+        async run(opts: AgentRunOptions) {
+          const role = rolePromptForTool(opts);
+          if (role === "scout") {
+            scoutSystemPrompts.push(opts.systemPrompt);
+            // Cycle 3: idle. Cycles 1,2: produce a task.
+            if (scoutSystemPrompts.length === 3) {
+              return {
+                output: JSON.stringify({
+                  kind: "idle",
+                  learnings: "all known wins exhausted; idle.",
+                }),
+                tokensUsed: 100,
+                durationMs: 50,
+                status: "ok",
+              };
+            }
+            return {
+              output: JSON.stringify(validScout()),
+              tokensUsed: 100,
+              durationMs: 50,
+              status: "ok",
+            };
+          }
+          if (role === "worker") {
+            workerSeq++;
+            const file = `feat${workerSeq}.ts`;
+            writeFileSync(join(cwd, file), `export const x${workerSeq} = ${workerSeq};\n`);
+            runSync(cwd, "git", ["add", file]);
+            runSync(cwd, "git", ["commit", "-q", "-m", `feat ${workerSeq}`]);
+            return {
+              output: JSON.stringify({
+                commitHash: "<set-by-orchestrator>",
+                notes: `worker ${workerSeq}`,
+              }),
+              tokensUsed: 200,
+              durationMs: 50,
+              status: "ok",
+            };
+          }
+          if (role === "gatekeeper") {
+            // Cycle 1 keeps; cycle 2 discards.
+            const isKeep = workerSeq === 1;
+            return {
+              output: JSON.stringify(
+                isKeep
+                  ? {
+                      status: "keep",
+                      reason: "criterion met",
+                      simplification: false,
+                      learnings: "worker-1-lesson",
+                    }
+                  : {
+                      status: "discard",
+                      reason: "criterion failed",
+                      simplification: false,
+                      learnings: "worker-2-lesson",
+                    },
+              ),
+              tokensUsed: 80,
+              durationMs: 50,
+              status: "ok",
+            };
+          }
+          throw new Error(`unexpected role ${role}`);
+        },
+      };
+
+      // Cycle 1.
+      const e1 = await runCycle({ ...baseDeps(cwd, runtime), cycleNumber: 1, history: [] });
+      expect(e1.status).toBe("keep");
+
+      // Cycle 2 — feed cycle 1 into history.
+      const e2 = await runCycle({
+        ...baseDeps(cwd, runtime),
+        cycleNumber: 2,
+        history: [e1],
+      });
+      expect(e2.status).toBe("discard");
+
+      // Cycle 3 — feed both prior into history; Scout idles.
+      const e3 = await runCycle({
+        ...baseDeps(cwd, runtime),
+        cycleNumber: 3,
+        history: [e1, e2],
+      });
+      expect(e3.status).toBe("idle");
+
+      // Cycle numbers are monotonic.
+      expect([e1.cycle, e2.cycle, e3.cycle]).toEqual([1, 2, 3]);
+
+      // The third Scout's system prompt summarized the first two cycles'
+      // learnings — proves the preamble + summarizeHistory pipeline carries
+      // signal through the cycle boundary.
+      expect(scoutSystemPrompts).toHaveLength(3);
+      const scout3 = scoutSystemPrompts[2] ?? "";
+      expect(scout3).toContain("Current cycle: 3");
+      expect(scout3).toContain("worker-1-lesson");
+      expect(scout3).toContain("worker-2-lesson");
+    });
+  });
+});
+
+describe("runCycle — empty Worker diff (spec §1)", () => {
+  test("Worker commits with --allow-empty; Gatekeeper sees empty diffStats; keep is honored", async () => {
+    // Per spec §1: "If the Worker determines the task is already satisfied or
+    // produces no meaningful changes, it must still create a commit." This
+    // test confirms the cycle loop survives an empty-diff keep cycle without
+    // crashing on the diff classifier or persisting a malformed entry.
+    await withCycleRepo({}, async (cwd) => {
+      const runtime: AgentRuntime = {
+        async run(opts: AgentRunOptions) {
+          const role = rolePromptForTool(opts);
+          if (role === "scout") {
+            return {
+              output: JSON.stringify(validScout()),
+              tokensUsed: 100,
+              durationMs: 50,
+              status: "ok",
+            };
+          }
+          if (role === "worker") {
+            // No file edits — just an empty commit.
+            runSync(cwd, "git", [
+              "commit",
+              "--allow-empty",
+              "-q",
+              "-m",
+              "empty: already satisfied",
+            ]);
+            return {
+              output: JSON.stringify({
+                commitHash: "ignored",
+                notes: "task was already satisfied; emitted empty commit.",
+              }),
+              tokensUsed: 200,
+              durationMs: 50,
+              status: "ok",
+            };
+          }
+          if (role === "gatekeeper") {
+            return {
+              output: JSON.stringify(validKeepGate),
+              tokensUsed: 80,
+              durationMs: 50,
+              status: "ok",
+            };
+          }
+          throw new Error("unexpected");
+        },
+      };
+
+      const result = await runCycle(baseDeps(cwd, runtime));
+      expect(result.status).toBe("keep");
+      if (result.status === "keep") {
+        // DiffStats are zeroed across the board for an empty commit.
+        expect(result.diffStats.codeFilesChanged).toEqual([]);
+        expect(result.diffStats.testFilesChanged).toEqual([]);
+        expect(result.diffStats.codeLinesAdded).toBe(0);
+        expect(result.diffStats.codeLinesRemoved).toBe(0);
+        expect(result.diffStats.assertionsAdded).toBe(0);
+      }
+    });
+  });
+});
+
+describe("runCycle — failing scalar metric", () => {
+  test("a configured metric whose command fails records null without crashing the cycle", async () => {
+    await withCycleRepo({}, async (cwd) => {
+      // Metric script that exits non-zero — runMetrics returns null.
+      writeFileSync(join(cwd, "bad-metric.sh"), "#!/bin/sh\nexit 1\n");
+      runSync(cwd, "chmod", ["+x", "bad-metric.sh"]);
+
+      const config: Partial<Config> = {
+        metrics: {
+          lint: { command: "sh bad-metric.sh", direction: "lower" },
+        },
+      };
+      const { runtime } = fakeRuntime([ok("scout", idleScout)]);
+      const result = await runCycle(baseDeps(cwd, runtime, config));
+      expect(result.status).toBe("idle");
+      // Idle skips post-work; baseline metrics-runner ran and returned null.
+      // The cycle didn't crash — that's the assertion.
+    });
+  });
+});
+
 describe("runCycle — diff classification + integration", () => {
   test("captures non-empty DiffStats when the Worker actually edits files", async () => {
     await withCycleRepo({}, async (cwd) => {

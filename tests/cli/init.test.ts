@@ -129,4 +129,40 @@ describe("initCommand", () => {
       expect(hits).toHaveLength(1);
     });
   });
+
+  test("re-initialization on existing evolving/<tag> branch preserves committed history", async () => {
+    // First init creates the branch + scaffold-commit. Second init must not
+    // clobber prior commits (e.g. by re-creating the branch). It also must
+    // be a no-op for the scaffold commit if nothing changed.
+    await withRepo(async (cwd) => {
+      const { io } = captureIO();
+      await initCommand({ cwd }, io);
+      const firstHead = spawnSync("git", ["rev-parse", "HEAD"], {
+        cwd,
+        encoding: "utf8",
+      }).stdout.trim();
+
+      // Add a hand-edited commit on top.
+      writeFileSync(join(cwd, ".evolving/prompts/scout.md"), "USER EDIT");
+      runSync(cwd, "git", ["add", ".evolving/prompts/scout.md"]);
+      runSync(cwd, "git", ["commit", "-q", "-m", "human prompt edit"]);
+      const secondHead = spawnSync("git", ["rev-parse", "HEAD"], {
+        cwd,
+        encoding: "utf8",
+      }).stdout.trim();
+      expect(secondHead).not.toBe(firstHead);
+
+      // Second init.
+      const { io: io2 } = captureIO();
+      await initCommand({ cwd }, io2);
+      const thirdHead = spawnSync("git", ["rev-parse", "HEAD"], {
+        cwd,
+        encoding: "utf8",
+      }).stdout.trim();
+      // No new commits: the human edit is still the tip.
+      expect(thirdHead).toBe(secondHead);
+      // Human's prompt edit is preserved.
+      expect(readFileSync(join(cwd, ".evolving/prompts/scout.md"), "utf8")).toBe("USER EDIT");
+    });
+  });
 });
