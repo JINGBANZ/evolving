@@ -35,8 +35,8 @@ The `claude-cli` backend disables every Claude Code built-in tool and exposes th
 
 **Harder:**
 - Every cycle pays three Claude Code subprocess boots. Tokens spent on boot overhead count against `safety.maxTokensPerCycle` and against Claude subscription rate limits.
-- `--disallowedTools` must be maintained as Claude Code adds new built-ins. See [runtime.md](../runtime.md) for the maintenance invariant.
+- The runtime must hold the line that the SDK's `tools: []` empty-base-set is the only way Claude Code built-ins are loaded. New SDK option shapes that bypass this layer (subagent palettes via `agents`, preset overrides) would silently re-open them. See the *Maintenance invariants* section in [runtime.md](../runtime.md).
 
 **What would invalidate this:**
-- If maintaining `--disallowedTools` against Claude Code's evolving built-in catalog becomes a recurring source of leaks, Claude Code stops being usable as a harness — the right move is to drop the CLI path entirely and run the loop on bare Anthropic SDK.
+- If a new SDK option silently re-enables Claude Code built-ins without going through `tools` and the runtime can't reliably block it, Claude Code stops being usable as a harness — the right move is to drop the CLI path entirely and run the loop on bare Anthropic SDK.
 - If per-cycle boot overhead is measured at a level that prevents practical autonomous runs on a Claude subscription, migrate to reusing one Claude Code session per cycle with subagent dispatch. The change is internal to the adapter.

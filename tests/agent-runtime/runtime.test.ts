@@ -31,20 +31,43 @@ function fakeQuery(yieldMessages: () => AsyncIterable<unknown>) {
   return { fn, seen };
 }
 
-async function* successStream(text: string, tokens = { input: 5, output: 7 }) {
+interface UsageTokens {
+  input?: number;
+  output?: number;
+  cacheCreate?: number;
+  cacheRead?: number;
+}
+
+function makeUsage(t: UsageTokens) {
+  return {
+    input_tokens: t.input ?? 0,
+    output_tokens: t.output ?? 0,
+    cache_creation_input_tokens: t.cacheCreate ?? 0,
+    cache_read_input_tokens: t.cacheRead ?? 0,
+  };
+}
+
+async function* successStream(text: string, tokens: UsageTokens = { input: 5, output: 7 }) {
   yield {
     type: "result",
     subtype: "success",
     result: text,
-    usage: { input_tokens: tokens.input, output_tokens: tokens.output },
+    usage: makeUsage(tokens),
   } as const;
 }
 
-async function* errorStream() {
+async function* errorStream(
+  subtype:
+    | "error_during_execution"
+    | "error_max_turns"
+    | "error_max_budget_usd" = "error_during_execution",
+  errors: string[] = [],
+) {
   yield {
     type: "result",
-    subtype: "error_during_execution",
-    usage: { input_tokens: 1, output_tokens: 2 },
+    subtype,
+    usage: makeUsage({ input: 1, output: 2 }),
+    errors,
   } as const;
 }
 
@@ -100,36 +123,76 @@ describe("createClaudeCliRuntime — argv assembly", () => {
     const options = call.options ?? {};
     expect(options.systemPrompt).toBe("you are an agent");
     expect(options.cwd).toBe("/tmp/x");
-    expect(options.tools).toEqual([]); // disable all Claude Code built-ins
     expect(options.allowedTools).toEqual(["mcp__evolving__readFile", "mcp__evolving__writeFile"]);
     expect((options.mcpServers as Record<string, unknown>).evolving).toBeDefined();
     expect(options.abortController).toBeInstanceOf(AbortController);
   });
+
+  // ADR 006: every Claude Code built-in must be disabled. The SDK's `tools: []`
+  // empty-base-set is the load-bearing lever — anything else (a non-empty
+  // array, or `{ type: "preset", preset: "claude_code" }`) silently re-enables
+  // Read/Edit/Write/Bash/Grep/Glob/Agent. Don't relax this without an ADR
+  // amendment.
+  test("ADR 006: tools: [] disables every Claude Code built-in", async () => {
+    const { fn, seen } = fakeQuery(() => successStream("answer"));
+    const runtime = createClaudeCliRuntime({ queryFn: fn });
+    await runtime.run(baseOpts());
+    const options = seen[0]?.options ?? {};
+    expect(options.tools).toEqual([]);
+  });
+
+  // ADR 006 + runtime.md "Maintenance invariants": `agents` is a built-in
+  // back-door — subagent palettes bypass the parent's `tools: []`. The runtime
+  // must not pass it. (If a future change wants subagent dispatch, this test
+  // breaking is the prompt to thread `tools: []` through every subagent def.)
+  test("ADR 006: runtime never passes the `agents` option", async () => {
+    const { fn, seen } = fakeQuery(() => successStream("answer"));
+    const runtime = createClaudeCliRuntime({ queryFn: fn });
+    await runtime.run(baseOpts());
+    const options = seen[0]?.options ?? {};
+    expect(options.agents).toBeUndefined();
+  });
 });
 
 describe("createClaudeCliRuntime — output extraction", () => {
-  test("ok status returns the result string + summed token usage", async () => {
-    const { fn } = fakeQuery(() => successStream("the answer", { input: 100, output: 50 }));
+  test("ok status returns the result string + summed token usage (cache-aware)", async () => {
+    // 100 input + 50 output + 200 cache-create + 80 cache-read = 430.
+    // Cache-creation is billed at ~1.25x input rate and cache-read at ~0.1x;
+    // both consume rate-limit volume, so safety.maxTokensPerCycle must see them.
+    const { fn } = fakeQuery(() =>
+      successStream("the answer", { input: 100, output: 50, cacheCreate: 200, cacheRead: 80 }),
+    );
     const runtime = createClaudeCliRuntime({ queryFn: fn });
     const result = await runtime.run(baseOpts());
 
     expect(result.status).toBe("ok");
     expect(result.output).toBe("the answer");
-    expect(result.tokensUsed).toBe(150);
+    expect(result.tokensUsed).toBe(430);
     expect(result.durationMs).toBeGreaterThanOrEqual(0);
   });
 
-  test("error result subtype maps to status: error with empty output", async () => {
-    const { fn } = fakeQuery(() => errorStream());
+  test("error_during_execution subtype maps to status: error with diagnostic output", async () => {
+    const { fn } = fakeQuery(() => errorStream("error_during_execution", ["mcp tool crashed"]));
     const runtime = createClaudeCliRuntime({ queryFn: fn });
     const result = await runtime.run(baseOpts());
 
     expect(result.status).toBe("error");
-    expect(result.output).toBe("");
+    expect(result.output).toContain("error_during_execution");
+    expect(result.output).toContain("mcp tool crashed");
     expect(result.tokensUsed).toBe(3);
   });
 
-  test("missing result message maps to status: error", async () => {
+  test("error_max_turns subtype also maps to status: error", async () => {
+    const { fn } = fakeQuery(() => errorStream("error_max_turns"));
+    const runtime = createClaudeCliRuntime({ queryFn: fn });
+    const result = await runtime.run(baseOpts());
+
+    expect(result.status).toBe("error");
+    // No errors[] entries — falls back to the subtype as the reason.
+    expect(result.output).toContain("error_max_turns");
+  });
+
+  test("missing result message maps to status: error with empty output", async () => {
     const { fn } = fakeQuery(async function* () {
       yield { type: "system" } as const;
     });
@@ -141,17 +204,47 @@ describe("createClaudeCliRuntime — output extraction", () => {
     expect(result.tokensUsed).toBe(0);
   });
 
-  test("query throwing maps to status: error (and not timeout)", async () => {
+  test("query throwing maps to status: error and surfaces the error message", async () => {
     const { fn } = fakeQuery(() => throwStream());
     const runtime = createClaudeCliRuntime({ queryFn: fn });
     const result = await runtime.run(baseOpts());
 
     expect(result.status).toBe("error");
-    expect(result.output).toBe("");
+    expect(result.output).toBe("query exploded");
   });
 });
 
 describe("createClaudeCliRuntime — timeout", () => {
+  // The timer-callback race: a setTimeout that fires *just after* the for-await
+  // loop completed successfully must not flip the status to "timeout" and
+  // discard a perfectly good result. The runtime guards via a `completed` flag.
+  test("a timer firing after a successful run does not clobber the result", async () => {
+    let aborted = false;
+    const fn: QueryFn = ((params: {
+      prompt: string;
+      options?: { abortController?: AbortController };
+    }) => {
+      params.options?.abortController?.signal.addEventListener("abort", () => {
+        aborted = true;
+      });
+      return successStream("the real answer") as never;
+      // biome-ignore lint/suspicious/noExplicitAny: test seam
+    }) as any;
+    const runtime = createClaudeCliRuntime({ queryFn: fn });
+    // 1ms timeout but a stream that yields immediately — the timer has likely
+    // already been scheduled in the event loop before completion. The guard
+    // must short-circuit it.
+    const result = await runtime.run(baseOpts({ timeoutMs: 1 }));
+    // Wait one event-loop tick to give any queued timer callback a chance to
+    // run. If the guard works, status stays "ok"; if not, the late-firing
+    // timer flips it to "timeout".
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(result.status).toBe("ok");
+    expect(result.output).toBe("the real answer");
+    expect(aborted).toBe(false);
+  });
+
   test("trips the AbortController and maps to status: timeout", async () => {
     const captured: { controller: AbortController | null } = { controller: null };
     const fn: QueryFn = ((params: {

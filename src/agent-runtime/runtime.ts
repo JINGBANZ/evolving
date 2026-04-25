@@ -77,8 +77,13 @@ async function runOnce(queryFn: QueryFn, run: AgentRunOptions): Promise<AgentRes
 
   const abortController = new AbortController();
   const startedAt = Date.now();
+  // `completed` short-circuits the timer callback so a queued-but-not-yet-fired
+  // timer cannot clobber a successful run after the for-await loop returned.
+  // `timedOut` is set only when the timer actually fires before completion.
+  let completed = false;
   let timedOut = false;
   const timer = setTimeout(() => {
+    if (completed) return;
     timedOut = true;
     abortController.abort();
   }, run.timeoutMs);
@@ -93,37 +98,42 @@ async function runOnce(queryFn: QueryFn, run: AgentRunOptions): Promise<AgentRes
   };
 
   let result: SDKResultMessage | null = null;
+  let caught: unknown = null;
   try {
     const stream = queryFn({ prompt: run.input, options });
     for await (const message of stream) {
-      if (isResultMessage(message)) {
-        result = message;
-      }
+      if (isResultMessage(message)) result = message;
     }
-  } catch {
-    // The SDK throws on abort and on transport-layer failures; the orchestrator
-    // doesn't need the error object — `status: "timeout" | "error"` is enough,
-    // and any user-actionable detail belongs in stderr from the SDK itself.
-    clearTimeout(timer);
-    return {
-      output: "",
-      tokensUsed: 0,
-      durationMs: Date.now() - startedAt,
-      status: timedOut ? "timeout" : "error",
-    };
+  } catch (err) {
+    caught = err;
   }
+  completed = true;
   clearTimeout(timer);
 
   if (timedOut) {
     return { output: "", tokensUsed: 0, durationMs: Date.now() - startedAt, status: "timeout" };
   }
-
+  if (caught) {
+    // Surface the error message so the orchestrator's crash-learnings
+    // synthesizer (spec §6) has a non-empty signal to chew on.
+    return {
+      output: errorMessageOf(caught),
+      tokensUsed: 0,
+      durationMs: Date.now() - startedAt,
+      status: "error",
+    };
+  }
   if (!result) {
-    return { output: "", tokensUsed: 0, durationMs: Date.now() - startedAt, status: "error" };
+    return {
+      output: "",
+      tokensUsed: 0,
+      durationMs: Date.now() - startedAt,
+      status: "error",
+    };
   }
 
   return {
-    output: result.subtype === "success" ? result.result : "",
+    output: result.subtype === "success" ? result.result : errorOutputOf(result),
     tokensUsed: totalTokens(result),
     durationMs: Date.now() - startedAt,
     status: result.subtype === "success" ? "ok" : "error",
@@ -134,10 +144,30 @@ function isResultMessage(m: { type?: string }): m is SDKResultMessage {
   return m.type === "result";
 }
 
+/**
+ * Sum the four fields that count against the user's rate-limit budget.
+ * Cache-read and cache-creation tokens consume rate-limit volume separately
+ * from `input_tokens`, so the cycle's `safety.maxTokensPerCycle` cap must
+ * see them too — otherwise a Worker that hits a warm cache appears to use
+ * far less than it actually consumed against the subscription quota.
+ * `BetaUsage`'s top-line fields are typed non-nullable; the SDK guarantees
+ * them on a result message.
+ */
 function totalTokens(result: SDKResultMessage): number {
-  const usage = result.usage;
-  // BetaUsage uses `input_tokens` + `output_tokens`. Cache reads/writes are not
-  // billed against `safety.maxTokensPerCycle` since they are sub-fees on the
-  // input side; we sum the two top-line fields the result message guarantees.
-  return (usage.input_tokens ?? 0) + (usage.output_tokens ?? 0);
+  const u = result.usage;
+  return (
+    u.input_tokens + u.cache_creation_input_tokens + u.cache_read_input_tokens + u.output_tokens
+  );
+}
+
+function errorMessageOf(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  return String(err);
+}
+
+/** Pack an error result's diagnostic fields into a single string for the orchestrator. */
+function errorOutputOf(result: SDKResultMessage): string {
+  if (result.subtype === "success") return "";
+  const reasons = result.errors.length > 0 ? result.errors.join("; ") : result.subtype;
+  return `agent ended with ${result.subtype}: ${reasons}`;
 }

@@ -536,7 +536,7 @@ Metric commands execute under the same command-whitelist machinery as `runComman
 | Test command              | Orchestrator         | Orchestrator runs authoritative tests; Worker may also run tests for self-correction |
 | Allowed commands          | Orchestrator (tool)  | `runCommand` rejects commands not in whitelist    |
 | File deletion             | Orchestrator (tool)  | `deleteFile` tool absent when `allowDelete: false` |
-| Token budget              | Orchestrator         | Kills cycle if token ceiling exceeded             |
+| Token budget              | Orchestrator         | Kills cycle if token ceiling exceeded. Counts uncached input + cache-creation + cache-read + output — cache-read tokens are billed less than uncached input but still consume rate-limit volume against the user's subscription. |
 | No-progress limit         | Orchestrator         | Exits loop with warning if last N cycles produced no `keep` |
 | Branch safety             | Orchestrator         | Verifies `evolving/<tag>` branch before and after each phase |
 | Test-weakening guard      | Orchestrator (diff classifier) + Gatekeeper prompt | Classifier produces `DiffStats`; Gatekeeper treats `assertionsRemoved > 0` or `testsDeleted > 0` alongside added code as suspect. |
