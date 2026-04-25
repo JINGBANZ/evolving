@@ -68,6 +68,10 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 
 - `src/agent/crash-learnings.ts` (`synthesizeCrashLearnings(phase, error) → string`) — pure, deterministic per-phase sentence generator for `CrashEntry.learnings` per spec §6. Worker phase distinguishes timeout / token-budget / tool-rejection variants by sniffing the error message, with a fallback for unrecognized causes. The orchestrator writes the result onto the crash log entry — agents can't, since the agent didn't finish.
 
+### Lockfile primitives
+
+- `src/persistence/lockfile.ts` (`acquireLock`, `releaseLock`, `readLock`, `isPidAlive`, `LockHeldError`) — atomic create via `O_CREAT|O_EXCL` (`flag: "wx"`), PID liveness probe via signal 0, stale-lock replacement with a one-line warning the caller surfaces, idempotent release. Per spec §9. Signal handlers (SIGINT/SIGTERM → release + git reset) live in the orchestrator, not here.
+
 ### Agent runtime (partial)
 
 - `src/agent/loop-detector.ts` (loop-detector primitive) → [ADR 007](./decisions/007-defer-streaming-and-loop-detector.md)
@@ -104,7 +108,7 @@ Order is roughly the next chunks we'd take in, but not strict — pick what unbl
 
 - Cycle loop (`runCycle`) — [spec §6](./specification.md#6-orchestrator-pseudocode)
 - Checkpoint + git reset on discard/crash — [spec §6](./specification.md#6-orchestrator-pseudocode)
-- Lockfile + tag handling — [spec §9](./specification.md#9-concurrency--locking), [ADR 004](./decisions/004-tagged-branches-for-parallel-runs.md)
+- Lockfile signal-handler integration (SIGINT/SIGTERM → git reset + release) — primitives are built; the orchestrator wires them. [spec §9](./specification.md#9-concurrency--locking)
 - Scalar metrics runner (capture, merge, null-on-failure) — [spec §10](./specification.md#10-configuration-schema), [ADR 005](./decisions/005-scalar-metrics.md)
 
 _(persistence shipped in chunk 6 — see "Built → Persistence" above)_
