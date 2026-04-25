@@ -83,6 +83,11 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 - `src/git/branch.ts` (`getCurrentBranch`, `verifyOnBranch`, `isCleanWorkingTree`, `BranchSafetyError`) — branch-safety guards for the orchestrator. `verifyOnBranch` is a sharp pre-/post-phase check; `isCleanWorkingTree` is the startup gate.
 - `src/git/diff-summary.ts` refactored to consume `runGit` from the shared module — three callers now share one helper.
 
+### Default agent prompts
+
+- `src/agent/default-prompts.ts` — exports the four role prompts (`SCOUT_PROMPT_DEFAULT`, `WORKER_PROMPT_DEFAULT`, `GATEKEEPER_PROMPT_DEFAULT`, `RETROSPECTOR_PROMPT_DEFAULT`) plus a `PROMPT_FILES` map keyed by filename. Each prompt contains every clause spec §14 marks as required (binary success criteria, scope discipline, three-stage Gatekeeper evaluation, etc.). The orchestrator prepends the shared preamble (goal, history, autonomy framing, JSON Schema) at runtime; these files contain only role-specific guidance.
+- `src/persistence/scaffold-prompts.ts` (`scaffoldPrompts(promptsDir) → { written, kept }`) — `mkdir -p` the dir, write each missing file, **never** overwrite existing files (humans evolve these). Used by `evolving init` and idempotent on re-run.
+
 ### Agent runtime (partial)
 
 - `src/agent/loop-detector.ts` (loop-detector primitive) → [ADR 007](./decisions/007-defer-streaming-and-loop-detector.md)
@@ -134,9 +139,6 @@ _(persistence shipped in chunk 6 — see "Built → Persistence" above)_
 - `retrospect` (off-pipeline Retrospector + markdown render) — [spec §13](./specification.md#13-evolving-retrospect-flow)
 - `merge` (interactive merge to user's main branch) — [architecture.md §9](./architecture.md#9-cli-interface--onboarding)
 
-### Default agent prompt scaffolding
-
-- `.evolving/prompts/{scout,worker,gatekeeper,retrospector}.md` defaults — [spec §14](./specification.md#14-default-agent-prompt-contents)
 
 ### End-to-end tests
 
