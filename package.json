@@ -23,6 +23,7 @@
     "test:unit": "bun test tests/unit",
     "test:integration": "bun test tests/integration",
     "test:e2e": "bun test tests/e2e",
+    "gate": "bun run check && bun run typecheck && bun test",
     "prepare": "husky && git config core.hooksPath .husky",
     "prepublishOnly": "npm run build"
   },

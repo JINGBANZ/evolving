@@ -25,6 +25,12 @@ wiki/             Living project documentation. See wiki/index.md for the page l
 
 These apply to all work in this repo, not just documentation.
 
+### Run `bun run gate` before pushing — and never pipe `bun test` to `tail`.
+
+The pre-push hook runs the full test suite with the 95% per-file coverage threshold. To match it locally, run **`bun run gate`** (= `check && typecheck && bun test` with no piping). This is the single canonical pre-push validation.
+
+**Never** wrap `bun test` in `| tail -N` during dev iteration. The pipe replaces bun's exit code with tail's, so a coverage-threshold failure (exit 1) silently shows up as "all green" — you see "411 pass" and miss that bun was already failing the gate. If you want a shorter view, use `bun test 2>&1; echo "exit=$?"` instead, or just run `bun run gate` and trust the chain.
+
 ### Keep `src/` and `wiki/` in sync.
 
 The wiki describes the contract; the code implements it. When they disagree, one of them is wrong — figure out which, fix it, and move on.

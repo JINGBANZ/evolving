@@ -261,16 +261,38 @@ function formatCycleSummary(entry: {
 }
 
 function defaultInstallSignalHandlers(handlers: SignalHandlers): () => void {
-  const onSignal = (signal: NodeJS.Signals) => {
-    // `.finally` (not `.then`) so the process always exits with 130 even
-    // if the cleanup path throws — otherwise an EACCES on `releaseLock`
-    // would leave the process hanging in the signal handler.
-    handlers.onSignal(signal).finally(() => process.exit(130));
-  };
+  const onSignal = makeProcessSignalHandler(handlers);
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
   return () => {
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onSignal);
+  };
+}
+
+/**
+ * Builds the `process.on(SIGINT, ...)` listener for production. Exported
+ * so a test can exercise the closure body (run cleanup, then exit 130)
+ * without actually killing the test runner — pass a fake `exit` that
+ * records the call instead of calling `process.exit`.
+ *
+ * The `.finally` is load-bearing: an exception in the cleanup path (e.g.
+ * EACCES on `releaseLock`) must still exit 130 so the process doesn't
+ * hang in the signal handler.
+ */
+export function makeProcessSignalHandler(
+  handlers: SignalHandlers,
+  exit: (code: number) => void = (c) => process.exit(c),
+): (signal: NodeJS.Signals) => void {
+  return (signal: NodeJS.Signals) => {
+    // `.catch(() => {})` swallows a cleanup rejection; `.finally` runs the
+    // exit regardless. In production the rejection didn't matter because
+    // exit(130) killed the process anyway, but a leaked unhandled rejection
+    // is a footgun for tests and any future caller that injects a non-fatal
+    // exit. Be explicit: best-effort cleanup, then always exit.
+    handlers
+      .onSignal(signal)
+      .catch(() => {})
+      .finally(() => exit(130));
   };
 }
