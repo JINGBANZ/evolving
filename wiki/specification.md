@@ -444,8 +444,8 @@ Shape per phase:
 The cycle history (`evolving.log.jsonl`) can grow large over many cycles. The orchestrator summarizes it before passing to the Scout:
 
 - **Last 20 entries:** passed in full, **including the `learnings` field on every entry** (keep, discard, crash, idle — see [decisions/003](./decisions/003-unified-learnings-field.md)). This is the primary narrative memory — every cycle contributes one directed lesson for the next Scout.
-- **Older entries:** compressed to a summary — counts by status, list of kept task titles, list of tasks that were discarded twice (so Scout knows what to avoid), and a bulleted "things to remember" list drawn from the `learnings` of older cycles (mixing discards, keeps, and crashes — whichever produced reusable lessons).
-- **If even the summary exceeds a token threshold** (configurable, default 4000 tokens): truncate oldest summaries first. The "things to remember" list is preserved preferentially — it is the highest-signal-per-token part of the history.
+- **Older entries:** compressed to a summary — counts by status, list of kept task titles, list of tasks that were discarded twice (so Scout knows what to avoid), and a bulleted "things to remember" list drawn from the `learnings` of older cycles (mixing discards, keeps, and crashes — whichever produced reusable lessons). Double-discards are computed within the older block; recent-block discards are visible in full and need not be aggregated.
+- **If even the summary exceeds a token threshold** (configurable, default 4000 tokens): truncate oldest summaries first. The "things to remember" list is preserved preferentially — it is the highest-signal-per-token part of the history. As a final defense-in-depth fallback, if recent + remembrance still exceeds the cap, only the recent block survives — the directed lessons in the recent block are the primary signal the next Scout needs.
 
 The Scout never reads the raw log file directly. The orchestrator always mediates.
 

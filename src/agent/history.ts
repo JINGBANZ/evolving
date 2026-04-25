@@ -23,7 +23,7 @@
  * enough to take a tokenizer dependency.
  */
 
-import type { CycleEntry, KeepEntry } from "../schema/log-entry.js";
+import type { CycleEntry } from "../schema/log-entry.js";
 
 export interface SummarizeHistoryOptions {
   /** How many trailing entries to render in full. Default: 20. */
@@ -110,7 +110,7 @@ function renderOlderSummary(older: readonly CycleEntry[]): string {
 
   for (const entry of older) {
     counts[entry.status]++;
-    if (entry.status === "keep") keptTitles.push((entry as KeepEntry).task);
+    if (entry.status === "keep") keptTitles.push(entry.task);
     if (entry.status === "discard") {
       discardCounts.set(entry.task, (discardCounts.get(entry.task) ?? 0) + 1);
     }
