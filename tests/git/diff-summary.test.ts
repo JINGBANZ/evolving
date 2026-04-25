@@ -10,6 +10,11 @@ function git(repo: string, args: string[]): void {
   if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`);
 }
 
+function must<T>(value: T | undefined, msg: string): T {
+  if (value === undefined) throw new Error(`expected ${msg}, got undefined`);
+  return value;
+}
+
 describe("getGitDiffSummary", () => {
   test("code-file modification reports line counts", async () => {
     await withTempGitRepo(
@@ -28,7 +33,7 @@ describe("getGitDiffSummary", () => {
           testFilePatterns: ["**/*.test.ts"],
         });
         expect(summary.files).toHaveLength(1);
-        const f = summary.files[0]!;
+        const f = must(summary.files[0], "first diff file");
         expect(f.path).toBe("a.ts");
         expect(f.status).toBe("modified");
         expect(f.linesAdded).toBe(1);
@@ -55,10 +60,12 @@ describe("getGitDiffSummary", () => {
           ref: "HEAD~1",
           testFilePatterns: [],
         });
-        const f = summary.files.find((x) => x.path === "new.ts");
-        expect(f).toBeTruthy();
-        expect(f!.status).toBe("added");
-        expect(f!.linesRemoved).toBe(0);
+        const f = must(
+          summary.files.find((x) => x.path === "new.ts"),
+          "new.ts entry",
+        );
+        expect(f.status).toBe("added");
+        expect(f.linesRemoved).toBe(0);
       },
     );
   });
@@ -79,8 +86,11 @@ describe("getGitDiffSummary", () => {
           ref: "HEAD~1",
           testFilePatterns: [],
         });
-        const f = summary.files.find((x) => x.path === "a.ts");
-        expect(f!.status).toBe("deleted");
+        const f = must(
+          summary.files.find((x) => x.path === "a.ts"),
+          "a.ts entry",
+        );
+        expect(f.status).toBe("deleted");
       },
     );
   });
@@ -101,9 +111,11 @@ describe("getGitDiffSummary", () => {
           ref: "HEAD~1",
           testFilePatterns: [],
         });
-        const renamed = summary.files.find((x) => x.status === "renamed");
-        expect(renamed).toBeTruthy();
-        expect(renamed!.path).toBe("b.ts");
+        const renamed = must(
+          summary.files.find((x) => x.status === "renamed"),
+          "renamed entry",
+        );
+        expect(renamed.path).toBe("b.ts");
       },
     );
   });
@@ -124,10 +136,12 @@ describe("getGitDiffSummary", () => {
           ref: "HEAD~1",
           testFilePatterns: [],
         });
-        const f = summary.files.find((x) => x.path === "img.bin");
-        expect(f).toBeTruthy();
-        expect(f!.linesAdded).toBe(0);
-        expect(f!.linesRemoved).toBe(0);
+        const f = must(
+          summary.files.find((x) => x.path === "img.bin"),
+          "img.bin entry",
+        );
+        expect(f.linesAdded).toBe(0);
+        expect(f.linesRemoved).toBe(0);
       },
     );
   });
@@ -153,12 +167,18 @@ describe("getGitDiffSummary", () => {
           ref: "HEAD~1",
           testFilePatterns: ["**/*.test.ts"],
         });
-        const code = summary.files.find((x) => x.path === "a.ts");
-        const testF = summary.files.find((x) => x.path === "a.test.ts");
-        expect(code!.addedLines).toEqual([]);
-        expect(code!.removedLines).toEqual([]);
-        expect(testF!.addedLines.length).toBeGreaterThan(0);
-        expect(testF!.removedLines.length).toBeGreaterThan(0);
+        const code = must(
+          summary.files.find((x) => x.path === "a.ts"),
+          "a.ts entry",
+        );
+        const testF = must(
+          summary.files.find((x) => x.path === "a.test.ts"),
+          "a.test.ts entry",
+        );
+        expect(code.addedLines).toEqual([]);
+        expect(code.removedLines).toEqual([]);
+        expect(testF.addedLines.length).toBeGreaterThan(0);
+        expect(testF.removedLines.length).toBeGreaterThan(0);
       },
     );
   });

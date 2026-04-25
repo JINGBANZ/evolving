@@ -36,8 +36,8 @@ function parseNumstat(out: string): Map<string, { added: number; removed: number
     if (parts.length < 3) continue;
     const [aStr, rStr, ...pathParts] = parts;
     const path = pathParts.join("\t");
-    const added = aStr === "-" ? 0 : Number.parseInt(aStr ?? "0", 10);
-    const removed = rStr === "-" ? 0 : Number.parseInt(rStr ?? "0", 10);
+    const added = aStr === "-" ? 0 : Number.parseInt(aStr, 10);
+    const removed = rStr === "-" ? 0 : Number.parseInt(rStr, 10);
     map.set(path, {
       added: Number.isFinite(added) ? added : 0,
       removed: Number.isFinite(removed) ? removed : 0,
