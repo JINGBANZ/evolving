@@ -255,7 +255,7 @@ src/
 │                           [decisions/002](./decisions/002-diff-classifier.md).
 ├── git/                    Impure git plumbing wrappers. The classifier's
 │                           upstream — produces the `GitDiffSummary` it consumes.
-├── agent/                  Agent runtime primitives (loop detector, etc.).
+├── agent-runtime/          Agent runtime primitives (loop detector, etc.).
 └── tool/                   Tool-layer utilities (output truncation, etc.).
 ```
 

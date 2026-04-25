@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { summarizeHistory } from "../../src/agent/history.js";
+import { summarizeHistory } from "../../src/agent-runtime/history.js";
 import type { CycleEntry } from "../../src/schema/log-entry.js";
 
 const baseFields = {

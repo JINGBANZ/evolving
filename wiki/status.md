@@ -52,7 +52,7 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 
 ### Per-role toolset assembly
 
-- `src/agent/toolset.ts` (`buildToolset(role, config, paths) → Tool[]`) returns the exact palette per role from spec §3 — Scout/Gatekeeper read-only; Worker adds `runCommand` + `writeFile` (+ `deleteFile` when `boundaries.allowDelete: true`); Retrospector gets `readLog` + a scoped `readFile` for `.evolving/prompts/*.md`. `aggregateAllowedCommands(config)` merges `boundaries.allowedCommands` + `[testing.command]` + `metrics[*].command` per spec §3 line 188 + §10 line 512. `defaultRetrospectorGlobs()` covers default + tagged prompt directories.
+- `src/agent-runtime/toolset.ts` (`buildToolset(role, config, paths) → Tool[]`) returns the exact palette per role from spec §3 — Scout/Gatekeeper read-only; Worker adds `runCommand` + `writeFile` (+ `deleteFile` when `boundaries.allowDelete: true`); Retrospector gets `readLog` + a scoped `readFile` for `.evolving/prompts/*.md`. `aggregateAllowedCommands(config)` merges `boundaries.allowedCommands` + `[testing.command]` + `metrics[*].command` per spec §3 line 188 + §10 line 512. `defaultRetrospectorGlobs()` covers default + tagged prompt directories.
 
 ### Persistence
 
@@ -62,11 +62,11 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 
 ### History summarization
 
-- `src/agent/history.ts` (`summarizeHistory(entries, opts) → string`) — pure renderer for the Scout's prompt context per spec §8: last `recentCount` (default 20) entries in full with their `learnings`, older entries compressed to status counts + kept-titles + double-discards + a "things to remember" list. Char-based token estimation; over-budget trims older summary first, preserving the remembrance list as the highest signal-per-token chunk.
+- `src/agent-runtime/history.ts` (`summarizeHistory(entries, opts) → string`) — pure renderer for the Scout's prompt context per spec §8: last `recentCount` (default 20) entries in full with their `learnings`, older entries compressed to status counts + kept-titles + double-discards + a "things to remember" list. Char-based token estimation; over-budget trims older summary first, preserving the remembrance list as the highest signal-per-token chunk.
 
 ### Crash-learnings synthesizer
 
-- `src/agent/crash-learnings.ts` (`synthesizeCrashLearnings(phase, error) → string`) — pure, deterministic per-phase sentence generator for `CrashEntry.learnings` per spec §6. Worker phase distinguishes timeout / token-budget / tool-rejection variants by sniffing the error message, with a fallback for unrecognized causes. The orchestrator writes the result onto the crash log entry — agents can't, since the agent didn't finish.
+- `src/agent-runtime/crash-learnings.ts` (`synthesizeCrashLearnings(phase, error) → string`) — pure, deterministic per-phase sentence generator for `CrashEntry.learnings` per spec §6. Worker phase distinguishes timeout / token-budget / tool-rejection variants by sniffing the error message, with a fallback for unrecognized causes. The orchestrator writes the result onto the crash log entry — agents can't, since the agent didn't finish.
 
 ### Lockfile primitives
 
@@ -85,12 +85,12 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 
 ### Default agent prompts
 
-- `src/agent/default-prompts.ts` — exports the four role prompts (`SCOUT_PROMPT_DEFAULT`, `WORKER_PROMPT_DEFAULT`, `GATEKEEPER_PROMPT_DEFAULT`, `RETROSPECTOR_PROMPT_DEFAULT`) plus a `PROMPT_FILES` map keyed by filename. Each prompt contains every clause spec §14 marks as required (binary success criteria, scope discipline, three-stage Gatekeeper evaluation, etc.). The orchestrator prepends the shared preamble (goal, history, autonomy framing, JSON Schema) at runtime; these files contain only role-specific guidance.
+- `src/agent-runtime/default-prompts.ts` — exports the four role prompts (`SCOUT_PROMPT_DEFAULT`, `WORKER_PROMPT_DEFAULT`, `GATEKEEPER_PROMPT_DEFAULT`, `RETROSPECTOR_PROMPT_DEFAULT`) plus a `PROMPT_FILES` map keyed by filename. Each prompt contains every clause spec §14 marks as required (binary success criteria, scope discipline, three-stage Gatekeeper evaluation, etc.). The orchestrator prepends the shared preamble (goal, history, autonomy framing, JSON Schema) at runtime; these files contain only role-specific guidance.
 - `src/persistence/scaffold-prompts.ts` (`scaffoldPrompts(promptsDir) → { written, kept }`) — `mkdir -p` the dir, write each missing file, **never** overwrite existing files (humans evolve these). Used by `evolving init` and idempotent on re-run.
 
 ### Agent runtime (partial)
 
-- `src/agent/loop-detector.ts` (loop-detector primitive) → [ADR 007](./decisions/007-defer-streaming-and-loop-detector.md)
+- `src/agent-runtime/loop-detector.ts` (loop-detector primitive) → [ADR 007](./decisions/007-defer-streaming-and-loop-detector.md)
 
 ### CLI entry
 

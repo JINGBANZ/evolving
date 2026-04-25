@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { synthesizeCrashLearnings } from "../../src/agent/crash-learnings.js";
+import { synthesizeCrashLearnings } from "../../src/agent-runtime/crash-learnings.js";
 
 describe("synthesizeCrashLearnings", () => {
   test("baseline phase: human-fix-tests message", () => {

@@ -16,7 +16,7 @@ README.md         Public-facing project description.
 LICENSE           MIT.
 src/              Implementation.
   cli.ts          CLI entry point.
-  agent/          Agent runtime primitives.
+  agent-runtime/  Agent runtime primitives (prompts, toolset, history, loop detector, crash learnings).
   tool/           Tool-layer utilities (e.g., command output truncation).
 wiki/             Living project documentation. See wiki/index.md for the page list.
 ```
