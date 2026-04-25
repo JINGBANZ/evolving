@@ -48,6 +48,11 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 - `src/tool/write-file.ts` (`createWriteFile` factory — runs through `checkMutationPath`, creates parent dirs, returns byte count) → [spec §3 tool permissions](./specification.md#3-tool-permissions-per-agent)
 - `src/tool/delete-file.ts` (`createDeleteFile` factory — same path checks as write minus the extension allowlist; only constructed when `boundaries.allowDelete: true`) → [spec §10 enforcement model](./specification.md#enforcement-model)
 - `src/tool/read-log.ts` (`createReadLog` factory — Retrospector-only; `limit` clamped to `maxWindowSize` inside the tool; status filter; most-recent-first; malformed lines skipped with a count) → [spec §3 readLog](./specification.md#readlog-retrospector-only)
+- `src/tool/scoped-read-file.ts` (`createScopedReadFile` factory — same pagination as `readFile` but rejects paths outside a caller-supplied glob set; the Retrospector's variant) → [spec §3 tool permissions](./specification.md#3-tool-permissions-per-agent)
+
+### Per-role toolset assembly
+
+- `src/agent/toolset.ts` (`buildToolset(role, config, paths) → Tool[]`) returns the exact palette per role from spec §3 — Scout/Gatekeeper read-only; Worker adds `runCommand` + `writeFile` (+ `deleteFile` when `boundaries.allowDelete: true`); Retrospector gets `readLog` + a scoped `readFile` for `.evolving/prompts/*.md`. `aggregateAllowedCommands(config)` merges `boundaries.allowedCommands` + `[testing.command]` + `metrics[*].command` per spec §3 line 188 + §10 line 512. `defaultRetrospectorGlobs()` covers default + tagged prompt directories.
 
 ### Agent runtime (partial)
 
@@ -75,10 +80,7 @@ Order is roughly the next chunks we'd take in, but not strict — pick what unbl
 
 ### In-process MCP server and runtime wiring
 
-- In-process MCP server that exposes the tools to the runtime — [ADR 006](./decisions/006-runtime-adapter.md)
-- Orchestrator-side `allowedCommands` aggregation — when wiring `createRunCommand`, the orchestrator must merge `boundaries.allowedCommands` + `[testing.command]` + `metrics[*].command` into a single allowlist before constructing the tool. Spec §3 line 188 + §10 line 512 require both the test command and metric commands to flow through the same gate.
-- Orchestrator-side `allowDelete` gating — `createDeleteFile` is only constructed and added to the Worker's toolset when `boundaries.allowDelete: true`. Per spec §10's `allowDelete` enforcement.
-- Per-role toolset assembly — Scout/Gatekeeper get the read-only set, Worker gets read + `runCommand` + `writeFile` (+ `deleteFile` when allowed), Retrospector gets `readLog` + a path-scoped `readFile` limited to `.evolving/prompts/*.md`.
+- In-process MCP server that exposes the tools to the runtime — [ADR 006](./decisions/006-runtime-adapter.md). The runtime adapter consumes `buildToolset(role, config, paths)` directly; it does not pick its own palette.
 
 ### `claude-cli` runtime adapter
 
