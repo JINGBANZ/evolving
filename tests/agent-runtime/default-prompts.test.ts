@@ -5,7 +5,7 @@ import {
   RETROSPECTOR_PROMPT_DEFAULT,
   SCOUT_PROMPT_DEFAULT,
   WORKER_PROMPT_DEFAULT,
-} from "../../src/agent/default-prompts.js";
+} from "../../src/agent-runtime/default-prompts.js";
 
 describe("default prompts", () => {
   test("PROMPT_FILES contains exactly the four role files", () => {

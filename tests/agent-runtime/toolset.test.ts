@@ -7,7 +7,7 @@ import {
   defaultRetrospectorGlobs,
   metricAllowedCommands,
   workerAllowedCommands,
-} from "../../src/agent/toolset.js";
+} from "../../src/agent-runtime/toolset.js";
 import type { Config } from "../../src/schema/config.js";
 
 const baseConfig: Config = {

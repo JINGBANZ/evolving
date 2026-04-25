@@ -6,7 +6,7 @@
 
 ## Context
 
-An earlier draft of [specification.md §3](../specification.md#3-tool-permissions-per-agent) required the Worker's runner to inspect every tool call and text block as the Worker produced them, and to trip the phase on a sliding-window repetition detector (`src/agent/loop-detector.ts`) at roughly turn 3 of a tight loop. That required the `claude-cli` backend to parse Claude Code's `--output-format stream-json` NDJSON events.
+An earlier draft of [specification.md §3](../specification.md#3-tool-permissions-per-agent) required the Worker's runner to inspect every tool call and text block as the Worker produced them, and to trip the phase on a sliding-window repetition detector (`src/agent-runtime/loop-detector.ts`) at roughly turn 3 of a tight loop. That required the `claude-cli` backend to parse Claude Code's `--output-format stream-json` NDJSON events.
 
 Two concerns surfaced:
 
@@ -34,4 +34,4 @@ V1 does not parse streaming tool events and does not run a Worker loop detector.
 - Retrospector has no distinct `loop-detected` crash cluster. Tight-loop Worker timeouts are indistinguishable from legitimately-large tasks at the log-entry level in v1.
 
 **What would invalidate this:**
-- If `crash: worker (timed out)` becomes a frequent outcome and spot-inspection of those cycles' messages shows tight repetition, restore streaming + the loop detector as originally specified. `src/agent/loop-detector.ts` is already in tree; the adapter changes are internal.
+- If `crash: worker (timed out)` becomes a frequent outcome and spot-inspection of those cycles' messages shows tight repetition, restore streaming + the loop detector as originally specified. `src/agent-runtime/loop-detector.ts` is already in tree; the adapter changes are internal.

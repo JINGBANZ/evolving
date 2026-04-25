@@ -14,7 +14,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { PROMPT_FILES } from "../agent/default-prompts.js";
+import { PROMPT_FILES } from "../agent-runtime/default-prompts.js";
 
 export interface ScaffoldResult {
   /** Files written this call (did not exist before). */

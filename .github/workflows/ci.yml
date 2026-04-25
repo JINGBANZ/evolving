@@ -10,6 +10,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: oven-sh/setup-bun@v2
+      - name: Install ripgrep (required by searchFiles tool)
+        run: sudo apt-get update && sudo apt-get install -y ripgrep
       - run: bun install --frozen-lockfile
       - run: bun x biome ci .
       - run: bun run typecheck
