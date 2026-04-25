@@ -2,6 +2,10 @@
 
 Single source of truth for "what pages exist in this wiki." Keep this in sync when you add, rename, or remove a page — it's the navigation layer any fresh reader (human or agent) starts from.
 
+## Start here (mid-stream context handover)
+
+- [status.md](./status.md) — what is built right now, with file pointers, and what is not yet built. Read this first if you're picking the project up mid-stream.
+
 ## Core pages
 
 - [architecture.md](./architecture.md) — vision, the cycle loop, agent roles, safety model, CLI surface.

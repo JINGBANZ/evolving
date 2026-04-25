@@ -78,6 +78,22 @@ History belongs in the git log and in ADRs (especially their Context sections). 
 
 Discriminator: delete the link and re-read the paragraph. If it reads as normal present-tense description, the link was a legitimate rationale reference. If it now reads as dangling or evasive, the link was carrying the narration and the paragraph still needs rewriting.
 
+## Chunk completion checklist
+
+Run this at the close of every implementation chunk. The whole point of the checklist is to keep the wiki in sync with `src/` *as work lands*, not as a quarterly cleanup. A wiki that is stale by even a few days erodes trust faster than it can be rebuilt — every fresh agent who reads a fossilized claim and acts on it makes the next agent doubt the wiki by default.
+
+Do these in order. Do them in the same branch as the chunk's code, not in a follow-up.
+
+1. **Update [`status.md`](./status.md).** Move every newly-built thing from "Not yet built" to "Built", with a file pointer (e.g., `src/schema/agent-output.ts`). If a file pointer no longer points at a real file, the page is wrong — fix the page, not the rule. This is the most important step: `status.md` is the page a fresh agent reads to know where the project is.
+2. **Update the relevant core pages** (`architecture.md`, `specification.md`, `runtime.md`). Edit in place per Convention #1. Apply Convention #7 — write the new state in present tense; delete obsolete prose, don't narrate that you deleted it.
+3. **Add ADRs for non-obvious decisions made during the chunk.** Format per [`decisions/README.md`](./decisions/README.md). Update [`decisions/README.md`](./decisions/README.md) with the new ADR's index entry in the same edit.
+4. **If a new page was added or removed, update [`index.md`](./index.md)** (per Convention #4).
+5. **Discard intermediate scratch docs.** Anything under `docs/superpowers/`, `docs/plans/`, brainstorm files, or other ignored scratch (per the root `CLAUDE.md` working rule "intermediate docs are scratch") gets deleted from the working tree. Their durable content has already been promoted by steps 1–4.
+6. **Resolve cross-reference drift.** Search the touched pages for links and confirm each target still exists. A broken `./decisions/00X-foo.md` reference is the most common rot signal.
+7. **Sanity-check `src/` ↔ wiki agreement.** For each module the chunk touched, the wiki section that describes it should be readable as a description of the code that's actually there. If you find a divergence you don't have time to fix, write it down at the bottom of `status.md` under "Known drift" — never silently leave the wiki saying one thing and the code saying another.
+
+A chunk is not complete until this checklist is. If a fresh agent picking up the project tomorrow couldn't reconstruct what's built, what isn't, and where to start next from `index.md` + `status.md` + the touched core pages, the chunk is unfinished — regardless of whether the code is merged.
+
 ## Wiki health (aspirational)
 
 As the project grows, these become worth enforcing:

@@ -1,0 +1,111 @@
+# Status
+
+> Snapshot of what is built right now. Edited in place at the close of every chunk per [`CLAUDE.md`](./CLAUDE.md) → "Chunk completion checklist". A file-pointer claim either resolves to a real file in `src/` or this page is wrong.
+
+This page is the entry point for picking up the project mid-stream. Read [`index.md`](./index.md) first, then this, then the relevant core page (`architecture.md`, `specification.md`, `runtime.md`).
+
+---
+
+## Built
+
+Each item lists `file → spec section / ADR` so a fresh reader can verify by opening the file and confirming the contract.
+
+### Schemas (Zod v4 + JSON Schema export per module)
+
+- `src/schema/test-result.ts` → [spec §4](./specification.md#4-test-result-interface)
+- `src/schema/config.ts` → [spec §10](./specification.md#10-configuration-schema)
+- `src/schema/log-entry.ts` (`CycleEntry` discriminated union, `DiffStats`, `ScalarStats`, `TestSnapshot`) → [spec §5](./specification.md#5-log-entry-schema), [ADR 003](./decisions/003-unified-learnings-field.md), [ADR 005](./decisions/005-scalar-metrics.md)
+- `src/schema/agent-output.ts` (`ScoutOutput` discriminated union, `WorkerOutput`, `GatekeeperOutput`, `RetrospectorOutput`) → [spec §1](./specification.md#1-agent-output-schemas)
+- `src/schema/index.ts` (barrel re-exports)
+
+Every schema module exports the Zod schema, the inferred TS type, and a `*JsonSchema` produced by `z.toJSONSchema()` for prompt injection.
+
+### Diff classifier
+
+- `src/diff-classifier/index.ts` (`classifyDiff(GitDiffSummary, patterns) → DiffStats`, plus the `GitDiffSummary` shape) → [ADR 002](./decisions/002-diff-classifier.md)
+- `src/diff-classifier/is-test-file.ts` (picomatch wrapper)
+- `src/diff-classifier/assertion-regexes.ts` (TS/JS/Python registry)
+- `src/diff-classifier/count-assertions.ts`
+
+Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git helper.
+
+### Git helper
+
+- `src/git/diff-summary.ts` (`getGitDiffSummary({ cwd, ref, testFilePatterns }) → GitDiffSummary`) — shells out to `git diff --numstat`, `--name-status`, and `diff -- <path>` for test files. Content diffs populated only for test files (efficiency contract — see [ADR 002](./decisions/002-diff-classifier.md)).
+
+### Tool layer (partial)
+
+- `src/tool/head-limit.ts` (`applyHeadLimit` — head-limit + `wasTruncated` flag) → [spec §3 tool layer table](./specification.md#tool-layer-contract)
+- `src/tool/truncate-command-output.ts` (`truncateCommandOutput` — head + marker + spill) → [spec §3 tool layer table](./specification.md#tool-layer-contract)
+
+### Agent runtime (partial)
+
+- `src/agent/loop-detector.ts` (loop-detector primitive) → [ADR 007](./decisions/007-defer-streaming-and-loop-detector.md)
+
+### CLI entry
+
+- `src/cli.ts` — thin entry stub. Routes commands; no command implementations yet.
+
+### Quality gates
+
+- `biome.json` (Biome v2: recommended + explicit denies for `noExplicitAny`, `noUnusedImports`, `noUnusedVariables`, `useImportType`, `useConst`)
+- `bunfig.toml` (95% project-wide coverage floor; `src/cli.ts` excluded)
+- `tsconfig.test.json` (test-typecheck target; `tsconfig.json` is the production build)
+- `.husky/pre-commit` (lint-staged + typecheck), `.husky/pre-push` (`bun test`)
+- `.github/workflows/ci.yml` (mirrors local gates)
+
+See [ADR 009](./decisions/009-quality-gates.md) for the toolchain rationale.
+
+---
+
+## Not yet built
+
+Order is roughly the next chunks we'd take in, but not strict — pick what unblocks the most downstream work.
+
+### Tool implementations and in-process MCP server
+
+- `readFile`, `writeFile`, `runCommand`, `searchFiles`, `listFiles`, `readLog`, `deleteFile` — [spec §3](./specification.md#3-tool-permissions-per-agent)
+- In-process MCP server that exposes the tools to the runtime — [ADR 006](./decisions/006-runtime-adapter.md)
+- Boundary enforcement: protected paths, file extensions, command allowlist, compound-command rejection — [spec §10 enforcement model](./specification.md#enforcement-model)
+
+### `claude-cli` runtime adapter
+
+- Subprocess spawning, system-prompt assembly, schema-validated output capture, per-phase timeout — [`runtime.md`](./runtime.md), [ADR 006](./decisions/006-runtime-adapter.md)
+
+### Orchestrator
+
+- Cycle loop (`runCycle`) — [spec §6](./specification.md#6-orchestrator-pseudocode)
+- Checkpoint + git reset on discard/crash — [spec §6](./specification.md#6-orchestrator-pseudocode)
+- History summarization — [spec §8](./specification.md#8-history-summarization-strategy)
+- Lockfile + tag handling — [spec §9](./specification.md#9-concurrency--locking), [ADR 004](./decisions/004-tagged-branches-for-parallel-runs.md)
+- Scalar metrics runner (capture, merge, null-on-failure) — [spec §10](./specification.md#10-configuration-schema), [ADR 005](./decisions/005-scalar-metrics.md)
+- Crash-learnings synthesizer — [spec §6](./specification.md#6-orchestrator-pseudocode), [ADR 003](./decisions/003-unified-learnings-field.md)
+
+### Persistence
+
+- Config loader (file → typed object with defaults, tag-path resolution) — [spec §10](./specification.md#10-configuration-schema)
+- JSONL log writer (`evolving.log.jsonl` append) — [spec §5](./specification.md#5-log-entry-schema)
+
+### CLI commands beyond stub
+
+- `init` (interactive setup, branch creation, prompt scaffolding) — [spec §11](./specification.md#11-init-phase-details)
+- `run` (cycle loop entry; `--once` flag)
+- `history` (table + sparklines) — [spec §12](./specification.md#12-evolving-history-output)
+- `retrospect` (off-pipeline Retrospector + markdown render) — [spec §13](./specification.md#13-evolving-retrospect-flow)
+- `merge` (interactive merge to user's main branch) — [architecture.md §9](./architecture.md#9-cli-interface--onboarding)
+
+### Default agent prompt scaffolding
+
+- `.evolving/prompts/{scout,worker,gatekeeper,retrospector}.md` defaults — [spec §14](./specification.md#14-default-agent-prompt-contents)
+
+### End-to-end tests
+
+- Real-CLI, real-git, single-cycle smoke run — none yet.
+
+---
+
+## Known drift
+
+If anything in the wiki currently disagrees with `src/`, list it here so a future chunk can reconcile rather than discovering it by accident. Empty is the goal state.
+
+- _(none recorded)_
