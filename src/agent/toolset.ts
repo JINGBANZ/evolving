@@ -10,12 +10,20 @@
  *   gatekeeper    → readFile, searchFiles, listFiles
  *   retrospector  → readLog, scoped readFile (.evolving prompts only)
  *
- * The Worker's `runCommand` allowlist is the union of three sources per
- * spec §3 line 188 + §10 line 512:
+ * The Worker's `runCommand` allowlist is the union of two sources per
+ * spec §3 line 188:
  *
  *   - `boundaries.allowedCommands` (the user's explicit allowlist)
  *   - `[testing.command]` (so the Worker can run tests during dev)
- *   - `metrics[*].command` (so metric runs share the same gate)
+ *
+ * **Metric commands are deliberately NOT in the Worker's allowlist.**
+ * Spec §10 line 513 says metric commands run through "the same
+ * command-whitelist machinery as `runCommand`" — that's the orchestrator's
+ * metric runner using `validateCommand`, not the Worker's tool. Letting
+ * the Worker invoke metric commands during its phase would burn its
+ * time-budget on a measurement the orchestrator will redo anyway, and
+ * would let the Worker game noisy directional scalars (Lighthouse,
+ * benchmarks) by re-running until a favorable sample landed.
  *
  * The runtime adapter (when built) consumes this directly — it does not
  * pick its own palette.
@@ -64,7 +72,7 @@ export function buildToolset(
         readFile,
         searchFiles,
         listFiles,
-        createRunCommand({ allowedCommands: aggregateAllowedCommands(config) }),
+        createRunCommand({ allowedCommands: workerAllowedCommands(config) }),
         createWriteFile({
           protectedPaths: config.boundaries.protectedPaths,
           allowedFileExtensions: config.boundaries.allowedFileExtensions,
@@ -84,10 +92,29 @@ export function buildToolset(
   }
 }
 
-export function aggregateAllowedCommands(config: Config): string[] {
+/**
+ * Worker's `runCommand` allowlist: the user's explicit `allowedCommands`
+ * plus the test command so the Worker can iterate against tests during
+ * its phase. **Metric commands are deliberately excluded** — see the
+ * module header for the reasoning. The orchestrator's metric runner
+ * uses `metricAllowedCommands` instead.
+ */
+export function workerAllowedCommands(config: Config): string[] {
   const merged = new Set<string>();
   for (const cmd of config.boundaries.allowedCommands) merged.add(cmd);
   merged.add(config.testing.command);
-  for (const metric of Object.values(config.metrics)) merged.add(metric.command);
   return [...merged];
+}
+
+/**
+ * Orchestrator-side allowlist used when running scalar metric commands
+ * (per spec §10 line 513). Metric commands are the only thing this list
+ * covers — the orchestrator runs them outside the Worker phase, and we
+ * deliberately don't broaden it to the Worker's allowlist (no need, and
+ * narrower is safer).
+ */
+export function metricAllowedCommands(config: Config): string[] {
+  const set = new Set<string>();
+  for (const metric of Object.values(config.metrics)) set.add(metric.command);
+  return [...set];
 }

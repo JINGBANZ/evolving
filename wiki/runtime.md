@@ -58,7 +58,7 @@ V1 does not inspect streaming tool-call events and does not run a per-turn loop 
 
 ## What the runtime does not do
 
-- **It does not choose the tool palette.** The orchestrator passes `tools` per phase, based on the toolset map in [specification.md §3](./specification.md#3-tool-permissions-per-agent).
+- **It does not choose the tool palette.** The orchestrator passes `tools` per phase via `buildToolset(role, config, paths)` from `src/agent/toolset.ts`, which materializes the toolset map in [specification.md §3](./specification.md#3-tool-permissions-per-agent).
 - **It does not validate agent output.** The orchestrator runs `Schema.safeParse()` on the returned `output` string and decides whether to retry or crash. See [specification.md §1](./specification.md#1-agent-output-schemas).
 - **It does not own branch safety or git state.** The orchestrator owns all git operations (checkpoint, reset, commit). The runtime never calls git.
 

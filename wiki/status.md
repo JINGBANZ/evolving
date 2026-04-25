@@ -54,6 +54,12 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 
 - `src/agent/toolset.ts` (`buildToolset(role, config, paths) → Tool[]`) returns the exact palette per role from spec §3 — Scout/Gatekeeper read-only; Worker adds `runCommand` + `writeFile` (+ `deleteFile` when `boundaries.allowDelete: true`); Retrospector gets `readLog` + a scoped `readFile` for `.evolving/prompts/*.md`. `aggregateAllowedCommands(config)` merges `boundaries.allowedCommands` + `[testing.command]` + `metrics[*].command` per spec §3 line 188 + §10 line 512. `defaultRetrospectorGlobs()` covers default + tagged prompt directories.
 
+### Persistence
+
+- `src/persistence/config-loader.ts` (`loadConfig(path) → Config`; `ConfigError` with the offending path attached) — reads `evolving.config.json`, validates via the Zod schema, surfaces field-level errors. Fail-fast: a malformed config aborts the run rather than silently using defaults.
+- `src/persistence/tag-paths.ts` (`resolveTagPaths(cwd, tag) → TagPaths`; `DEFAULT_TAG = "main"`) — pure path math for the file layout in spec §11. Default tag flat at the repo root; non-default tags namespaced under `.evolving/<tag>/`.
+- `src/persistence/log-writer.ts` (`appendCycleEntry(logPath, entry)`) — Zod-validates the entry, mkdir-p's the parent, appends one JSONL line. The writer side of the read pair with `src/tool/read-log.ts`.
+
 ### Agent runtime (partial)
 
 - `src/agent/loop-detector.ts` (loop-detector primitive) → [ADR 007](./decisions/007-defer-streaming-and-loop-detector.md)
@@ -122,4 +128,5 @@ Order is roughly the next chunks we'd take in, but not strict — pick what unbl
 
 If anything in the wiki currently disagrees with `src/`, list it here so a future chunk can reconcile rather than discovering it by accident. Empty is the goal state.
 
-- _(none recorded)_
+- **`readFile` body duplicated in `scoped-read-file.ts`.** The pagination + EOF-marker + path-scope flow is reimplemented rather than wrapped (no clean post-process hook for the additional glob check). Risk: header format / pagination semantics drift between the two files. Fix when next touching either: extract a shared inner helper. Tracked here so the next edit in this neighborhood doesn't compound the duplication.
+- **Retrospector glob narrowing belongs to the orchestrator chunk.** `defaultRetrospectorGlobs()` returns both `.evolving/prompts/*.md` and `.evolving/*/prompts/*.md`. That's the right fallback for callers that don't yet know the active tag, but the orchestrator should pass a single tag-narrowed glob (`.evolving/prompts/*.md` for `main`, `.evolving/<tag>/prompts/*.md` otherwise) so the Retrospector cannot inspect prompts from other tags. Wire this in the orchestrator chunk.

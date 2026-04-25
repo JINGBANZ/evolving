@@ -137,12 +137,16 @@ Shells out to the `claude` CLI as a fresh subprocess per phase. Uses the existin
 ```typescript
 const toolsets = {
   scout:         [readFile, searchFiles, listFiles],
-  worker:        [readFile, writeFile, searchFiles, listFiles, runCommand],
+  worker:        [readFile, writeFile, searchFiles, listFiles, runCommand,
+                  // deleteFile only when boundaries.allowDelete: true
+                  ],
   gatekeeper:    [readFile, searchFiles, listFiles],
   retrospector:  [readLog, readFile],  // readLog returns structured JSONL entries;
                                        // readFile is scoped to `.evolving/prompts/*.md`
 }
 ```
+
+The Worker's `runCommand` allowlist is `boundaries.allowedCommands ∪ {testing.command}`. Metric commands are deliberately not in it — they run only through the orchestrator's metric runner under spec §10's command-whitelist machinery, which has its own allowlist of just `metrics[*].command`.
 
 Permission control is "which tools you pass in." Protected paths from config are enforced at the tool level — `writeFile` rejects writes to protected paths before the agent sees the result.
 

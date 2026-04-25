@@ -1,8 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
-  aggregateAllowedCommands,
   buildToolset,
   defaultRetrospectorGlobs,
+  metricAllowedCommands,
+  workerAllowedCommands,
 } from "../../src/agent/toolset.js";
 import type { Config } from "../../src/schema/config.js";
 
@@ -93,36 +97,65 @@ describe("buildToolset", () => {
     expect(result.isError).toBe(true);
     expect(result.data).toContain("outside the allowed glob set");
   });
+
+  test("retrospector's readFile rejects in-glob path that symlinks outside cwd", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "evolving-retro-"));
+    const outside = mkdtempSync(join(tmpdir(), "evolving-retro-outside-"));
+    try {
+      mkdirSync(join(cwd, ".evolving/prompts"), { recursive: true });
+      writeFileSync(join(outside, "secret.md"), "leaked");
+      symlinkSync(join(outside, "secret.md"), join(cwd, ".evolving/prompts/scout.md"));
+
+      const tools = buildToolset("retrospector", baseConfig, paths);
+      const readFile = tools.find((t) => t.name === "readFile");
+      expect(readFile).toBeDefined();
+      if (!readFile) return;
+      // The path matches the glob (.evolving/prompts/*.md), so the glob check
+      // passes; the cwd-scope layer must catch the symlink escape.
+      const result = await readFile.execute({ path: ".evolving/prompts/scout.md" }, { cwd });
+      expect(result.isError).toBe(true);
+      expect(result.data).toContain("outside the working directory");
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
 });
 
-describe("aggregateAllowedCommands", () => {
-  test("merges allowedCommands + testing.command + metrics commands", () => {
-    expect(aggregateAllowedCommands(baseConfig).sort()).toEqual([
-      "node scripts/lh.mjs",
+describe("workerAllowedCommands", () => {
+  test("merges boundaries.allowedCommands + testing.command", () => {
+    expect(workerAllowedCommands(baseConfig).sort()).toEqual([
       "npm run build",
       "npm run lint",
       "npm test",
-      "tokei --output json",
     ]);
+  });
+
+  test("excludes metric commands deliberately", () => {
+    expect(workerAllowedCommands(baseConfig)).not.toContain("tokei --output json");
+    expect(workerAllowedCommands(baseConfig)).not.toContain("node scripts/lh.mjs");
   });
 
   test("dedupes when the test command is already in allowedCommands", () => {
     const cfg: Config = {
       ...baseConfig,
       boundaries: { ...baseConfig.boundaries, allowedCommands: ["npm test", "npm run lint"] },
-      metrics: {},
     };
-    const merged = aggregateAllowedCommands(cfg);
-    expect(merged.filter((c) => c === "npm test").length).toBe(1);
+    expect(workerAllowedCommands(cfg).filter((c) => c === "npm test").length).toBe(1);
+  });
+});
+
+describe("metricAllowedCommands", () => {
+  test("returns just the metric commands", () => {
+    expect(metricAllowedCommands(baseConfig).sort()).toEqual([
+      "node scripts/lh.mjs",
+      "tokei --output json",
+    ]);
   });
 
-  test("works when metrics is empty", () => {
+  test("returns empty when metrics is empty", () => {
     const cfg: Config = { ...baseConfig, metrics: {} };
-    expect(aggregateAllowedCommands(cfg).sort()).toEqual([
-      "npm run build",
-      "npm run lint",
-      "npm test",
-    ]);
+    expect(metricAllowedCommands(cfg)).toEqual([]);
   });
 });
 
