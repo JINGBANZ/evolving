@@ -168,8 +168,12 @@ describe("runBuiltinLoc", () => {
 
   test("times out a hanging tokei without crashing", async () => {
     await withTempCwd(async (cwd) => {
-      // tokei sleeps; timeout fires; no cloc on PATH → source remains tokei (it was reachable).
-      await withFakeBins([{ name: "tokei", body: "sleep 60" }], async (env) => {
+      // `read` is a sh builtin that blocks on the still-open stdin pipe spawn
+      // gives us — a portable hang that doesn't depend on `sleep` being on the
+      // isolated PATH. (The previous `sleep 60` raced: on Linux CI sh exited
+      // in <100ms with "sleep: command not found", the close event won, and
+      // the timer callback was never covered.)
+      await withFakeBins([{ name: "tokei", body: "read line" }], async (env) => {
         const result = await runBuiltinLoc({ cwd, env, timeoutMs: 100 });
         expect(result).toEqual({ value: null, source: "tokei" });
       });
