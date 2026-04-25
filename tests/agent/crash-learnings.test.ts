@@ -50,11 +50,20 @@ describe("synthesizeCrashLearnings", () => {
   test("worker tool rejection (writeFile + protected path)", () => {
     const out = synthesizeCrashLearnings(
       "worker",
-      new Error("writeFile rejected 'src/auth/login.ts' as a protected path"),
+      new Error("writeFile rejected 'src/auth/login.ts' as a protected path — respect bounds"),
     );
     expect(out).toContain("writeFile rejected 'src/auth/login.ts'");
-    expect(out).toContain("protected");
+    // Full multi-word reason captured, not just the first word.
+    expect(out).toContain("as protected path —");
     expect(out).toContain("respect boundaries.protectedPaths");
+  });
+
+  test("worker tool rejection captures multi-word layer-1 reason", () => {
+    const out = synthesizeCrashLearnings(
+      "worker",
+      new Error("writeFile rejected 'src/foo/.git/HEAD' as a layer-1 framework-disallowed path"),
+    );
+    expect(out).toContain("as layer-1 framework-disallowed path");
   });
 
   test("worker tool rejection without reason clause", () => {

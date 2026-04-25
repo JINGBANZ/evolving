@@ -35,9 +35,17 @@ export function synthesizeCrashLearnings(phase: CrashPhase, error: Error | strin
 
 const TIMEOUT_RE = /\btimed out\b|\btimeout\b/i;
 const TOKEN_BUDGET_RE = /token\s*budget|maxTokens|exceeded.*token/i;
+// Capture the full reason phrase up to " — " or end-of-message, not just the
+// first word. "writeFile rejected 'X' as a protected path — …" must yield
+// reason = "protected path", not "protected".
 const TOOL_REJECTION_RE =
-  /(writeFile|deleteFile|runCommand)\s+rejected\s+['"]?([^'"\s]+)['"]?(?:\s+as\s+(?:an?\s+)?(.+?)(?:\s|$))?/i;
+  /(writeFile|deleteFile|runCommand)\s+rejected\s+['"]?([^'"\s]+)['"]?(?:\s+as\s+(?:an?\s+)?(.+?))?(?:\s+—|\s*$)/i;
 
+// TODO: when the orchestrator chunk defines a structured WorkerCrashCause
+// (`{ kind: "timeout" } | { kind: "token-budget" } | { kind: "tool-rejection", tool, path, reason } | { kind: "other" }`),
+// dispatch on that instead of message-pattern matching here. Sniffing strings
+// is a provisional bridge — the orchestrator's throw sites all have the
+// structured info already; we just don't have a channel to receive it yet.
 function workerLearnings(message: string): string {
   if (TIMEOUT_RE.test(message)) {
     return "Worker phase timed out — task was likely too large or stuck; next Scout should narrow scope.";
