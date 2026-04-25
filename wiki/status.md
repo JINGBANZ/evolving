@@ -72,6 +72,10 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 
 - `src/persistence/lockfile.ts` (`acquireLock`, `releaseLock`, `readLock`, `isPidAlive`, `LockHeldError`) — atomic create via `O_CREAT|O_EXCL` (`flag: "wx"`), PID liveness probe via signal 0, stale-lock replacement with a one-line warning the caller surfaces, idempotent release. Per spec §9. Signal handlers (SIGINT/SIGTERM → release + git reset) live in the orchestrator, not here.
 
+### Scalar metrics runner
+
+- `src/orchestrator/metrics-runner.ts` (`runMetrics(opts) → MetricSnapshot`; `mergeScalarStats(baseline, postWork, metrics) → ScalarStats`) — spawns each configured metric command at baseline + post-work, parses numeric stdout, records `null` on failure, non-numeric output, compound rejection, timeout, or skip via `sampleEveryNCycles`. Compound rejection reuses `validateCommand` with `[entry.command]` as the implicit single-entry allowlist (per spec §10 line 513). Merge step computes the `improved` flag from the configured `direction`; observational metrics (no direction) get `improved: null` per spec §5.
+
 ### Agent runtime (partial)
 
 - `src/agent/loop-detector.ts` (loop-detector primitive) → [ADR 007](./decisions/007-defer-streaming-and-loop-detector.md)
@@ -109,7 +113,6 @@ Order is roughly the next chunks we'd take in, but not strict — pick what unbl
 - Cycle loop (`runCycle`) — [spec §6](./specification.md#6-orchestrator-pseudocode)
 - Checkpoint + git reset on discard/crash — [spec §6](./specification.md#6-orchestrator-pseudocode)
 - Lockfile signal-handler integration (SIGINT/SIGTERM → git reset + release) — primitives are built; the orchestrator wires them. [spec §9](./specification.md#9-concurrency--locking)
-- Scalar metrics runner (capture, merge, null-on-failure) — [spec §10](./specification.md#10-configuration-schema), [ADR 005](./decisions/005-scalar-metrics.md)
 
 _(persistence shipped in chunk 6 — see "Built → Persistence" above)_
 
