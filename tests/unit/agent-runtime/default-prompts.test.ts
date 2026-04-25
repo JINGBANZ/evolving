@@ -1,0 +1,108 @@
+import { describe, expect, test } from "bun:test";
+import {
+  GATEKEEPER_PROMPT_DEFAULT,
+  PROMPT_FILES,
+  RETROSPECTOR_PROMPT_DEFAULT,
+  SCOUT_PROMPT_DEFAULT,
+  WORKER_PROMPT_DEFAULT,
+} from "../../../src/agent-runtime/default-prompts.js";
+
+describe("default prompts", () => {
+  test("PROMPT_FILES contains exactly the four role files", () => {
+    expect(Object.keys(PROMPT_FILES).sort()).toEqual([
+      "gatekeeper.md",
+      "retrospector.md",
+      "scout.md",
+      "worker.md",
+    ]);
+  });
+
+  test("scout.md contains every required clause from spec §14", () => {
+    const p = SCOUT_PROMPT_DEFAULT;
+    // Scope discipline as a hard rule.
+    expect(p).toContain("Scope discipline");
+    expect(p).toMatch(/single Worker session/i);
+    expect(p).toContain("scopeJustification");
+    // Anti-overfitting self-check.
+    expect(p).toMatch(/if this exact issue disappeared tomorrow/i);
+    // Binary success criterion + good/bad examples.
+    expect(p).toMatch(/binary.*testable/i);
+    expect(p).toContain("≤12 words");
+    expect(p).toContain("Improve the parser");
+    expect(p).toContain("Refactor auth module for cleaner structure");
+    // Idle path.
+    expect(p).toContain('kind: "idle"');
+  });
+
+  test("worker.md contains every required clause from spec §14", () => {
+    const p = WORKER_PROMPT_DEFAULT;
+    // Pre-write reasoning preamble.
+    expect(p).toContain("Pre-write reasoning");
+    expect(p).toMatch(/list the files you will touch/i);
+    expect(p).toMatch(/search for callers/i);
+    // When uncertain → pick + document in notes.
+    expect(p).toMatch(/pick one and document/i);
+    // Tests for self-correction only.
+    expect(p).toMatch(/orchestrator.*authoritative/i);
+    // Exactly one commit, allow-empty for already-satisfied tasks.
+    expect(p).toMatch(/exactly one commit/i);
+    expect(p).toContain("--allow-empty");
+    expect(p).toContain("git add <task.where");
+    // Justify test edits when adding feature code.
+    expect(p).toMatch(/justify the test edits/i);
+  });
+
+  test("gatekeeper.md contains every required clause from spec §14", () => {
+    const p = GATEKEEPER_PROMPT_DEFAULT;
+    // Three-stage evaluation in order.
+    expect(p).toContain("Criterion check");
+    expect(p).toContain("Test-integrity check");
+    expect(p).toContain("Diff evaluation");
+    // Discard reasons match the spec wording the orchestrator/Retrospector keys on.
+    expect(p).toContain("non-binary success criterion");
+    expect(p).toContain("test-weakening with feature change");
+    // Magnitude-vs-complexity tradeoff guidance.
+    expect(p).toMatch(/Clean keep/i);
+    expect(p).toMatch(/Simplification keep/i);
+    expect(p).toMatch(/Over-engineering discard/i);
+    expect(p).toMatch(/Scope-creep discard/i);
+    // Scalar metrics: supporting evidence, not hard gate.
+    expect(p).toMatch(/supporting evidence, not a hard gate/i);
+    // Always populate learnings.
+    expect(p).toMatch(/populate.*learnings/i);
+  });
+
+  test("retrospector.md contains every required clause from spec §14", () => {
+    const p = RETROSPECTOR_PROMPT_DEFAULT;
+    // Off-pipeline framing.
+    expect(p).toMatch(/off.pipeline/i);
+    expect(p).toMatch(/never inside a cycle/i);
+    // Inputs.
+    expect(p).toContain("scout.md");
+    expect(p).toContain("worker.md");
+    expect(p).toContain("gatekeeper.md");
+    // Pattern signals.
+    expect(p).toContain("non-binary success criterion");
+    expect(p).toContain("test-weakening");
+    expect(p).toMatch(/timeout|token-budget/i);
+    // Unified diff suggestions with rationale.
+    expect(p).toContain("unified diff");
+    expect(p).toContain("rationale");
+    // Never write files.
+    expect(p).toMatch(/cannot.*writeFile|never write/i);
+  });
+
+  test("each prompt is non-trivial (>200 chars) and starts with a markdown heading", () => {
+    for (const [name, content] of Object.entries(PROMPT_FILES)) {
+      expect(content.length).toBeGreaterThan(200);
+      expect(content.startsWith("# ")).toBe(true);
+      // Newline-terminated for predictable concatenation by the runtime preamble.
+      expect(content.endsWith("\n")).toBe(true);
+      // Sanity: no stale Markdown placeholders.
+      expect(content).not.toContain("TODO");
+      expect(content).not.toContain("FIXME");
+      // Doesn't accidentally embed the file's own filename.
+      expect(content).not.toContain(`${name} must include`);
+    }
+  });
+});
