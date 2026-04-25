@@ -1,0 +1,103 @@
+import { z } from "zod";
+
+export const testSnapshot = z.object({
+  passed: z.number().int().nonnegative(),
+  failed: z.number().int().nonnegative(),
+  coverage: z.number().min(0).max(100),
+});
+export type TestSnapshot = z.infer<typeof testSnapshot>;
+
+export const diffStats = z.object({
+  codeFilesChanged: z.array(z.string()),
+  testFilesChanged: z.array(z.string()),
+  codeLinesAdded: z.number().int().nonnegative(),
+  codeLinesRemoved: z.number().int().nonnegative(),
+  testLinesAdded: z.number().int().nonnegative(),
+  testLinesRemoved: z.number().int().nonnegative(),
+  assertionsAdded: z.number().int().nonnegative(),
+  assertionsRemoved: z.number().int().nonnegative(),
+  testsDeleted: z.number().int().nonnegative(),
+});
+export type DiffStats = z.infer<typeof diffStats>;
+
+const scalarEntry = z.object({
+  baseline: z.number().nullable(),
+  postWork: z.number().nullable(),
+  direction: z.enum(["lower", "higher"]).optional(),
+  improved: z.boolean().nullable(),
+});
+export const scalarStats = z.record(z.string(), scalarEntry);
+export type ScalarStats = z.infer<typeof scalarStats>;
+
+const tokens = z.object({
+  scout: z.number().int().nonnegative(),
+  worker: z.number().int().nonnegative(),
+  gatekeeper: z.number().int().nonnegative(),
+});
+
+const baseFields = {
+  cycle: z.number().int().nonnegative(),
+  timestamp: z.string().min(1),
+  duration_s: z.number().nonnegative(),
+  tokens,
+  tests: z
+    .object({
+      baseline: testSnapshot.optional(),
+      postWork: testSnapshot.optional(),
+    })
+    .optional(),
+  learnings: z.string().min(1),
+  metrics: scalarStats.optional(),
+};
+
+export const keepEntry = z
+  .object({
+    ...baseFields,
+    status: z.literal("keep"),
+    commit: z.string().min(1),
+    task: z.string().min(1),
+    description: z.string().min(1),
+    diffStats,
+  })
+  .strict();
+export type KeepEntry = z.infer<typeof keepEntry>;
+
+export const discardEntry = z
+  .object({
+    ...baseFields,
+    status: z.literal("discard"),
+    task: z.string().min(1),
+    reason: z.string().min(1),
+    diffStats,
+  })
+  .strict();
+export type DiscardEntry = z.infer<typeof discardEntry>;
+
+export const crashEntry = z
+  .object({
+    ...baseFields,
+    status: z.literal("crash"),
+    task: z.string().min(1).nullable(),
+    phase: z.enum(["baseline", "scout", "worker", "test", "diff-classifier", "gatekeeper"]),
+    error: z.string().min(1),
+  })
+  .strict();
+export type CrashEntry = z.infer<typeof crashEntry>;
+
+export const idleEntry = z
+  .object({
+    ...baseFields,
+    status: z.literal("idle"),
+  })
+  .strict();
+export type IdleEntry = z.infer<typeof idleEntry>;
+
+export const cycleEntry = z.discriminatedUnion("status", [
+  keepEntry,
+  discardEntry,
+  crashEntry,
+  idleEntry,
+]);
+export type CycleEntry = z.infer<typeof cycleEntry>;
+
+export const cycleEntryJsonSchema = z.toJSONSchema(cycleEntry);

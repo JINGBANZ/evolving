@@ -1,0 +1,894 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`CycleEntry invariants exports a JSON Schema snapshot 1`] = `
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "commit": {
+          "minLength": 1,
+          "type": "string",
+        },
+        "cycle": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+        },
+        "description": {
+          "minLength": 1,
+          "type": "string",
+        },
+        "diffStats": {
+          "additionalProperties": false,
+          "properties": {
+            "assertionsAdded": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+            "assertionsRemoved": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+            "codeFilesChanged": {
+              "items": {
+                "type": "string",
+              },
+              "type": "array",
+            },
+            "codeLinesAdded": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+            "codeLinesRemoved": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+            "testFilesChanged": {
+              "items": {
+                "type": "string",
+              },
+              "type": "array",
+            },
+            "testLinesAdded": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+            "testLinesRemoved": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+            "testsDeleted": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+          },
+          "required": [
+            "codeFilesChanged",
+            "testFilesChanged",
+            "codeLinesAdded",
+            "codeLinesRemoved",
+            "testLinesAdded",
+            "testLinesRemoved",
+            "assertionsAdded",
+            "assertionsRemoved",
+            "testsDeleted",
+          ],
+          "type": "object",
+        },
+        "duration_s": {
+          "minimum": 0,
+          "type": "number",
+        },
+        "learnings": {
+          "minLength": 1,
+          "type": "string",
+        },
+        "metrics": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "properties": {
+              "baseline": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                  },
+                  {
+                    "type": "null",
+                  },
+                ],
+              },
+              "direction": {
+                "enum": [
+                  "lower",
+                  "higher",
+                ],
+                "type": "string",
+              },
+              "improved": {
+                "anyOf": [
+                  {
+                    "type": "boolean",
+                  },
+                  {
+                    "type": "null",
+                  },
+                ],
+              },
+              "postWork": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                  },
+                  {
+                    "type": "null",
+                  },
+                ],
+              },
+            },
+            "required": [
+              "baseline",
+              "postWork",
+              "improved",
+            ],
+            "type": "object",
+          },
+          "propertyNames": {
+            "type": "string",
+          },
+          "type": "object",
+        },
+        "status": {
+          "const": "keep",
+          "type": "string",
+        },
+        "task": {
+          "minLength": 1,
+          "type": "string",
+        },
+        "tests": {
+          "additionalProperties": false,
+          "properties": {
+            "baseline": {
+              "additionalProperties": false,
+              "properties": {
+                "coverage": {
+                  "maximum": 100,
+                  "minimum": 0,
+                  "type": "number",
+                },
+                "failed": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer",
+                },
+                "passed": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer",
+                },
+              },
+              "required": [
+                "passed",
+                "failed",
+                "coverage",
+              ],
+              "type": "object",
+            },
+            "postWork": {
+              "additionalProperties": false,
+              "properties": {
+                "coverage": {
+                  "maximum": 100,
+                  "minimum": 0,
+                  "type": "number",
+                },
+                "failed": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer",
+                },
+                "passed": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer",
+                },
+              },
+              "required": [
+                "passed",
+                "failed",
+                "coverage",
+              ],
+              "type": "object",
+            },
+          },
+          "type": "object",
+        },
+        "timestamp": {
+          "minLength": 1,
+          "type": "string",
+        },
+        "tokens": {
+          "additionalProperties": false,
+          "properties": {
+            "gatekeeper": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+            "scout": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+            "worker": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+          },
+          "required": [
+            "scout",
+            "worker",
+            "gatekeeper",
+          ],
+          "type": "object",
+        },
+      },
+      "required": [
+        "cycle",
+        "timestamp",
+        "duration_s",
+        "tokens",
+        "learnings",
+        "status",
+        "commit",
+        "task",
+        "description",
+        "diffStats",
+      ],
+      "type": "object",
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "cycle": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+        },
+        "diffStats": {
+          "additionalProperties": false,
+          "properties": {
+            "assertionsAdded": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+            "assertionsRemoved": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+            "codeFilesChanged": {
+              "items": {
+                "type": "string",
+              },
+              "type": "array",
+            },
+            "codeLinesAdded": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+            "codeLinesRemoved": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+            "testFilesChanged": {
+              "items": {
+                "type": "string",
+              },
+              "type": "array",
+            },
+            "testLinesAdded": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+            "testLinesRemoved": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+            "testsDeleted": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+          },
+          "required": [
+            "codeFilesChanged",
+            "testFilesChanged",
+            "codeLinesAdded",
+            "codeLinesRemoved",
+            "testLinesAdded",
+            "testLinesRemoved",
+            "assertionsAdded",
+            "assertionsRemoved",
+            "testsDeleted",
+          ],
+          "type": "object",
+        },
+        "duration_s": {
+          "minimum": 0,
+          "type": "number",
+        },
+        "learnings": {
+          "minLength": 1,
+          "type": "string",
+        },
+        "metrics": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "properties": {
+              "baseline": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                  },
+                  {
+                    "type": "null",
+                  },
+                ],
+              },
+              "direction": {
+                "enum": [
+                  "lower",
+                  "higher",
+                ],
+                "type": "string",
+              },
+              "improved": {
+                "anyOf": [
+                  {
+                    "type": "boolean",
+                  },
+                  {
+                    "type": "null",
+                  },
+                ],
+              },
+              "postWork": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                  },
+                  {
+                    "type": "null",
+                  },
+                ],
+              },
+            },
+            "required": [
+              "baseline",
+              "postWork",
+              "improved",
+            ],
+            "type": "object",
+          },
+          "propertyNames": {
+            "type": "string",
+          },
+          "type": "object",
+        },
+        "reason": {
+          "minLength": 1,
+          "type": "string",
+        },
+        "status": {
+          "const": "discard",
+          "type": "string",
+        },
+        "task": {
+          "minLength": 1,
+          "type": "string",
+        },
+        "tests": {
+          "additionalProperties": false,
+          "properties": {
+            "baseline": {
+              "additionalProperties": false,
+              "properties": {
+                "coverage": {
+                  "maximum": 100,
+                  "minimum": 0,
+                  "type": "number",
+                },
+                "failed": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer",
+                },
+                "passed": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer",
+                },
+              },
+              "required": [
+                "passed",
+                "failed",
+                "coverage",
+              ],
+              "type": "object",
+            },
+            "postWork": {
+              "additionalProperties": false,
+              "properties": {
+                "coverage": {
+                  "maximum": 100,
+                  "minimum": 0,
+                  "type": "number",
+                },
+                "failed": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer",
+                },
+                "passed": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer",
+                },
+              },
+              "required": [
+                "passed",
+                "failed",
+                "coverage",
+              ],
+              "type": "object",
+            },
+          },
+          "type": "object",
+        },
+        "timestamp": {
+          "minLength": 1,
+          "type": "string",
+        },
+        "tokens": {
+          "additionalProperties": false,
+          "properties": {
+            "gatekeeper": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+            "scout": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+            "worker": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+          },
+          "required": [
+            "scout",
+            "worker",
+            "gatekeeper",
+          ],
+          "type": "object",
+        },
+      },
+      "required": [
+        "cycle",
+        "timestamp",
+        "duration_s",
+        "tokens",
+        "learnings",
+        "status",
+        "task",
+        "reason",
+        "diffStats",
+      ],
+      "type": "object",
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "cycle": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+        },
+        "duration_s": {
+          "minimum": 0,
+          "type": "number",
+        },
+        "error": {
+          "minLength": 1,
+          "type": "string",
+        },
+        "learnings": {
+          "minLength": 1,
+          "type": "string",
+        },
+        "metrics": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "properties": {
+              "baseline": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                  },
+                  {
+                    "type": "null",
+                  },
+                ],
+              },
+              "direction": {
+                "enum": [
+                  "lower",
+                  "higher",
+                ],
+                "type": "string",
+              },
+              "improved": {
+                "anyOf": [
+                  {
+                    "type": "boolean",
+                  },
+                  {
+                    "type": "null",
+                  },
+                ],
+              },
+              "postWork": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                  },
+                  {
+                    "type": "null",
+                  },
+                ],
+              },
+            },
+            "required": [
+              "baseline",
+              "postWork",
+              "improved",
+            ],
+            "type": "object",
+          },
+          "propertyNames": {
+            "type": "string",
+          },
+          "type": "object",
+        },
+        "phase": {
+          "enum": [
+            "baseline",
+            "scout",
+            "worker",
+            "test",
+            "diff-classifier",
+            "gatekeeper",
+          ],
+          "type": "string",
+        },
+        "status": {
+          "const": "crash",
+          "type": "string",
+        },
+        "task": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string",
+            },
+            {
+              "type": "null",
+            },
+          ],
+        },
+        "tests": {
+          "additionalProperties": false,
+          "properties": {
+            "baseline": {
+              "additionalProperties": false,
+              "properties": {
+                "coverage": {
+                  "maximum": 100,
+                  "minimum": 0,
+                  "type": "number",
+                },
+                "failed": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer",
+                },
+                "passed": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer",
+                },
+              },
+              "required": [
+                "passed",
+                "failed",
+                "coverage",
+              ],
+              "type": "object",
+            },
+            "postWork": {
+              "additionalProperties": false,
+              "properties": {
+                "coverage": {
+                  "maximum": 100,
+                  "minimum": 0,
+                  "type": "number",
+                },
+                "failed": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer",
+                },
+                "passed": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer",
+                },
+              },
+              "required": [
+                "passed",
+                "failed",
+                "coverage",
+              ],
+              "type": "object",
+            },
+          },
+          "type": "object",
+        },
+        "timestamp": {
+          "minLength": 1,
+          "type": "string",
+        },
+        "tokens": {
+          "additionalProperties": false,
+          "properties": {
+            "gatekeeper": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+            "scout": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+            "worker": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+          },
+          "required": [
+            "scout",
+            "worker",
+            "gatekeeper",
+          ],
+          "type": "object",
+        },
+      },
+      "required": [
+        "cycle",
+        "timestamp",
+        "duration_s",
+        "tokens",
+        "learnings",
+        "status",
+        "task",
+        "phase",
+        "error",
+      ],
+      "type": "object",
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "cycle": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+        },
+        "duration_s": {
+          "minimum": 0,
+          "type": "number",
+        },
+        "learnings": {
+          "minLength": 1,
+          "type": "string",
+        },
+        "metrics": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "properties": {
+              "baseline": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                  },
+                  {
+                    "type": "null",
+                  },
+                ],
+              },
+              "direction": {
+                "enum": [
+                  "lower",
+                  "higher",
+                ],
+                "type": "string",
+              },
+              "improved": {
+                "anyOf": [
+                  {
+                    "type": "boolean",
+                  },
+                  {
+                    "type": "null",
+                  },
+                ],
+              },
+              "postWork": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                  },
+                  {
+                    "type": "null",
+                  },
+                ],
+              },
+            },
+            "required": [
+              "baseline",
+              "postWork",
+              "improved",
+            ],
+            "type": "object",
+          },
+          "propertyNames": {
+            "type": "string",
+          },
+          "type": "object",
+        },
+        "status": {
+          "const": "idle",
+          "type": "string",
+        },
+        "tests": {
+          "additionalProperties": false,
+          "properties": {
+            "baseline": {
+              "additionalProperties": false,
+              "properties": {
+                "coverage": {
+                  "maximum": 100,
+                  "minimum": 0,
+                  "type": "number",
+                },
+                "failed": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer",
+                },
+                "passed": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer",
+                },
+              },
+              "required": [
+                "passed",
+                "failed",
+                "coverage",
+              ],
+              "type": "object",
+            },
+            "postWork": {
+              "additionalProperties": false,
+              "properties": {
+                "coverage": {
+                  "maximum": 100,
+                  "minimum": 0,
+                  "type": "number",
+                },
+                "failed": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer",
+                },
+                "passed": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer",
+                },
+              },
+              "required": [
+                "passed",
+                "failed",
+                "coverage",
+              ],
+              "type": "object",
+            },
+          },
+          "type": "object",
+        },
+        "timestamp": {
+          "minLength": 1,
+          "type": "string",
+        },
+        "tokens": {
+          "additionalProperties": false,
+          "properties": {
+            "gatekeeper": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+            "scout": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+            "worker": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+          },
+          "required": [
+            "scout",
+            "worker",
+            "gatekeeper",
+          ],
+          "type": "object",
+        },
+      },
+      "required": [
+        "cycle",
+        "timestamp",
+        "duration_s",
+        "tokens",
+        "learnings",
+        "status",
+      ],
+      "type": "object",
+    },
+  ],
+  "~standard": {
+    "jsonSchema": {
+      "input": [Function],
+      "output": [Function],
+    },
+    "validate": [Function],
+    "vendor": "zod",
+    "version": 1,
+  },
+}
+`;
