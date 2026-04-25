@@ -1,0 +1,211 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`config schema exports a JSON Schema snapshot 1`] = `
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "boundaries": {
+      "additionalProperties": false,
+      "properties": {
+        "allowDelete": {
+          "type": "boolean",
+        },
+        "allowedCommands": {
+          "items": {
+            "type": "string",
+          },
+          "type": "array",
+        },
+        "allowedFileExtensions": {
+          "items": {
+            "type": "string",
+          },
+          "type": "array",
+        },
+        "protectedPaths": {
+          "items": {
+            "type": "string",
+          },
+          "type": "array",
+        },
+        "testFilePatterns": {
+          "items": {
+            "type": "string",
+          },
+          "minItems": 1,
+          "type": "array",
+        },
+      },
+      "required": [
+        "protectedPaths",
+        "allowedFileExtensions",
+        "allowDelete",
+        "allowedCommands",
+        "testFilePatterns",
+      ],
+      "type": "object",
+    },
+    "goal": {
+      "minLength": 1,
+      "type": "string",
+    },
+    "metrics": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "minLength": 1,
+            "type": "string",
+          },
+          "direction": {
+            "enum": [
+              "lower",
+              "higher",
+            ],
+            "type": "string",
+          },
+          "sampleEveryNCycles": {
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991,
+            "type": "integer",
+          },
+        },
+        "required": [
+          "command",
+        ],
+        "type": "object",
+      },
+      "propertyNames": {
+        "type": "string",
+      },
+      "type": "object",
+    },
+    "retrospect": {
+      "additionalProperties": false,
+      "properties": {
+        "windowSize": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "type": "integer",
+        },
+      },
+      "required": [
+        "windowSize",
+      ],
+      "type": "object",
+    },
+    "runtime": {
+      "additionalProperties": false,
+      "properties": {
+        "backend": {
+          "const": "claude-cli",
+          "type": "string",
+        },
+        "timeBudget": {
+          "additionalProperties": false,
+          "properties": {
+            "gatekeeper": {
+              "exclusiveMinimum": 0,
+              "type": "number",
+            },
+            "scout": {
+              "exclusiveMinimum": 0,
+              "type": "number",
+            },
+            "worker": {
+              "exclusiveMinimum": 0,
+              "type": "number",
+            },
+          },
+          "required": [
+            "scout",
+            "worker",
+            "gatekeeper",
+          ],
+          "type": "object",
+        },
+        "timeoutMinutes": {
+          "exclusiveMinimum": 0,
+          "type": "number",
+        },
+      },
+      "required": [
+        "backend",
+        "timeoutMinutes",
+        "timeBudget",
+      ],
+      "type": "object",
+    },
+    "safety": {
+      "additionalProperties": false,
+      "properties": {
+        "maxCyclesWithoutProgress": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "type": "integer",
+        },
+        "maxTokensPerCycle": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "type": "integer",
+        },
+        "maxTotalTokens": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "type": "integer",
+        },
+      },
+      "required": [
+        "maxCyclesWithoutProgress",
+        "maxTokensPerCycle",
+        "maxTotalTokens",
+      ],
+      "type": "object",
+    },
+    "testing": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "minLength": 1,
+          "type": "string",
+        },
+        "coverageThreshold": {
+          "maximum": 100,
+          "minimum": 0,
+          "type": "number",
+        },
+      },
+      "required": [
+        "command",
+        "coverageThreshold",
+      ],
+      "type": "object",
+    },
+    "version": {
+      "const": 1,
+      "type": "number",
+    },
+  },
+  "required": [
+    "version",
+    "goal",
+    "boundaries",
+    "testing",
+    "runtime",
+    "safety",
+    "retrospect",
+    "metrics",
+  ],
+  "type": "object",
+  "~standard": {
+    "jsonSchema": {
+      "input": [Function],
+      "output": [Function],
+    },
+    "validate": [Function],
+    "vendor": "zod",
+    "version": 1,
+  },
+}
+`;
