@@ -177,7 +177,8 @@ A dedicated tool rather than `readFile` on `evolving.log.jsonl`, so the window-s
   status?: "keep" | "discard" | "crash" | "idle"  // optional filter
 }
 
-// Output (serialized as JSON in ToolResult.data)
+// Output (in ToolResult.data: a `// header` line per the tool layer
+// convention, then a JSON-encoded array on the next line)
 CycleEntry[]       // most recent first, parsed from JSONL
 ```
 

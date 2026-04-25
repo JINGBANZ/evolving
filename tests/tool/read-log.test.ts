@@ -153,6 +153,29 @@ describe("readLog tool (factory)", () => {
     });
   });
 
+  test("header surfaces all signals at once when clamp + filter + malformed all apply", async () => {
+    await withTempDir(async (dir) => {
+      const logPath = join(dir, "log.jsonl");
+      writeFileSync(
+        logPath,
+        [
+          JSON.stringify(keep(1, "k1")),
+          JSON.stringify(idle(2)),
+          "garbage-not-json",
+          JSON.stringify(keep(3, "k3")),
+        ].join("\n"),
+      );
+      const tool = createReadLog({ logPath, maxWindowSize: 1 });
+      const r = await tool.execute({ limit: 50, status: "keep" }, { cwd: dir });
+      expect(r.data).toContain("status='keep'");
+      expect(r.data).toContain("limit clamped to 1");
+      expect(r.data).toContain("1 malformed line skipped");
+      const body = JSON.parse(r.data.split("\n").slice(1).join("\n"));
+      expect(body.length).toBe(1);
+      expect(body[0].cycle).toBe(3);
+    });
+  });
+
   test("schema rejects status values not in the enum", () => {
     expect(
       createReadLog({ logPath: "x", maxWindowSize: 20 }).inputSchema.safeParse({
