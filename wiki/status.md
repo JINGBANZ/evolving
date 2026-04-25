@@ -64,6 +64,10 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 
 - `src/agent/history.ts` (`summarizeHistory(entries, opts) → string`) — pure renderer for the Scout's prompt context per spec §8: last `recentCount` (default 20) entries in full with their `learnings`, older entries compressed to status counts + kept-titles + double-discards + a "things to remember" list. Char-based token estimation; over-budget trims older summary first, preserving the remembrance list as the highest signal-per-token chunk.
 
+### Crash-learnings synthesizer
+
+- `src/agent/crash-learnings.ts` (`synthesizeCrashLearnings(phase, error) → string`) — pure, deterministic per-phase sentence generator for `CrashEntry.learnings` per spec §6. Worker phase distinguishes timeout / token-budget / tool-rejection variants by sniffing the error message, with a fallback for unrecognized causes. The orchestrator writes the result onto the crash log entry — agents can't, since the agent didn't finish.
+
 ### Agent runtime (partial)
 
 - `src/agent/loop-detector.ts` (loop-detector primitive) → [ADR 007](./decisions/007-defer-streaming-and-loop-detector.md)
@@ -102,7 +106,6 @@ Order is roughly the next chunks we'd take in, but not strict — pick what unbl
 - Checkpoint + git reset on discard/crash — [spec §6](./specification.md#6-orchestrator-pseudocode)
 - Lockfile + tag handling — [spec §9](./specification.md#9-concurrency--locking), [ADR 004](./decisions/004-tagged-branches-for-parallel-runs.md)
 - Scalar metrics runner (capture, merge, null-on-failure) — [spec §10](./specification.md#10-configuration-schema), [ADR 005](./decisions/005-scalar-metrics.md)
-- Crash-learnings synthesizer — [spec §6](./specification.md#6-orchestrator-pseudocode), [ADR 003](./decisions/003-unified-learnings-field.md)
 
 _(persistence shipped in chunk 6 — see "Built → Persistence" above)_
 
