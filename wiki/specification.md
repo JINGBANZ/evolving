@@ -521,6 +521,7 @@ Metric commands execute under the same command-whitelist machinery as `runComman
 
 | What                      | Enforced by          | How                                              |
 |---------------------------|----------------------|--------------------------------------------------|
+| Path stays inside `cwd`   | Orchestrator (tool)  | `readFile`, `listFiles`, `writeFile` reject paths that resolve outside the configured working directory (layer-1 framework-disallowed) |
 | Protected paths           | Orchestrator (tool)  | `writeFile` rejects writes to protected paths    |
 | File extensions           | Orchestrator (tool)  | `writeFile` rejects writes to disallowed extensions |
 | Timeout                   | Orchestrator         | Process-level kill after configured time          |
