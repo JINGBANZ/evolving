@@ -13,7 +13,7 @@ A CLI tool that runs a fixed **Scout → Worker → Gatekeeper** pipeline in a l
 ```
 CLAUDE.md         You are here. Project identity + universal rules.
 README.md         Public-facing project description.
-LICENSE           MIT.
+LICENSE           Apache-2.0.
 src/              Implementation.
   cli.ts          CLI entry point.
   agent-runtime/  Agent runtime primitives (prompts, toolset, history, loop detector, crash learnings).
