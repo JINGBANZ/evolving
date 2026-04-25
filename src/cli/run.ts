@@ -117,20 +117,25 @@ export async function runCommand(
 
   // Signal handlers — capture the current cycle's checkpoint so SIGINT can
   // reset to it. The closure reads `currentCheckpoint` by reference; we
-  // refresh that variable at the top of every cycle.
-  let currentCheckpoint: string | null = null;
+  // initialize it *before* the loop opens and refresh it at the top of
+  // every iteration so a signal fired during `loadHistory` (between
+  // iterations) still has a valid hash to reset to.
+  let currentCheckpoint = await getCurrentCommitHash(opts.cwd);
   let interrupted = false;
+  let signalFiring = false;
   const installSignals = io.installSignalHandlers ?? defaultInstallSignalHandlers;
   const removeSignals = installSignals({
     async onSignal(signal) {
+      // Re-entrancy guard: an impatient second Ctrl-C would otherwise race
+      // a second `git reset --hard` against the first, mid-flight.
+      if (signalFiring) return;
+      signalFiring = true;
       interrupted = true;
       io.print(`received ${signal}; resetting and releasing lock`);
-      if (currentCheckpoint) {
-        try {
-          await resetToCommit(opts.cwd, currentCheckpoint);
-        } catch (err) {
-          io.print(`reset failed: ${(err as Error).message}`);
-        }
+      try {
+        await resetToCommit(opts.cwd, currentCheckpoint);
+      } catch (err) {
+        io.print(`reset failed: ${(err as Error).message}`);
       }
       await releaseLock(paths.lockPath);
     },
@@ -152,7 +157,11 @@ export async function runCommand(
 
   try {
     while (!interrupted) {
-      const { entries: history } = await loadHistory(paths.logPath);
+      const loaded = await loadHistory(paths.logPath);
+      const history = loaded.entries;
+      if (loaded.malformedSkipped > 0) {
+        io.print(`history: skipped ${loaded.malformedSkipped} malformed line(s)`);
+      }
       const cycleNumber = (history[history.length - 1]?.cycle ?? 0) + 1;
 
       currentCheckpoint = await getCurrentCommitHash(opts.cwd);
@@ -202,8 +211,12 @@ export async function runCommand(
     }
     if (exit.kind === "ok") exit = { kind: "ok", cyclesRan };
   } finally {
-    removeSignals();
+    // Order matters: release the lock BEFORE removing the signal handlers.
+    // If a SIGINT fires in the gap between `removeSignals()` and the OS
+    // delivering the default exit, no handler runs and the lock stays
+    // behind. Releasing first means the lock is gone in either case.
     await releaseLock(paths.lockPath);
+    removeSignals();
   }
 
   return exit;
@@ -249,7 +262,10 @@ function formatCycleSummary(entry: {
 
 function defaultInstallSignalHandlers(handlers: SignalHandlers): () => void {
   const onSignal = (signal: NodeJS.Signals) => {
-    void handlers.onSignal(signal).then(() => process.exit(130));
+    // `.finally` (not `.then`) so the process always exits with 130 even
+    // if the cleanup path throws — otherwise an EACCES on `releaseLock`
+    // would leave the process hanging in the signal handler.
+    handlers.onSignal(signal).finally(() => process.exit(130));
   };
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);

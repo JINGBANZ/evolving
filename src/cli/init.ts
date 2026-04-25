@@ -127,7 +127,31 @@ export async function initCommand(
   await ensureGitignore(opts.cwd);
   io.print("ensured .gitignore entries");
 
+  // 5. Commit the scaffold per spec §11 step 6 — leaving the working tree
+  // dirty would make the very next `evolving run` abort with `dirty-tree`.
+  // Path-scoped add: only the files init actually wrote, never `-A`.
+  try {
+    await commitScaffold(opts.cwd, paths.promptsDir);
+    io.print("committed scaffold");
+  } catch (err) {
+    return { kind: "git-error", reason: (err as Error).message };
+  }
+
   return { kind: "ok", tag, branch };
+}
+
+async function commitScaffold(cwd: string, promptsDir: string): Promise<void> {
+  // Stage only the things init touches: config, .gitignore, and the prompts dir.
+  // Use git's relative-path expectations (no leading slash). `promptsDir` is
+  // already absolute; pass the repo-relative form.
+  const relPrompts = promptsDir.startsWith(cwd)
+    ? promptsDir.slice(cwd.length).replace(/^\/+/, "")
+    : promptsDir;
+  await runGit(cwd, ["add", "evolving.config.json", ".gitignore", relPrompts]);
+  // If nothing was staged (re-init on a clean tree), don't try to commit.
+  const status = await runGit(cwd, ["status", "--porcelain", "--untracked-files=no"]);
+  if (status.trim().length === 0) return;
+  await runGit(cwd, ["commit", "-q", "-m", "evolving: scaffold"]);
 }
 
 async function ensureBranch(cwd: string, branch: string): Promise<void> {

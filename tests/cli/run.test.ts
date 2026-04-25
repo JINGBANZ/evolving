@@ -260,4 +260,109 @@ describe("runCommand — lockfile contention", () => {
       expect(r.kind).toBe("lock-held");
     });
   });
+
+  test("recovers a stale lock (dead PID) with a warning and proceeds", async () => {
+    await withInitedRepo(async (cwd) => {
+      // PID 99999999 is very-likely-dead on any reasonable system.
+      const lockPath = join(cwd, ".evolving/lock");
+      runSync(cwd, "mkdir", ["-p", join(cwd, ".evolving")]);
+      writeFileSync(
+        lockPath,
+        `${JSON.stringify({ pid: 99_999_999, startedAt: "x", tag: "main" })}\n`,
+      );
+      const { io, lines } = captureIO();
+      const r = await runCommand(
+        { cwd, once: true },
+        {
+          print: io.print,
+          runtimeFactory: fakeIdleRuntime,
+          installSignalHandlers: noopSignals,
+        },
+      );
+      expect(r.kind).toBe("ok");
+      expect(lines.some((l) => l.includes("stale lockfile"))).toBe(true);
+    });
+  });
+});
+
+describe("runCommand — signal handling", () => {
+  test("SIGINT mid-run resets to checkpoint, releases lock, and stops the loop", async () => {
+    await withInitedRepo(async (cwd) => {
+      let captured: { onSignal: (s: NodeJS.Signals) => Promise<void> } | null = null;
+      const installSignals = (h: { onSignal: (s: NodeJS.Signals) => Promise<void> }) => {
+        captured = h;
+        return () => {};
+      };
+
+      // Runtime returns idle. We fire SIGINT after the first cycle, before
+      // the loop reads history for the next iteration. The handler resets
+      // (no-op since the cycle was idle) and releases the lock; the loop
+      // observes `interrupted` and exits cleanly.
+      const runtime: AgentRuntime = {
+        async run(_opts: AgentRunOptions): Promise<AgentResult> {
+          // Fire the signal during the first agent call — the cycle is
+          // already past `getCurrentCommitHash`, so currentCheckpoint is set.
+          if (captured) {
+            // Schedule the handler to run after this microtask resolves so
+            // the cycle's state is fully wired before the reset attempt.
+            setImmediate(() => {
+              if (captured) void captured.onSignal("SIGINT");
+            });
+          }
+          return {
+            output: JSON.stringify(idleScout),
+            tokensUsed: 100,
+            durationMs: 50,
+            status: "ok",
+          };
+        },
+      };
+
+      const { io } = captureIO();
+      const r = await runCommand(
+        { cwd },
+        { print: io.print, runtimeFactory: () => runtime, installSignalHandlers: installSignals },
+      );
+      // The loop ran one cycle, the SIGINT handler set `interrupted`, and the
+      // next iteration check exited the while.
+      expect(r.kind).toBe("ok");
+      // Lock file was released by the handler (and again by `finally`).
+      expect(existsSync(join(cwd, ".evolving/lock"))).toBe(false);
+    });
+  });
+
+  test("re-entrant signal: a second SIGINT does not race a second reset", async () => {
+    await withInitedRepo(async (cwd) => {
+      let captured: { onSignal: (s: NodeJS.Signals) => Promise<void> } | null = null;
+      const installSignals = (h: { onSignal: (s: NodeJS.Signals) => Promise<void> }) => {
+        captured = h;
+        return () => {};
+      };
+      const runtime: AgentRuntime = {
+        async run(_opts: AgentRunOptions): Promise<AgentResult> {
+          if (captured) {
+            // Fire SIGINT twice in quick succession.
+            void captured.onSignal("SIGINT");
+            void captured.onSignal("SIGINT");
+          }
+          return {
+            output: JSON.stringify(idleScout),
+            tokensUsed: 100,
+            durationMs: 50,
+            status: "ok",
+          };
+        },
+      };
+      const { io, lines } = captureIO();
+      const r = await runCommand(
+        { cwd },
+        { print: io.print, runtimeFactory: () => runtime, installSignalHandlers: installSignals },
+      );
+      expect(r.kind).toBe("ok");
+      // Only one "received SIGINT" message — the re-entrancy guard tripped
+      // on the second invocation.
+      const received = lines.filter((l) => l.includes("received SIGINT"));
+      expect(received).toHaveLength(1);
+    });
+  });
 });

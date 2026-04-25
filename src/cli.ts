@@ -60,8 +60,15 @@ const dispatch = async () => {
           console.error(`run aborted: ${r.reason}`);
           process.exit(1);
           return;
+        default: {
+          // Exhaustiveness: a new RunCommandExit kind that isn't handled
+          // above gets caught at compile time + crashes loudly at runtime.
+          const _exhaustive: never = r;
+          console.error(`run produced an unrecognized exit kind: ${JSON.stringify(_exhaustive)}`);
+          process.exit(1);
+          return;
+        }
       }
-      return;
     }
     default:
       console.error(`evolving: '${command}' is not implemented yet.`);
