@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 
 import { createRequire } from "node:module";
+import { initCommand } from "./cli/init.js";
+import { runCommand } from "./cli/run.js";
 
 const { version: VERSION } = createRequire(import.meta.url)("../package.json") as {
   version: string;
@@ -20,9 +22,64 @@ if (command === "--version" || command === "-v") {
   process.exit(0);
 }
 
-console.error(`evolving: '${command}' is not implemented yet.`);
-console.error(`Early preview release — see ${REPO} for design and status.`);
-process.exit(1);
+const restArgs = args.slice(1);
+const tag = readFlagValue(restArgs, "--tag");
+const once = restArgs.includes("--once");
+const reinit = restArgs.includes("--reinit");
+const io = { print: (line: string) => console.log(line) };
+
+const cwd = process.cwd();
+
+const dispatch = async () => {
+  switch (command) {
+    case "init": {
+      const r = await initCommand({ cwd, tag, reinit }, io);
+      if (r.kind === "ok") {
+        io.print(`init complete: tag=${r.tag} branch=${r.branch}`);
+        process.exit(0);
+      }
+      console.error(`init failed: ${r.reason}`);
+      process.exit(1);
+      return;
+    }
+    case "run": {
+      const r = await runCommand({ cwd, tag, once }, io);
+      switch (r.kind) {
+        case "ok":
+          io.print(`run complete: ${r.cyclesRan} cycle(s)`);
+          process.exit(0);
+          return;
+        case "stopped":
+          io.print(`stopped after ${r.cyclesRan} cycle(s): ${r.reason}`);
+          process.exit(0);
+          return;
+        case "lock-held":
+        case "branch-error":
+        case "dirty-tree":
+        case "config-error":
+          console.error(`run aborted: ${r.reason}`);
+          process.exit(1);
+          return;
+      }
+      return;
+    }
+    default:
+      console.error(`evolving: '${command}' is not implemented yet.`);
+      console.error(`Early preview release — see ${REPO} for design and status.`);
+      process.exit(1);
+  }
+};
+
+dispatch().catch((err: unknown) => {
+  console.error(`unexpected error: ${err instanceof Error ? err.message : String(err)}`);
+  process.exit(1);
+});
+
+function readFlagValue(arr: string[], flag: string): string | undefined {
+  const i = arr.indexOf(flag);
+  if (i === -1) return undefined;
+  return arr[i + 1];
+}
 
 function printHelp(): void {
   process.stdout.write(
@@ -30,13 +87,19 @@ function printHelp(): void {
       `\n` +
       `Autonomously iterate on a codebase with a Scout -> Worker -> Gatekeeper loop.\n` +
       `\n` +
-      `Under construction. See ${REPO} for design and status.\n` +
+      `Commands:\n` +
+      `  evolving init [--tag <name>] [--reinit]\n` +
+      `      Scaffold config + prompts on the evolving/<tag> branch (default: main).\n` +
+      `      --reinit overwrites evolving.config.json; prompt files are always preserved.\n` +
       `\n` +
-      `Planned commands:\n` +
-      `  evolving init          scaffold config and branch\n` +
-      `  evolving run           run the cycle loop\n` +
+      `  evolving run [--tag <name>] [--once]\n` +
+      `      Run the cycle loop. --once exits after one cycle.\n` +
+      `\n` +
+      `Planned commands (not yet wired):\n` +
       `  evolving history       show per-cycle outcomes\n` +
       `  evolving retrospect    analyze recent cycles, propose prompt edits\n` +
-      `  evolving merge         merge evolving branch back into main\n`,
+      `  evolving merge         merge evolving branch back into main\n` +
+      `\n` +
+      `See ${REPO} for design and status.\n`,
   );
 }

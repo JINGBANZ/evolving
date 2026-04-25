@@ -88,6 +88,13 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 
 - `src/orchestrator/run-cycle.ts` (`runCycle(deps) → CycleEntry`) — wires every primitive per spec §6. Captures the git checkpoint, runs baseline tests + scalar metrics + built-in LOC, injects the coverage-gating constraint into the Scout's input when below threshold, runs Scout → Worker → post-work tests + metrics → diff classifier → Gatekeeper, and resolves into one of `keep`/`discard`/`crash`/`idle`. Discard and crash branches reset to the checkpoint via `git reset --hard` (untracked files survive — see `git/checkpoint.ts`). Cumulative `safety.maxTokensPerCycle` enforcement runs after each agent phase. The function is pure-ish: it returns the assembled `CycleEntry` and does no log-writing or signal handling — those are caller (CLI) concerns. Built-in LOC is packed into `metrics.loc` as an observational scalar (no direction); the entry is omitted entirely when neither tokei nor cloc is on PATH.
 
+### CLI commands (`init`, `run`)
+
+- `src/persistence/load-history.ts` (`loadHistory(logPath) → { entries, malformedSkipped }`) — reader counterpart to `appendCycleEntry`. Loads every well-formed `CycleEntry` from `evolving.log.jsonl`; missing file is the first-run case (returns empty); malformed JSON / Zod-invalid lines are counted but never abort the load.
+- `src/cli/init.ts` (`initCommand(opts, io)`) — non-interactive `evolving init` per spec §11. Writes a default `evolving.config.json` (skipped if present, overwritten with `--reinit`), creates / switches to the `evolving/<tag>` branch, scaffolds `.evolving/prompts/*.md` (or `.evolving/<tag>/prompts/*.md` for non-default tags) without overwriting existing files, and ensures `.gitignore` contains the evolving block. Idempotent: re-running on an initialized repo only touches what's missing.
+- `src/cli/run.ts` (`runCommand(opts, io) → RunCommandExit`) — outer loop the CLI invokes. Pre-flights branch + clean tree, acquires the lockfile, installs SIGINT/SIGTERM handlers (reset cycle-checkpoint + release lock), then drives `runCycle` repeatedly. Reloads history between cycles, persists each `CycleEntry` via `appendCycleEntry`, and enforces `safety.maxCyclesWithoutProgress` + `safety.maxTotalTokens` between cycles. Discriminated `RunCommandExit` returns one of `ok | stopped | lock-held | branch-error | dirty-tree | config-error`. Test seams: `runtimeFactory`, `installSignalHandlers`, `print` — tests drive multi-cycle runs without spawning Claude Code or polluting `process` listeners.
+- `src/cli.ts` — entry point. Dispatches `init`, `run` (with `--tag`, `--once`, `--reinit`); other commands return the "not yet implemented" stub with help text linking to the README.
+
 ### Git plumbing primitives
 
 - `src/git/run-git.ts` (`runGit(cwd, args) → Promise<string>`; `GitError` with `args` + `exitCode`) — shared subprocess helper. `--no-optional-locks` keeps these calls from deadlocking with concurrent user-side git operations.
@@ -132,18 +139,16 @@ Order is roughly the next chunks we'd take in, but not strict — pick what unbl
 - Lockfile signal-handler integration (SIGINT/SIGTERM → git reset + release) — primitives are built (`src/persistence/lockfile.ts`, `src/git/checkpoint.ts`); the run-once / run-loop entry point in the CLI wires them. [spec §9](./specification.md#9-concurrency--locking)
 - Multi-cycle outer loop with `safety.maxCyclesWithoutProgress`, lifetime token cap, history reload between cycles — also a CLI concern.
 
-### CLI commands beyond stub
+### CLI commands not yet wired
 
-- `init` (interactive setup, branch creation, prompt scaffolding) — [spec §11](./specification.md#11-init-phase-details)
-- `run` (cycle loop entry; `--once` flag)
 - `history` (table + sparklines) — [spec §12](./specification.md#12-evolving-history-output)
 - `retrospect` (off-pipeline Retrospector + markdown render) — [spec §13](./specification.md#13-evolving-retrospect-flow)
 - `merge` (interactive merge to user's main branch) — [architecture.md §9](./architecture.md#9-cli-interface--onboarding)
-
+- `init` interactive prompts. v1 writes a default config template; the user edits `evolving.config.json` after init. Interactive goal/boundary prompts can come later.
 
 ### End-to-end tests
 
-- Real-CLI, real-git, single-cycle smoke run — none yet.
+- The cycle-loop and run-command tests exercise real `git` against a temp repo; the agent runtime is the only mocked dependency. A full "real Claude Code subprocess" smoke run is not yet wired.
 
 ---
 
