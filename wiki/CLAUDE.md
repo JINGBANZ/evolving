@@ -90,7 +90,12 @@ Do these in order. Do them in the same branch as the chunk's code, not in a foll
 4. **If a new page was added or removed, update [`index.md`](./index.md)** (per Convention #4).
 5. **Discard intermediate scratch docs.** Anything under `docs/superpowers/`, `docs/plans/`, brainstorm files, or other ignored scratch (per the root `CLAUDE.md` working rule "intermediate docs are scratch") gets deleted from the working tree. Their durable content has already been promoted by steps 1–4.
 6. **Resolve cross-reference drift.** Search the touched pages for links and confirm each target still exists. A broken `./decisions/00X-foo.md` reference is the most common rot signal.
-7. **Sanity-check `src/` ↔ wiki agreement.** For each module the chunk touched, the wiki section that describes it should be readable as a description of the code that's actually there. If you find a divergence you don't have time to fix, write it down at the bottom of `status.md` under "Known drift" — never silently leave the wiki saying one thing and the code saying another.
+7. **Sweep for drift — any duplicate fact, anywhere.** Drift isn't only `src/` ↔ wiki; it's any place where the same fact lives in two locations and one can rot independently of the other. Three classes to check at chunk close:
+    - **`src/` ↔ wiki.** For each module the chunk touched, the wiki section that describes it should be readable as a description of the code that's actually there.
+    - **Intra-`src/`.** A constant in one file that mirrors a value in another file (e.g. a hardcoded version in CLI code that mirrors `package.json`); a type definition copy-pasted instead of imported. Single-source-of-truth or import; never both.
+    - **`src/` ↔ config.** Constants in code that mirror values in `package.json`, `tsconfig.json`, `biome.json`, `bunfig.toml`, etc. The config is canonical; code reads from it.
+
+    If you find a divergence you don't have time to fix, write it down at the bottom of `status.md` under "Known drift" — never silently leave two facts disagreeing.
 
 A chunk is not complete until this checklist is. If a fresh agent picking up the project tomorrow couldn't reconstruct what's built, what isn't, and where to start next from `index.md` + `status.md` + the touched core pages, the chunk is unfinished — regardless of whether the code is merged.
 
