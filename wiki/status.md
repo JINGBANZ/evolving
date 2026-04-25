@@ -76,6 +76,13 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 
 - `src/orchestrator/metrics-runner.ts` (`runMetrics(opts) → MetricSnapshot`; `mergeScalarStats(baseline, postWork, metrics) → ScalarStats`) — spawns each configured metric command at baseline + post-work, parses numeric stdout, records `null` on failure, non-numeric output, compound rejection, timeout, or skip via `sampleEveryNCycles`. Compound rejection reuses `validateCommand` with `[entry.command]` as the implicit single-entry allowlist (per spec §10 line 513). Merge step computes the `improved` flag from the configured `direction`; observational metrics (no direction) get `improved: null` per spec §5.
 
+### Git plumbing primitives
+
+- `src/git/run-git.ts` (`runGit(cwd, args) → Promise<string>`; `GitError` with `args` + `exitCode`) — shared subprocess helper. `--no-optional-locks` keeps these calls from deadlocking with concurrent user-side git operations.
+- `src/git/checkpoint.ts` (`getCurrentCommitHash`, `resetToCommit`) — captures HEAD at cycle start; `resetToCommit` runs `git reset --hard <hash>` and **deliberately does not** call `git clean -fd`, so untracked user files survive a discard/crash per spec §6.
+- `src/git/branch.ts` (`getCurrentBranch`, `verifyOnBranch`, `isCleanWorkingTree`, `BranchSafetyError`) — branch-safety guards for the orchestrator. `verifyOnBranch` is a sharp pre-/post-phase check; `isCleanWorkingTree` is the startup gate.
+- `src/git/diff-summary.ts` refactored to consume `runGit` from the shared module — three callers now share one helper.
+
 ### Agent runtime (partial)
 
 - `src/agent/loop-detector.ts` (loop-detector primitive) → [ADR 007](./decisions/007-defer-streaming-and-loop-detector.md)
@@ -110,8 +117,7 @@ Order is roughly the next chunks we'd take in, but not strict — pick what unbl
 
 ### Orchestrator
 
-- Cycle loop (`runCycle`) — [spec §6](./specification.md#6-orchestrator-pseudocode)
-- Checkpoint + git reset on discard/crash — [spec §6](./specification.md#6-orchestrator-pseudocode)
+- Cycle loop (`runCycle`) — [spec §6](./specification.md#6-orchestrator-pseudocode). Git checkpoint + reset primitives are built (`src/git/checkpoint.ts`); the cycle loop wires them.
 - Lockfile signal-handler integration (SIGINT/SIGTERM → git reset + release) — primitives are built; the orchestrator wires them. [spec §9](./specification.md#9-concurrency--locking)
 
 _(persistence shipped in chunk 6 — see "Built → Persistence" above)_

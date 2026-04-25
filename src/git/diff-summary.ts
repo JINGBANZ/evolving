@@ -1,35 +1,11 @@
-import { spawn } from "node:child_process";
 import type { GitDiffFile, GitDiffSummary } from "../diff-classifier/index.js";
 import { isTestFile } from "../diff-classifier/is-test-file.js";
+import { runGit } from "./run-git.js";
 
 export interface GetGitDiffSummaryOptions {
   cwd: string;
   ref: string;
   testFilePatterns: readonly string[];
-}
-
-// `--no-optional-locks` keeps these read-only diff calls from acquiring locks
-// that could deadlock with a concurrent `git` operation in the same repo
-// (e.g. user-initiated commit/pull while the orchestrator is mid-cycle).
-const SAFE_FLAGS = ["--no-optional-locks"];
-
-function runGit(cwd: string, args: string[]): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const child = spawn("git", [...SAFE_FLAGS, ...args], { cwd });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (d) => {
-      stdout += d.toString();
-    });
-    child.stderr.on("data", (d) => {
-      stderr += d.toString();
-    });
-    child.on("error", reject);
-    child.on("close", (code) => {
-      if (code === 0) resolve(stdout);
-      else reject(new Error(`git ${args.join(" ")} exited ${code}: ${stderr}`));
-    });
-  });
 }
 
 interface NumstatRow {
