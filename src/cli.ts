@@ -1,6 +1,17 @@
 #!/usr/bin/env node
 
-const VERSION = "0.0.1";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+// Read version from package.json — single source of truth. Resolves to the
+// project root in dev (src/cli.ts → src/..) and to the package root when
+// installed (dist/cli.js → dist/..), both of which contain package.json.
+const here = dirname(fileURLToPath(import.meta.url));
+const pkg = JSON.parse(readFileSync(join(here, "..", "package.json"), "utf8")) as {
+  version: string;
+};
+const VERSION = pkg.version;
 const REPO = "https://github.com/JINGBANZ/evolving";
 
 const args = process.argv.slice(2);
