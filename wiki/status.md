@@ -39,11 +39,14 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 - `src/tool/head-limit.ts` (`applyHeadLimit` — head-limit + `wasTruncated` flag) → [spec §3 tool layer table](./specification.md#tool-layer-contract)
 - `src/tool/truncate-command-output.ts` (`truncateCommandOutput` — head + marker + spill) → [spec §3 tool layer table](./specification.md#tool-layer-contract)
 - `src/tool/path-scope.ts` (`resolveInsideCwd` — lexical + symlink-aware cwd-scope check; layer-1 invariant from spec §10) → [spec §10 enforcement model](./specification.md#enforcement-model), [ADR 010](./decisions/010-symlink-aware-path-scope.md)
+- `src/tool/mutation-policy.ts` (`checkMutationPath` — shared write/delete validator: cwd-scope, `.git/` layer-1 block, protected paths, allowed extensions) → [spec §10 enforcement model](./specification.md#enforcement-model)
 - `src/tool/validate-command.ts` (`validateCommand` — pure compound + allowlist gate; `tokenizeCommand` — quote-aware argv splitter) → [spec §3 tool permissions](./specification.md#3-tool-permissions-per-agent), [spec §10 enforcement model](./specification.md#enforcement-model)
 - `src/tool/read-file.ts` (`readFile` — line-based pagination, cwd-scoped) → [spec §3 tool layer table](./specification.md#tool-layer-contract)
 - `src/tool/list-files.ts` (`listFiles` — single-level head-limited directory listing, cwd-scoped) → [spec §3 tool layer table](./specification.md#tool-layer-contract)
 - `src/tool/run-command.ts` (`createRunCommand` factory — closure over allowlist + timeout; `shell: false` execution; head+marker+spill output truncation) → [spec §3 tool layer table](./specification.md#tool-layer-contract)
 - `src/tool/search-files.ts` (`searchFiles` — ripgrep wrapper; head-limited matches with `wasTruncated`; cwd-scoped) → [spec §3 tool layer table](./specification.md#tool-layer-contract)
+- `src/tool/write-file.ts` (`createWriteFile` factory — runs through `checkMutationPath`, creates parent dirs, returns byte count) → [spec §3 tool permissions](./specification.md#3-tool-permissions-per-agent)
+- `src/tool/delete-file.ts` (`createDeleteFile` factory — same path checks as write minus the extension allowlist; only constructed when `boundaries.allowDelete: true`) → [spec §10 enforcement model](./specification.md#enforcement-model)
 
 ### Agent runtime (partial)
 
@@ -71,10 +74,10 @@ Order is roughly the next chunks we'd take in, but not strict — pick what unbl
 
 ### Tool implementations and in-process MCP server
 
-- `writeFile`, `readLog`, `deleteFile` — [spec §3](./specification.md#3-tool-permissions-per-agent)
+- `readLog` (Retrospector-only; window-size cap enforced inside the tool, not by prompt) — [spec §3](./specification.md#3-tool-permissions-per-agent)
 - In-process MCP server that exposes the tools to the runtime — [ADR 006](./decisions/006-runtime-adapter.md)
-- Boundary enforcement still pending for `writeFile`: protected paths, file extensions — [spec §10 enforcement model](./specification.md#enforcement-model). (Command allowlist + compound-command rejection are already done in `src/tool/validate-command.ts`.)
 - Orchestrator-side `allowedCommands` aggregation — when wiring `createRunCommand`, the orchestrator must merge `boundaries.allowedCommands` + `[testing.command]` + `metrics[*].command` into a single allowlist before constructing the tool. Spec §3 line 188 + §10 line 512 require both the test command and metric commands to flow through the same gate.
+- Orchestrator-side `allowDelete` gating — `createDeleteFile` is only constructed and added to the Worker's toolset when `boundaries.allowDelete: true`. Per spec §10's `allowDelete` enforcement.
 
 ### `claude-cli` runtime adapter
 

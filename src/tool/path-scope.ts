@@ -28,14 +28,19 @@ export async function resolveInsideCwd(inputPath: string, cwd: string): Promise<
     return { ok: false, error: outsideMsg(inputPath) };
   }
 
+  // realpath cwd up front so both branches (entity exists / doesn't) can
+  // anchor to the canonical form. macOS's /var → /private/var symlink would
+  // otherwise leave non-existent paths lexical and existing ones realpath'd —
+  // an asymmetry that breaks downstream callers using `relative()`.
+  const cwdReal = await realpath(cwdLexical).catch(() => cwdLexical);
+
   let real: string;
   try {
     real = await realpath(absoluteLexical);
   } catch {
-    return { ok: true, absolute: absoluteLexical };
+    return { ok: true, absolute: resolve(cwdReal, inputPath) };
   }
 
-  const cwdReal = await realpath(cwdLexical).catch(() => cwdLexical);
   if (!isPrefixed(real, cwdReal)) {
     return { ok: false, error: outsideMsg(inputPath) };
   }
