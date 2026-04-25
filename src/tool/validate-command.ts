@@ -3,8 +3,12 @@
  *
  *   1. Compound operators are always rejected (layer-1 framework-disallowed
  *      per `wiki/specification.md` §10 — never overridable by config).
- *   2. The command must appear verbatim in the caller-supplied allowlist
- *      (exact match, not prefix or pattern).
+ *   2. The command must appear **byte-for-byte** in the caller-supplied
+ *      allowlist (exact match, not prefix or pattern). This includes any
+ *      quote characters: an allowlist entry of `git commit -m "ok"` is a
+ *      different string from `git commit -m ok` — the agent must send the
+ *      former exactly. `tokenizeCommand` below strips quotes for argv use,
+ *      but the *match* runs against the raw string the agent submitted.
  *
  * Used by:
  *   - the `runCommand` tool exposed to the Worker;

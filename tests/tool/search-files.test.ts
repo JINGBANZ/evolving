@@ -98,6 +98,15 @@ describe("searchFiles tool", () => {
     });
   });
 
+  test("returns isError when rg fails on a malformed pattern", async () => {
+    await withTempDir(async (cwd) => {
+      // `(?` is an unclosed group — ripgrep returns a regex-compile error.
+      const r = await searchFiles.execute({ pattern: "(?" }, { cwd });
+      expect(r.isError).toBe(true);
+      expect(r.data).toContain("rg exited");
+    });
+  });
+
   test("input schema rejects empty pattern and non-positive limit", () => {
     expect(searchFiles.inputSchema.safeParse({ pattern: "" }).success).toBe(false);
     expect(searchFiles.inputSchema.safeParse({ pattern: "x", limit: 0 }).success).toBe(false);

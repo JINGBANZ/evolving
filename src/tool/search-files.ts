@@ -114,6 +114,12 @@ function runRipgrep(args: string[], cwd: string, limit: number): Promise<Ripgrep
       // rg exits 0 on matches, 1 on no matches, 2 on error. Early-kill via
       // SIGTERM produces a non-zero exit too — treat that as success when we
       // already collected our limit.
+      //
+      // Trade-off: if rg encounters a legitimate error (e.g. malformed UTF-8)
+      // *after* we've already SIGTERM'd it, we'll mask the error and report
+      // success with whatever matches we did collect. Acceptable because the
+      // matches we have are real, and the alternative — propagating an error
+      // for a search that succeeded enough — is worse for the agent.
       if (code === 0 || code === 1 || killed) {
         resolve({ kind: "ok", matches, wasTruncated });
       } else {

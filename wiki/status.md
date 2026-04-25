@@ -74,6 +74,7 @@ Order is roughly the next chunks we'd take in, but not strict — pick what unbl
 - `writeFile`, `readLog`, `deleteFile` — [spec §3](./specification.md#3-tool-permissions-per-agent)
 - In-process MCP server that exposes the tools to the runtime — [ADR 006](./decisions/006-runtime-adapter.md)
 - Boundary enforcement still pending for `writeFile`: protected paths, file extensions — [spec §10 enforcement model](./specification.md#enforcement-model). (Command allowlist + compound-command rejection are already done in `src/tool/validate-command.ts`.)
+- Orchestrator-side `allowedCommands` aggregation — when wiring `createRunCommand`, the orchestrator must merge `boundaries.allowedCommands` + `[testing.command]` + `metrics[*].command` into a single allowlist before constructing the tool. Spec §3 line 188 + §10 line 512 require both the test command and metric commands to flow through the same gate.
 
 ### `claude-cli` runtime adapter
 
