@@ -53,18 +53,14 @@ const dispatch = async () => {
       const r = await mergeCommand({ cwd, tag, into }, io);
       switch (r.kind) {
         case "ok":
-          process.exit(0);
-          return;
         case "aborted":
           process.exit(0);
           return;
         case "branch-error":
         case "dirty-tree":
-          process.exit(1);
-          return;
-        case "conflict":
-          // Non-zero so scripts notice; the conflict markers remain in the
-          // tree for the user to resolve.
+        case "merge-failed":
+          // Non-zero so scripts notice; for `merge-failed` the conflict
+          // markers (or hook rejection) stay in place for the user.
           process.exit(1);
           return;
         default: {

@@ -19,6 +19,7 @@
  */
 
 import { createInterface } from "node:readline/promises";
+import { getCurrentBranch } from "../git/branch.js";
 import { GitError, runGit } from "../git/run-git.js";
 import { DEFAULT_TAG } from "../persistence/tag-paths.js";
 
@@ -44,7 +45,9 @@ export type MergeCommandExit =
   | { kind: "aborted" }
   | { kind: "branch-error"; reason: string }
   | { kind: "dirty-tree"; reason: string }
-  | { kind: "conflict"; reason: string };
+  /** `git merge` failed. Inspect `unmergedPaths` to distinguish a real
+   *  conflict (true) from another failure mode like a hook rejection (false). */
+  | { kind: "merge-failed"; reason: string; unmergedPaths: boolean };
 
 export async function mergeCommand(
   opts: MergeCommandOptions,
@@ -67,6 +70,16 @@ export async function mergeCommand(
     io.print(`merge aborted: ${reason}`);
     return { kind: "branch-error", reason };
   }
+  // Pre-flight: detached HEAD is treated like a branch problem — the user
+  // isn't on any branch, so they should resolve their own state before we
+  // start touching refs.
+  try {
+    await getCurrentBranch(opts.cwd);
+  } catch {
+    const reason = "HEAD is detached — checkout a branch before merging";
+    io.print(`merge aborted: ${reason}`);
+    return { kind: "branch-error", reason };
+  }
   // Pre-flight: working tree clean. (Important — a branch switch with dirty
   // changes would either be blocked by git or carry the changes across, both
   // of which surprise the user.)
@@ -77,22 +90,24 @@ export async function mergeCommand(
     return { kind: "dirty-tree", reason };
   }
 
-  // Show summary: what's being merged.
+  // Show summary: what's being merged. The summary calls run on whatever the
+  // user's history happens to be — wrap defensively so an unreachable range
+  // (e.g. a brand-new repo) renders an empty summary instead of crashing the
+  // command.
   io.print(`Merging ${source} into ${target}.`);
 
-  const diffStat = await runGit(opts.cwd, ["diff", "--shortstat", `${target}..${source}`]);
-  const log = await runGit(opts.cwd, ["log", "--oneline", `${target}..${source}`]);
+  const diffStat = await safeSummary(opts.cwd, ["diff", "--shortstat", `${target}..${source}`]);
+  const log = await safeSummary(opts.cwd, ["log", "--oneline", `${target}..${source}`]);
   if (log.trim().length === 0) {
-    io.print("Already up to date — no commits on the source ahead of target.");
-    // Still try the merge; git will report up-to-date and exit 0.
-  } else {
+    io.print("Already up to date — nothing to merge.");
+    return { kind: "ok" };
+  }
+  io.print("");
+  io.print("Commits to merge:");
+  for (const line of log.trim().split("\n")) io.print(`  ${line}`);
+  if (diffStat.trim().length > 0) {
     io.print("");
-    io.print("Commits to merge:");
-    for (const line of log.trim().split("\n")) io.print(`  ${line}`);
-    if (diffStat.trim().length > 0) {
-      io.print("");
-      io.print(`Diff: ${diffStat.trim()}`);
-    }
+    io.print(`Diff: ${diffStat.trim()}`);
   }
 
   io.print("");
@@ -103,20 +118,42 @@ export async function mergeCommand(
   }
 
   // Switch to the target branch then merge. Both branches were verified to
-  // exist and the tree was verified clean in pre-flight, so the only realistic
-  // failure mode here is a merge conflict on `git merge`.
+  // exist and the tree was verified clean in pre-flight. If `git merge` exits
+  // non-zero we probe the index for unmerged paths so the user-visible
+  // message matches the actual failure mode (real conflict vs. hook /
+  // signing rejection — exit-code alone is unreliable for this).
   await runGit(opts.cwd, ["checkout", target]);
   try {
     await runGit(opts.cwd, ["merge", "--no-edit", source]);
   } catch (err) {
     if (!(err instanceof GitError)) throw err;
-    const message = err.message;
-    io.print(`Merge conflict — resolve files then \`git commit\`. ${message}`);
-    return { kind: "conflict", reason: message };
+    const unmergedPaths = await hasUnmergedPaths(opts.cwd);
+    if (unmergedPaths) {
+      io.print(`Merge conflict — resolve files then \`git commit\`. ${err.message}`);
+    } else {
+      io.print(`Merge failed without conflicts (e.g. hook or signing rejection): ${err.message}`);
+    }
+    return { kind: "merge-failed", reason: err.message, unmergedPaths };
   }
 
   io.print(`Merge complete: ${source} → ${target}.`);
   return { kind: "ok" };
+}
+
+async function hasUnmergedPaths(cwd: string): Promise<boolean> {
+  // `git ls-files -u` lists every path with stage > 0 — exactly the unmerged
+  // ones. Empty output ⇒ no conflict.
+  const out = await runGit(cwd, ["ls-files", "-u"]);
+  return out.trim().length > 0;
+}
+
+async function safeSummary(cwd: string, args: readonly string[]): Promise<string> {
+  try {
+    return await runGit(cwd, args);
+  } catch (err) {
+    if (err instanceof GitError) return "";
+    throw err;
+  }
 }
 
 async function branchExists(cwd: string, branch: string): Promise<boolean> {

@@ -117,7 +117,7 @@ describe("mergeCommand", () => {
     });
   });
 
-  test("merge conflict — leaves repo conflicted, returns conflict", async () => {
+  test("merge conflict — leaves repo conflicted, returns merge-failed with unmergedPaths", async () => {
     await withTempGitRepo(
       async (repoPath) => {
         writeFileSync(join(repoPath, "feature.ts"), "export const x = 1;\n");
@@ -136,7 +136,8 @@ describe("mergeCommand", () => {
       async (cwd) => {
         const { io, lines } = captureIO();
         const r = await mergeCommand({ cwd, confirm: yes }, io);
-        expect(r.kind).toBe("conflict");
+        expect(r.kind).toBe("merge-failed");
+        if (r.kind === "merge-failed") expect(r.unmergedPaths).toBe(true);
         // Currently on main with conflict markers in the index.
         expect(git(cwd, "branch", "--show-current")).toBe("main");
         const status = git(cwd, "status", "--porcelain");
@@ -165,6 +166,19 @@ describe("mergeCommand", () => {
         expect(git(cwd, "ls-files", "exp.ts")).toContain("exp.ts");
       },
     );
+  });
+
+  test("detached HEAD — refuses with branch-error", async () => {
+    await withTempGitRepo(setupEvolvingBranch, async (cwd) => {
+      // Detach HEAD by checking out the commit hash directly.
+      const hash = git(cwd, "rev-parse", "HEAD");
+      runSync(cwd, "git", ["checkout", "-q", "--detach", hash]);
+
+      const { io, lines } = captureIO();
+      const r = await mergeCommand({ cwd, confirm: yes }, io);
+      expect(r.kind).toBe("branch-error");
+      expect(lines.join("\n")).toMatch(/detached/i);
+    });
   });
 
   test("defaultConfirm returns true on `y`/`yes`, false otherwise", async () => {
