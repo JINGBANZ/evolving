@@ -18,6 +18,10 @@ const baseConfig = {
   metrics: {},
 };
 
+// These tests verify each dispatch branch constructs an AgentRuntime. They
+// intentionally do NOT verify which factory was called — the dispatch is short
+// enough that a swap is caught by code review, and adding a spy seam would
+// balloon the API of a 6-line helper.
 describe("runtimeFromConfig", () => {
   test("returns a Claude CLI runtime when backend is claude-cli", () => {
     const config: Config = {

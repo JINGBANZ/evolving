@@ -304,6 +304,11 @@ function aiSdkTotalTokens(usage: LanguageModelUsage): number {
  * Construct the right `AgentRuntime` for the configured backend. Called once
  * per `evolving run` invocation; the returned runtime is reused across every
  * cycle's three phases.
+ *
+ * Note: for `backend: "ai-sdk"`, construction does not validate
+ * `AI_GATEWAY_API_KEY` (or any provider creds). A missing key surfaces as a
+ * `cycle 1: crash` with the auth error in the log — caught by `runOnceAiSdk`'s
+ * try/catch around `generateText`.
  */
 export function runtimeFromConfig(config: Config): AgentRuntime {
   const r = config.runtime;
@@ -312,5 +317,12 @@ export function runtimeFromConfig(config: Config): AgentRuntime {
       return createClaudeCliRuntime();
     case "ai-sdk":
       return createAiSdkRuntime({ model: r.model, maxSteps: r.maxSteps });
+    default: {
+      // Exhaustiveness check — if a third backend lands in the schema and
+      // nobody updates this switch, TS fails compile here. Matches the
+      // `const _exhaustive: never` pattern used in `src/cli.ts`.
+      const _exhaustive: never = r;
+      throw new Error(`unknown runtime backend: ${JSON.stringify(_exhaustive)}`);
+    }
   }
 }
