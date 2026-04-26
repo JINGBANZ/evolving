@@ -1,0 +1,253 @@
+/**
+ * Pure renderer for `evolving history` per spec §12.
+ *
+ * Takes the cycle log and produces a transparency table + summary footer
+ * + sparklines. No I/O — the calling command loads the log and prints
+ * the returned string.
+ */
+
+import type { CycleEntry } from "../schema/log-entry.js";
+
+export interface RenderHistoryOptions {
+  /** Show every cycle. Overrides the default 50-cycle window. */
+  all?: boolean;
+  /** Filter to cycles with `cycle >= since`. Applied before the default window. */
+  since?: number;
+}
+
+const DEFAULT_WINDOW = 50;
+const SPARK_CHARS = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+const SPARK_WIDTH = 24;
+
+export function renderHistory(entries: CycleEntry[], opts: RenderHistoryOptions): string {
+  const filtered = filterEntries(entries, opts);
+  if (filtered.length === 0) return "no cycles yet — run `evolving run` to get started.\n";
+
+  const table = renderTable(filtered);
+  const footer = renderFooter(filtered);
+  const sparks = renderSparklines(filtered);
+
+  return [table, "", footer, "", sparks].join("\n");
+}
+
+function filterEntries(entries: CycleEntry[], opts: RenderHistoryOptions): CycleEntry[] {
+  let result = entries;
+  if (opts.since !== undefined) {
+    const cutoff = opts.since;
+    result = result.filter((e) => e.cycle >= cutoff);
+  }
+  if (!opts.all && result.length > DEFAULT_WINDOW) {
+    result = result.slice(-DEFAULT_WINDOW);
+  }
+  return result;
+}
+
+function renderTable(entries: CycleEntry[]): string {
+  const header = "Cycle  Status   Duration  Tokens  Coverage   Task";
+  const sep =
+    "-----  -------  --------  ------  --------   --------------------------------------------";
+  const rows = entries.map(renderRow);
+  return [header, sep, ...rows].join("\n");
+}
+
+function renderRow(entry: CycleEntry): string {
+  const cycle = String(entry.cycle).padStart(5, " ");
+  const status = entry.status.padEnd(7, " ");
+  const duration = formatDuration(entry.duration_s).padEnd(8, " ");
+  const tokens = formatTokens(totalTokens(entry)).padEnd(6, " ");
+  const coverage = renderCoverage(entry).padEnd(8, " ");
+  const task = renderTask(entry);
+  return `${cycle}  ${status}  ${duration}  ${tokens}  ${coverage}   ${task}`;
+}
+
+function totalTokens(e: CycleEntry): number {
+  return e.tokens.scout + e.tokens.worker + e.tokens.gatekeeper;
+}
+
+function formatDuration(seconds: number): string {
+  const total = Math.round(seconds);
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}m ${s}s`;
+}
+
+function formatTokens(n: number): string {
+  if (n < 1000) return String(n);
+  const k = n / 1000;
+  // Under 10k: keep one decimal for legibility (e.g. 4.5k), but drop a
+  // redundant `.0` (so 3000 → "3k", not "3.0k"). Whole k above that.
+  if (k >= 10) return `${Math.round(k)}k`;
+  const oneDecimal = k.toFixed(1);
+  return oneDecimal.endsWith(".0") ? `${oneDecimal.slice(0, -2)}k` : `${oneDecimal}k`;
+}
+
+function renderCoverage(e: CycleEntry): string {
+  const baseline = e.tests?.baseline?.coverage;
+  const postWork = e.tests?.postWork?.coverage;
+  switch (e.status) {
+    case "keep":
+    case "discard":
+      if (baseline === undefined || postWork === undefined) return "—";
+      return `${fmtCov(baseline)} → ${fmtCov(postWork)}`;
+    case "idle":
+      return baseline === undefined ? "—" : fmtCov(baseline);
+    case "crash":
+      return baseline === undefined ? "—" : fmtCov(baseline);
+  }
+}
+
+function fmtCov(n: number): string {
+  return Number.isInteger(n) ? String(n) : n.toFixed(1);
+}
+
+function renderTask(e: CycleEntry): string {
+  switch (e.status) {
+    case "keep":
+    case "discard":
+      return e.task;
+    case "idle":
+      return "—";
+    case "crash":
+      return `(${e.phase} phase: ${e.error})`;
+  }
+}
+
+function renderFooter(entries: CycleEntry[]): string {
+  const counts = { keep: 0, discard: 0, crash: 0, idle: 0 };
+  let totalDuration = 0;
+  let cumulativeTokens = 0;
+  for (const e of entries) {
+    counts[e.status]++;
+    totalDuration += e.duration_s;
+    cumulativeTokens += totalTokens(e);
+  }
+  // Spec §12: "keep rate 45%" with 9 keeps across 20 total cycles → keeps over
+  // every shown cycle, not just keep+discard.
+  const keepRatePct = entries.length === 0 ? 0 : Math.round((counts.keep / entries.length) * 100);
+  const avgDuration = formatDuration(totalDuration / entries.length);
+  const tokensFmt = formatTokens(cumulativeTokens);
+
+  const line1 =
+    `${entries.length} cycles shown · ` +
+    `keeps ${counts.keep} · discards ${counts.discard} · ` +
+    `crashes ${counts.crash} · idles ${counts.idle}`;
+  const line2 =
+    `keep rate ${keepRatePct}% · ` +
+    `avg duration ${avgDuration} · ` +
+    `cumulative tokens ${tokensFmt}`;
+
+  const trend = coverageTrend(entries);
+  const lines = [line1, line2];
+  if (trend) lines.push(trend);
+  return lines.join("\n");
+}
+
+function coverageTrend(entries: CycleEntry[]): string | null {
+  // First non-null coverage (baseline preferred over postWork) → last non-null
+  // (postWork preferred). If we can't bracket the window, omit the trend line.
+  let first: number | null = null;
+  let last: number | null = null;
+  for (const e of entries) {
+    const b = e.tests?.baseline?.coverage;
+    if (b !== undefined && first === null) first = b;
+  }
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (!e) continue;
+    const p = e.tests?.postWork?.coverage ?? e.tests?.baseline?.coverage;
+    if (p !== undefined) {
+      last = p;
+      break;
+    }
+  }
+  if (first === null || last === null) return null;
+  const delta = last - first;
+  const sign = delta >= 0 ? "+" : "";
+  return `coverage trend ${fmtCov(first)} → ${fmtCov(last)} (${sign}${fmtCov(delta)})`;
+}
+
+function renderSparklines(entries: CycleEntry[]): string {
+  const lines: string[] = [];
+
+  const coverageSeries = entries.map(
+    (e) => e.tests?.postWork?.coverage ?? e.tests?.baseline?.coverage ?? null,
+  );
+  if (coverageSeries.some((v) => v !== null)) {
+    lines.push(formatSparkline("coverage", coverageSeries));
+  }
+
+  const metricNames = collectMetricNames(entries);
+  for (const name of metricNames) {
+    const series = entries.map((e) => {
+      const m = e.metrics?.[name];
+      if (!m) return null;
+      return m.postWork ?? m.baseline ?? null;
+    });
+    lines.push(formatSparkline(name, series));
+  }
+
+  const keepSeries = entries.map((e) => (e.status === "keep" ? 1 : 0));
+  lines.push(formatSparkline("keep-rate", keepSeries));
+
+  const tokenSeries = entries.map(totalTokens);
+  lines.push(formatSparkline("tokens/cy", tokenSeries));
+
+  return lines.join("\n");
+}
+
+function collectMetricNames(entries: CycleEntry[]): string[] {
+  const seen = new Set<string>();
+  const order: string[] = [];
+  for (const e of entries) {
+    for (const name of Object.keys(e.metrics ?? {})) {
+      if (!seen.has(name)) {
+        seen.add(name);
+        order.push(name);
+      }
+    }
+  }
+  return order;
+}
+
+function formatSparkline(label: string, series: Array<number | null>): string {
+  const buckets = bucket(series, SPARK_WIDTH);
+  const values = buckets.map((b) => {
+    const nums = b.filter((v): v is number => v !== null);
+    if (nums.length === 0) return null;
+    return nums.reduce((s, v) => s + v, 0) / nums.length;
+  });
+
+  const present = values.filter((v): v is number => v !== null);
+  let chars: string;
+  if (present.length === 0) {
+    chars = "▁".repeat(values.length);
+  } else {
+    const min = Math.min(...present);
+    const max = Math.max(...present);
+    const span = max - min;
+    chars = values
+      .map((v) => {
+        if (v === null) return " ";
+        const idx =
+          span === 0
+            ? 0
+            : Math.min(SPARK_CHARS.length - 1, Math.floor(((v - min) / span) * SPARK_CHARS.length));
+        return SPARK_CHARS[idx];
+      })
+      .join("");
+  }
+
+  return `${label.padEnd(11, " ")}${chars}`;
+}
+
+function bucket<T>(arr: T[], width: number): T[][] {
+  if (arr.length === 0) return [];
+  if (arr.length <= width) return arr.map((x) => [x]);
+  const buckets: T[][] = [];
+  for (let i = 0; i < width; i++) {
+    const start = Math.floor((i * arr.length) / width);
+    const end = Math.floor(((i + 1) * arr.length) / width);
+    buckets.push(arr.slice(start, end));
+  }
+  return buckets;
+}

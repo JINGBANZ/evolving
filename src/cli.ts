@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { createRequire } from "node:module";
+import { historyCommand } from "./cli/history.js";
 import { initCommand } from "./cli/init.js";
 import { runCommand } from "./cli/run.js";
 
@@ -26,6 +27,9 @@ const restArgs = args.slice(1);
 const tag = readFlagValue(restArgs, "--tag");
 const once = restArgs.includes("--once");
 const reinit = restArgs.includes("--reinit");
+const all = restArgs.includes("--all");
+const sinceRaw = readFlagValue(restArgs, "--since");
+const since = sinceRaw === undefined ? undefined : Number(sinceRaw);
 const io = { print: (line: string) => console.log(line) };
 
 const cwd = process.cwd();
@@ -39,6 +43,20 @@ const dispatch = async () => {
         process.exit(0);
       }
       console.error(`init failed: ${r.reason}`);
+      process.exit(1);
+      return;
+    }
+    case "history": {
+      if (sinceRaw !== undefined && !Number.isFinite(since)) {
+        console.error(`history: --since requires a number, got '${sinceRaw}'`);
+        process.exit(1);
+      }
+      const r = await historyCommand({ cwd, tag, all, since }, io);
+      if (r.kind === "ok") process.exit(0);
+      // The exit type is currently always "ok"; the never check guards future
+      // additions (e.g. a "log-error" branch) from going un-handled.
+      const _exhaustive: never = r.kind;
+      console.error(`history produced an unrecognized exit kind: ${String(_exhaustive)}`);
       process.exit(1);
       return;
     }
@@ -102,8 +120,11 @@ function printHelp(): void {
       `  evolving run [--tag <name>] [--once]\n` +
       `      Run the cycle loop. --once exits after one cycle.\n` +
       `\n` +
+      `  evolving history [--tag <name>] [--all] [--since <cycle>]\n` +
+      `      Show per-cycle outcomes — table + summary footer + sparklines.\n` +
+      `      Default shows the last 50 cycles.\n` +
+      `\n` +
       `Planned commands (not yet wired):\n` +
-      `  evolving history       show per-cycle outcomes\n` +
       `  evolving retrospect    analyze recent cycles, propose prompt edits\n` +
       `  evolving merge         merge evolving branch back into main\n` +
       `\n` +

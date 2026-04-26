@@ -93,7 +93,9 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 - `src/persistence/load-history.ts` (`loadHistory(logPath) → { entries, malformedSkipped }`) — reader counterpart to `appendCycleEntry`. Loads every well-formed `CycleEntry` from `evolving.log.jsonl`; missing file is the first-run case (returns empty); malformed JSON / Zod-invalid lines are counted but never abort the load.
 - `src/cli/init.ts` (`initCommand(opts, io)`) — non-interactive `evolving init` per spec §11. Writes a default `evolving.config.json` (skipped if present, overwritten with `--reinit`), creates / switches to the `evolving/<tag>` branch, scaffolds `.evolving/prompts/*.md` (or `.evolving/<tag>/prompts/*.md` for non-default tags) without overwriting existing files, and ensures `.gitignore` contains the evolving block. Idempotent: re-running on an initialized repo only touches what's missing.
 - `src/cli/run.ts` (`runCommand(opts, io) → RunCommandExit`) — outer loop the CLI invokes. Pre-flights branch + clean tree, acquires the lockfile, installs SIGINT/SIGTERM handlers (reset cycle-checkpoint + release lock), then drives `runCycle` repeatedly. Reloads history between cycles, persists each `CycleEntry` via `appendCycleEntry`, and enforces `safety.maxCyclesWithoutProgress` + `safety.maxTotalTokens` between cycles. Discriminated `RunCommandExit` returns one of `ok | stopped | lock-held | branch-error | dirty-tree | config-error`. Test seams: `runtimeFactory`, `installSignalHandlers`, `print` — tests drive multi-cycle runs without spawning Claude Code or polluting `process` listeners.
-- `src/cli.ts` — entry point. Dispatches `init`, `run` (with `--tag`, `--once`, `--reinit`); other commands return the "not yet implemented" stub with help text linking to the README.
+- `src/cli/render-history.ts` (`renderHistory(entries, opts) → string`) — pure renderer for spec §12. Produces the transparency table (`Cycle  Status  Duration  Tokens  Coverage  Task`), summary footer (counts, keep rate, avg duration, cumulative tokens, coverage trend), and one sparkline per coverage / configured scalar metric / `keep-rate` / `tokens/cy`. Sparklines use the eight Unicode block characters with a fixed 24-cell width — bucketed when `entries.length > 24`, one cell per cycle otherwise. `--all` overrides the default 50-cycle window; `--since N` filters to `cycle ≥ N`.
+- `src/cli/history.ts` (`historyCommand(opts, io) → HistoryCommandExit`) — read-only command. Resolves tag paths, calls `loadHistory`, surfaces the malformed-line count if any, and prints the renderer's output. No git, lockfile, or config involvement — independent of the rest of the orchestrator.
+- `src/cli.ts` — entry point. Dispatches `init`, `run` (with `--tag`, `--once`, `--reinit`), `history` (with `--tag`, `--all`, `--since <cycle>`); other commands return the "not yet implemented" stub with help text linking to the README.
 
 ### Git plumbing primitives
 
@@ -118,6 +120,14 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 
 - `src/cli.ts` — thin entry stub. Routes commands; no command implementations yet.
 
+### Test tiers
+
+- `tests/unit/` — pure-function unit tests (schemas, classifiers, history rendering, prompt assembly, etc.).
+- `tests/integration/` — single-subsystem tests with real I/O (git, fs, ripgrep, lockfile, log writer/loader, MCP client/server in-process via `InMemoryTransport.createLinkedPair`).
+- `tests/e2e/orchestrator/run-cycle.test.ts` — real-git cycle integration over a temp repo. `AgentRuntime` is the only mocked surface. Covers happy-keep, idle, discard-with-reset, baseline-fail, scout-timeout, worker-schema-fail, gatekeeper-timeout-with-reset, token-budget-exceeded at every phase, coverage-constraint, non-empty DiffStats, multi-cycle history accumulation, empty Worker commit, failing scalar metric.
+- `tests/e2e/cli/init.test.ts` — real-git `evolving init` (default + named tag, idempotency, `--reinit`, `.gitignore` dedupe, re-init preserves committed history).
+- `tests/e2e/cli/run.test.ts` — real-git `evolving run` preflight (branch / dirty-tree / config), single-cycle, lifetime token cap, max-cycles-without-progress, lockfile contention + stale-lock recovery, SIGINT mid-run reset + lock release, re-entrant SIGINT guard.
+
 ### Quality gates
 
 - `biome.json` (Biome v2: recommended + explicit denies for `noExplicitAny`, `noUnusedImports`, `noUnusedVariables`, `useImportType`, `useConst`)
@@ -134,24 +144,15 @@ See [ADR 009](./decisions/009-quality-gates.md) for the toolchain rationale.
 
 Order is roughly the next chunks we'd take in, but not strict — pick what unblocks the most downstream work.
 
-### Orchestrator outer loop
-
-- Lockfile signal-handler integration (SIGINT/SIGTERM → git reset + release) — primitives are built (`src/persistence/lockfile.ts`, `src/git/checkpoint.ts`); the run-once / run-loop entry point in the CLI wires them. [spec §9](./specification.md#9-concurrency--locking)
-- Multi-cycle outer loop with `safety.maxCyclesWithoutProgress`, lifetime token cap, history reload between cycles — also a CLI concern.
-
 ### CLI commands not yet wired
 
-- `history` (table + sparklines) — [spec §12](./specification.md#12-evolving-history-output)
 - `retrospect` (off-pipeline Retrospector + markdown render) — [spec §13](./specification.md#13-evolving-retrospect-flow)
 - `merge` (interactive merge to user's main branch) — [architecture.md §9](./architecture.md#9-cli-interface--onboarding)
 - `init` interactive prompts. v1 writes a default config template; the user edits `evolving.config.json` after init. Interactive goal/boundary prompts can come later.
 
 ### End-to-end tests
 
-- **Real-`git` cycle integration:** `tests/orchestrator/run-cycle.test.ts` and `tests/cli/run.test.ts` use a temp git repo + real `git rev-parse`/`diff`/`reset --hard`/`commit`. The `AgentRuntime` is the only mocked surface. Covers happy-keep, idle, discard-with-reset, baseline-fail, scout-timeout, worker-schema-fail, gatekeeper-timeout-with-reset, token-budget-exceeded at every phase, coverage-constraint, non-empty DiffStats, multi-cycle history accumulation (Scout sees prior learnings via the preamble across three cycles), empty Worker commit (spec §1), failing scalar metric records null without crashing.
-- **Real-`git` CLI integration:** `evolving init` (default + named tag, idempotency, `--reinit`, `.gitignore` dedupe, re-init preserves committed history); `evolving run` preflight (branch / dirty-tree / config), single-cycle, lifetime token cap, max-cycles-without-progress, lockfile contention + stale-lock recovery, SIGINT mid-run reset + lock release, re-entrant SIGINT guard.
-- **In-process MCP integration:** `tests/agent-runtime/mcp-server.integration.test.ts` connects the real `@modelcontextprotocol/sdk` `Client` to our `McpServer` instance via `InMemoryTransport.createLinkedPair`. Covers `tools/list` advertising correct names + JSON Schema; `tools/call` round-trip with text content; `isError: true` round-trip; hard backstop applied before the wire; SDK rejects schema-mismatched args before the handler runs; thrown handlers don't poison the transport; broad Zod feature support (optional, enum, array, nested object); concurrent in-flight `tools/call` requests.
-- **Not yet wired:** real Claude Code subprocess smoke run (would catch SDK-version drift in `@anthropic-ai/claude-agent-sdk`'s `query()` and real-model behavior). Recommend gating behind `EVOLVING_E2E=1` so CI doesn't burn credits.
+- **Real Claude Code subprocess smoke run** — would catch SDK-version drift in `@anthropic-ai/claude-agent-sdk`'s `query()` and real-model behavior. Recommend gating behind `EVOLVING_E2E=1` so CI doesn't burn credits. The other test tiers (real-git cycle, real-git CLI, in-process MCP) are built and listed under "Built" above.
 
 ---
 
