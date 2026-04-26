@@ -83,6 +83,30 @@ describe("config schema", () => {
     expect(config.safeParse(bad).success).toBe(false);
   });
 
+  test("ai-sdk backend accepts maxSteps as a positive integer", () => {
+    const ok = structuredClone(valid) as unknown as Record<string, unknown>;
+    ok.runtime = {
+      backend: "ai-sdk" as const,
+      model: "openai/gpt-5",
+      maxSteps: 75,
+      timeoutMinutes: 15,
+      timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
+    };
+    expect(config.safeParse(ok).success).toBe(true);
+  });
+
+  test("ai-sdk backend rejects non-integer maxSteps", () => {
+    const bad = structuredClone(valid) as unknown as Record<string, unknown>;
+    bad.runtime = {
+      backend: "ai-sdk" as const,
+      model: "openai/gpt-5",
+      maxSteps: 3.5,
+      timeoutMinutes: 15,
+      timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
+    };
+    expect(config.safeParse(bad).success).toBe(false);
+  });
+
   test("metrics entry direction is optional", () => {
     const bad = structuredClone(valid);
     delete (bad.metrics.loc as { direction?: string }).direction;
