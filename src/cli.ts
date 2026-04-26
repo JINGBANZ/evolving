@@ -92,7 +92,7 @@ function printHelp(): void {
   process.stdout.write(
     `evolving v${VERSION}\n` +
       `\n` +
-      `Autonomously iterate on a codebase with a Scout -> Worker -> Gatekeeper loop.\n` +
+      `An autonomous CLI that iterates on a codebase toward a user-defined goal.\n` +
       `\n` +
       `Commands:\n` +
       `  evolving init [--tag <name>] [--reinit]\n` +
