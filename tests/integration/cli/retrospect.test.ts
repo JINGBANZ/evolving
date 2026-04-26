@@ -187,6 +187,26 @@ describe("retrospectCommand", () => {
 
       const printed = lines.join("\n");
       expect(printed).toMatch(/retrospect.*failed/i);
+      expect(printed).toMatch(/no artifact written/i);
+    });
+  });
+
+  test("surfaces a count when malformed log lines are skipped", async () => {
+    await withTempDir(async (cwd) => {
+      writeBaseConfig(cwd);
+      writePrompts(join(cwd, ".evolving", "prompts"));
+      const logPath = join(cwd, "evolving.log.jsonl");
+      // One good line + two malformed lines.
+      const good = JSON.stringify(keepEntry(1));
+      writeFileSync(logPath, `${good}\n{ not json\nalso not json\n`);
+
+      const { io, lines } = captureIO();
+      const r = await retrospectCommand(
+        { cwd, runtimeFactory: () => fakeRuntime(validOutput) },
+        io,
+      );
+      expect(r.kind).toBe("ok");
+      expect(lines.join("\n")).toMatch(/skipped 2 malformed/);
     });
   });
 

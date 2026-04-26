@@ -67,6 +67,10 @@ export async function retrospectCommand(
   const promptBlobs = await readInPipelinePrompts(paths.promptsDir);
   const input = composeInput({ window, promptBlobs, windowSize: config.retrospect.windowSize });
 
+  // Surface a disk / permission failure on the artifact directory **before**
+  // paying for an agent run. The mkdir is recursive + idempotent.
+  await mkdir(paths.retrospectivesDir, { recursive: true });
+
   const runtime = opts.runtimeFactory ? opts.runtimeFactory() : createClaudeCliRuntime();
   const result = await runRetrospector(
     {
@@ -75,6 +79,8 @@ export async function retrospectCommand(
       rolePrompts: promptBlobs.allRoles,
       toolsetPaths: { logPath: paths.logPath, retrospectorReadGlobs: defaultRetrospectorGlobs() },
       workingDir: opts.cwd,
+      // Off-pipeline; spec §14 says the Retrospector reads prompt files, not
+      // the preamble. cycleNumber 0 + empty history are inert placeholders.
       preamble: { cycleNumber: 0, historySummary: "" },
     },
     input,
@@ -82,11 +88,13 @@ export async function retrospectCommand(
 
   if (result.kind !== "ok") {
     const reason = describeAgentFailure(result);
-    io.print(`retrospect failed: ${reason}`);
+    io.print(`retrospect failed: ${reason} — no artifact written`);
     return { kind: "agent-error", reason };
   }
 
   const now = opts.now ? opts.now() : new Date();
+  // ISO timestamps contain `:` which is path-illegal on Windows; replace with
+  // `-`. The other ISO chars (`-`, `T`, `.`, digits, `Z`) are all path-safe.
   const artifactName = `${now.toISOString().replace(/[:]/g, "-")}.md`;
   const artifactPath = join(paths.retrospectivesDir, artifactName);
   const meta: RetrospectiveMeta = {
@@ -95,7 +103,6 @@ export async function retrospectCommand(
     counts: countByStatus(window),
   };
   const body = renderRetrospective({ output: result.output, meta });
-  await mkdir(paths.retrospectivesDir, { recursive: true });
   await writeFile(artifactPath, body, "utf8");
 
   io.print(`retrospective written to ${artifactPath}`);
