@@ -568,7 +568,7 @@ Layer 1 is the last line of defense. Anything that could corrupt the repo or byp
 
 1. Determines the tag (defaults to `main`) and the target branch (`evolving/<tag>`).
 2. Creates the `evolving/<tag>` branch from current HEAD. If the branch already exists, prompts: resume, or pick a different tag.
-3. Generates `evolving.config.json` via interactive prompts (goal, boundaries, runtime backend) — only on first-ever init for this repo; subsequent tag inits reuse the existing config unless `--reinit` is passed.
+3. Generates `evolving.config.json` via interactive prompts — the user types the **project goal** and selects the **runtime backend**. Boundaries (`allowedCommands`, `protectedPaths`, `allowDelete`, `allowedFileExtensions`, `testFilePatterns`) ship as a conservative safe-defaults preset that the user edits in `evolving.config.json` afterward. Empty/whitespace goal and unknown backend values are rejected at prompt time. Skipped when `evolving.config.json` already exists; pass `--reinit` to re-prompt and overwrite.
 4. Scaffolds the prompts directory with default agent system prompts:
    - For tag `main`: `.evolving/prompts/`
    - For any other tag: `.evolving/<tag>/prompts/`

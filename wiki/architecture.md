@@ -200,7 +200,7 @@ npx evolving merge [--tag <name>]      # interactive merge of evolving/<tag> int
 
 All commands default to `--tag main` when omitted. See [decisions/004](./decisions/004-tagged-branches-for-parallel-runs.md) for the parallel-run model.
 
-**`evolving init`** is the user's first interaction. It walks through an interactive setup: define the goal and boundaries, choose the runtime backend, then scaffolds the config file and default agent prompts. It creates and checks out the `evolving/<tag>` branch and makes the initial commit. From there, `evolving run` starts the loop.
+**`evolving init`** is the user's first interaction. The user types the project goal and picks the runtime backend; the command writes `evolving.config.json` with a conservative safe-defaults boundaries preset that the user widens later by editing the file. It also scaffolds the default agent prompts, creates and checks out the `evolving/<tag>` branch, and makes the initial commit. From there, `evolving run` starts the loop. See [specification.md §11](./specification.md#11-init-phase-details) for the exact preset and prompt contract.
 
 **`evolving history`** renders the cycle log as a table (cycle, status, duration, tokens, coverage before→after, task) with a summary footer (keep-rate, avg duration, cumulative tokens, coverage trend) and ASCII sparklines for the same series over time. This is the project's transparency surface — it shows what the agents actually did, at what cost, with what effect.
 
