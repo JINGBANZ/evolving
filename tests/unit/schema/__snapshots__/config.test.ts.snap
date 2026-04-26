@@ -96,46 +96,102 @@ exports[`config schema exports a JSON Schema snapshot 1`] = `
       "type": "object",
     },
     "runtime": {
-      "additionalProperties": false,
-      "properties": {
-        "backend": {
-          "const": "claude-cli",
-          "type": "string",
-        },
-        "timeBudget": {
+      "oneOf": [
+        {
           "additionalProperties": false,
           "properties": {
-            "gatekeeper": {
-              "exclusiveMinimum": 0,
-              "type": "number",
+            "backend": {
+              "const": "claude-cli",
+              "type": "string",
             },
-            "scout": {
-              "exclusiveMinimum": 0,
-              "type": "number",
+            "timeBudget": {
+              "additionalProperties": false,
+              "properties": {
+                "gatekeeper": {
+                  "exclusiveMinimum": 0,
+                  "type": "number",
+                },
+                "scout": {
+                  "exclusiveMinimum": 0,
+                  "type": "number",
+                },
+                "worker": {
+                  "exclusiveMinimum": 0,
+                  "type": "number",
+                },
+              },
+              "required": [
+                "scout",
+                "worker",
+                "gatekeeper",
+              ],
+              "type": "object",
             },
-            "worker": {
+            "timeoutMinutes": {
               "exclusiveMinimum": 0,
               "type": "number",
             },
           },
           "required": [
-            "scout",
-            "worker",
-            "gatekeeper",
+            "backend",
+            "timeoutMinutes",
+            "timeBudget",
           ],
           "type": "object",
         },
-        "timeoutMinutes": {
-          "exclusiveMinimum": 0,
-          "type": "number",
+        {
+          "additionalProperties": false,
+          "properties": {
+            "backend": {
+              "const": "ai-sdk",
+              "type": "string",
+            },
+            "maxSteps": {
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "type": "integer",
+            },
+            "model": {
+              "minLength": 1,
+              "type": "string",
+            },
+            "timeBudget": {
+              "additionalProperties": false,
+              "properties": {
+                "gatekeeper": {
+                  "exclusiveMinimum": 0,
+                  "type": "number",
+                },
+                "scout": {
+                  "exclusiveMinimum": 0,
+                  "type": "number",
+                },
+                "worker": {
+                  "exclusiveMinimum": 0,
+                  "type": "number",
+                },
+              },
+              "required": [
+                "scout",
+                "worker",
+                "gatekeeper",
+              ],
+              "type": "object",
+            },
+            "timeoutMinutes": {
+              "exclusiveMinimum": 0,
+              "type": "number",
+            },
+          },
+          "required": [
+            "backend",
+            "model",
+            "timeoutMinutes",
+            "timeBudget",
+          ],
+          "type": "object",
         },
-      },
-      "required": [
-        "backend",
-        "timeoutMinutes",
-        "timeBudget",
       ],
-      "type": "object",
     },
     "safety": {
       "additionalProperties": false,
