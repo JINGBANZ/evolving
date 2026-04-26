@@ -26,13 +26,7 @@
 
 import type { Options, Query, SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
-import type {
-  GenerateTextResult,
-  LanguageModelUsage,
-  ModelMessage,
-  StopCondition,
-  ToolSet,
-} from "ai";
+import type { GenerateTextResult, LanguageModelUsage, StopCondition, ToolSet } from "ai";
 import { generateText, stepCountIs } from "ai";
 import type { Tool, ToolContext } from "../tool/types.js";
 import { buildAiSdkTools } from "./ai-sdk-tools.js";
@@ -201,9 +195,10 @@ export interface AiSdkRuntimeOptions {
    */
   model: string;
   /**
-   * Maximum step count for the inner tool-calling loop. AI SDK defaults to 20;
-   * Worker phases that do many edits may need more. The orchestrator's
-   * `timeoutMs` remains the outer bound regardless.
+   * Maximum step count for the inner tool-calling loop. AI SDK defaults
+   * `stopWhen` to `stepCountIs(1)` — i.e. no tool loop at all — so any
+   * tool-using agent must override it. 50 gives Worker phases enough headroom
+   * for many small edits; the orchestrator's `timeoutMs` remains the outer bound.
    */
   maxSteps?: number;
   /** Override `generateText` for tests. */
@@ -227,7 +222,6 @@ async function runOnceAiSdk(
   const ctx: ToolContext = { cwd: run.workingDir };
   const tools: ToolSet = buildAiSdkTools(run.tools, ctx);
   const stop: StopCondition<ToolSet> = stepCountIs(maxSteps);
-  const messages: ModelMessage[] = [{ role: "user", content: run.input }];
 
   const abortController = new AbortController();
   const startedAt = Date.now();
@@ -248,7 +242,7 @@ async function runOnceAiSdk(
     result = await generate({
       model,
       system: run.systemPrompt,
-      messages,
+      prompt: run.input,
       tools,
       stopWhen: stop,
       abortSignal: abortController.signal,
