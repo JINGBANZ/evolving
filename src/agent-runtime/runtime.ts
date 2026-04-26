@@ -28,6 +28,7 @@ import type { Options, Query, SDKResultMessage } from "@anthropic-ai/claude-agen
 import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import type { GenerateTextResult, LanguageModelUsage, StopCondition, ToolSet } from "ai";
 import { generateText, stepCountIs } from "ai";
+import type { Config } from "../schema/config.js";
 import type { Tool, ToolContext } from "../tool/types.js";
 import { buildAiSdkTools } from "./ai-sdk-tools.js";
 import { buildEvolvingMcpServer, MCP_SERVER_NAME, mcpToolName } from "./mcp-server.js";
@@ -293,4 +294,23 @@ async function runOnceAiSdk(
  */
 function aiSdkTotalTokens(usage: LanguageModelUsage): number {
   return (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
+}
+
+// ---------------------------------------------------------------------------
+// Backend selection
+// ---------------------------------------------------------------------------
+
+/**
+ * Construct the right `AgentRuntime` for the configured backend. Called once
+ * per `evolving run` invocation; the returned runtime is reused across every
+ * cycle's three phases.
+ */
+export function runtimeFromConfig(config: Config): AgentRuntime {
+  const r = config.runtime;
+  switch (r.backend) {
+    case "claude-cli":
+      return createClaudeCliRuntime();
+    case "ai-sdk":
+      return createAiSdkRuntime({ model: r.model, maxSteps: r.maxSteps });
+  }
 }

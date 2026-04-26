@@ -25,7 +25,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PROMPT_FILES } from "../agent-runtime/default-prompts.js";
-import { type AgentRuntime, createClaudeCliRuntime } from "../agent-runtime/runtime.js";
+import { type AgentRuntime, runtimeFromConfig } from "../agent-runtime/runtime.js";
 import { type AgentRole, defaultRetrospectorGlobs } from "../agent-runtime/toolset.js";
 import { isCleanWorkingTree, verifyOnBranch } from "../git/branch.js";
 import { getCurrentCommitHash, resetToCommit } from "../git/checkpoint.js";
@@ -143,7 +143,7 @@ export async function runCommand(
 
   // Role prompts — read each from disk; fall back to default if missing.
   const rolePrompts = await loadRolePrompts(paths.promptsDir);
-  const runtime = io.runtimeFactory ? io.runtimeFactory() : createClaudeCliRuntime();
+  const runtime = io.runtimeFactory ? io.runtimeFactory() : runtimeFromConfig(config);
   const toolsetPaths = {
     logPath: paths.logPath,
     retrospectorReadGlobs: defaultRetrospectorGlobs(tag),
