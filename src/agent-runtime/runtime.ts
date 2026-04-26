@@ -1,9 +1,9 @@
 /**
  * Agent runtime — the pluggable boundary that drives each pipeline phase
- * (Scout, Worker, Gatekeeper, Retrospector) as an agent session. V1 ships
- * one backend, `claude-cli`, that drives a Claude Code subprocess via the
- * Claude Agent SDK's `query()` and exposes our tool palette via an
- * in-process MCP server.
+ * (Scout, Worker, Gatekeeper, Retrospector) as an agent session. Two
+ * backends ship: `claude-cli` (drives a Claude Code subprocess via the
+ * Claude Agent SDK) and `ai-sdk` (in-process Vercel AI SDK call against
+ * any provider, defaulting to AI Gateway).
  *
  * Interface contract (from [spec §2](../../wiki/specification.md#2-agent-runtime-interface)):
  *
@@ -13,21 +13,29 @@
  * agent's structured output is the orchestrator's job, not the runtime's
  * — the runtime returns `output` as a plain string.
  *
- * **Tool palette discipline.** Every Claude Code built-in is disabled
- * (`tools: []`) — the SDK's empty-base-set option is future-proof against
- * Claude Code adding new built-ins. Our tools come in via `mcpServers`,
- * and `allowedTools` enumerates the role's `mcp__evolving__<name>`
- * entries so the SDK auto-allows them without prompting. Per
+ * **Tool palette discipline.** Both backends disable any host built-in
+ * tools and surface only Evolving's `Tool<T>[]` — Claude CLI via
+ * `mcpServers` + `tools: []`, AI SDK via the explicit `tools` parameter
+ * (the SDK has no built-ins to disable). Per
  * [ADR 006](../../wiki/decisions/006-runtime-adapter.md).
  *
- * **Streaming is deferred.** V1 doesn't parse intermediate tool events;
- * we collect messages until the final `SDKResultMessage` and return
- * that. Per [ADR 007](../../wiki/decisions/007-defer-streaming-and-loop-detector.md).
+ * **Streaming is deferred.** Neither backend parses intermediate tool
+ * events; both return only the final aggregate result. Per
+ * [ADR 007](../../wiki/decisions/007-defer-streaming-and-loop-detector.md).
  */
 
 import type { Options, Query, SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
+import type {
+  GenerateTextResult,
+  LanguageModelUsage,
+  ModelMessage,
+  StopCondition,
+  ToolSet,
+} from "ai";
+import { generateText, stepCountIs } from "ai";
 import type { Tool, ToolContext } from "../tool/types.js";
+import { buildAiSdkTools } from "./ai-sdk-tools.js";
 import { buildEvolvingMcpServer, MCP_SERVER_NAME, mcpToolName } from "./mcp-server.js";
 
 export interface AgentResult {
@@ -170,4 +178,125 @@ function errorOutputOf(result: SDKResultMessage): string {
   if (result.subtype === "success") return "";
   const reasons = result.errors.length > 0 ? result.errors.join("; ") : result.subtype;
   return `agent ended with ${result.subtype}: ${reasons}`;
+}
+
+// ---------------------------------------------------------------------------
+// `ai-sdk` backend
+// ---------------------------------------------------------------------------
+
+/**
+ * Injectable seam — defaults to the AI SDK's `generateText`. Tests substitute
+ * a fake that returns a synthetic `GenerateTextResult` so the runtime can be
+ * exercised without making a real model call.
+ */
+export type GenerateTextFn = typeof generateText;
+
+export interface AiSdkRuntimeOptions {
+  /**
+   * Model id passed to AI SDK as a string (e.g. `"anthropic/claude-sonnet-4.5"`,
+   * `"openai/gpt-5"`). AI SDK routes string models through Vercel AI Gateway by
+   * default — set `AI_GATEWAY_API_KEY` (or rely on Vercel OIDC). Direct provider
+   * SDKs can be wired by passing a `LanguageModel` instance instead, but the
+   * config-driven path keeps surface area narrow.
+   */
+  model: string;
+  /**
+   * Maximum step count for the inner tool-calling loop. AI SDK defaults to 20;
+   * Worker phases that do many edits may need more. The orchestrator's
+   * `timeoutMs` remains the outer bound regardless.
+   */
+  maxSteps?: number;
+  /** Override `generateText` for tests. */
+  generateTextFn?: GenerateTextFn;
+}
+
+const DEFAULT_AI_SDK_MAX_STEPS = 50;
+
+export function createAiSdkRuntime(opts: AiSdkRuntimeOptions): AgentRuntime {
+  const generate = opts.generateTextFn ?? generateText;
+  const maxSteps = opts.maxSteps ?? DEFAULT_AI_SDK_MAX_STEPS;
+  return { run: (run) => runOnceAiSdk(generate, opts.model, maxSteps, run) };
+}
+
+async function runOnceAiSdk(
+  generate: GenerateTextFn,
+  model: string,
+  maxSteps: number,
+  run: AgentRunOptions,
+): Promise<AgentResult> {
+  const ctx: ToolContext = { cwd: run.workingDir };
+  const tools: ToolSet = buildAiSdkTools(run.tools, ctx);
+  const stop: StopCondition<ToolSet> = stepCountIs(maxSteps);
+  const messages: ModelMessage[] = [{ role: "user", content: run.input }];
+
+  const abortController = new AbortController();
+  const startedAt = Date.now();
+  // Same `completed` / `timedOut` race-guard pattern as the claude-cli backend
+  // — a setTimeout that fires *just after* generateText resolves must not
+  // flip status to "timeout" and discard a real result.
+  let completed = false;
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    if (completed) return;
+    timedOut = true;
+    abortController.abort();
+  }, run.timeoutMs);
+
+  let result: GenerateTextResult<ToolSet, never> | null = null;
+  let caught: unknown = null;
+  try {
+    result = await generate({
+      model,
+      system: run.systemPrompt,
+      messages,
+      tools,
+      stopWhen: stop,
+      abortSignal: abortController.signal,
+    });
+  } catch (err) {
+    caught = err;
+  }
+  completed = true;
+  clearTimeout(timer);
+
+  if (timedOut) {
+    return { output: "", tokensUsed: 0, durationMs: Date.now() - startedAt, status: "timeout" };
+  }
+  if (caught) {
+    return {
+      output: errorMessageOf(caught),
+      tokensUsed: 0,
+      durationMs: Date.now() - startedAt,
+      status: "error",
+    };
+  }
+  if (!result) {
+    return { output: "", tokensUsed: 0, durationMs: Date.now() - startedAt, status: "error" };
+  }
+
+  // `finishReason === "stop"` means the model decided it's done. `length`
+  // means truncated output, `tool-calls` means the step cap fired before the
+  // model emitted a final answer — both leave the orchestrator without a
+  // schema-parseable verdict, so surface as error with diagnostic.
+  const ok = result.finishReason === "stop";
+  return {
+    output: ok
+      ? result.text
+      : `agent ended with finishReason=${result.finishReason}: ${result.text}`,
+    tokensUsed: aiSdkTotalTokens(result.totalUsage),
+    durationMs: Date.now() - startedAt,
+    status: ok ? "ok" : "error",
+  };
+}
+
+/**
+ * Sum the same rate-limit-relevant fields as `totalTokens` (the claude-cli
+ * version): non-cached input + cache reads + cache writes + output. AI SDK's
+ * `LanguageModelUsage` exposes the cache breakdown via `inputTokenDetails`;
+ * `inputTokens` is the *total* input including cached portions, so summing
+ * `inputTokens + outputTokens` already covers everything that hit the wire.
+ * Each field can be `undefined` if the provider didn't report it.
+ */
+function aiSdkTotalTokens(usage: LanguageModelUsage): number {
+  return (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
 }

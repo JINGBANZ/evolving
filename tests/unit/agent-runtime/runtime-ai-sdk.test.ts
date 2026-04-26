@@ -1,0 +1,251 @@
+import { describe, expect, test } from "bun:test";
+import type { GenerateTextResult, LanguageModelUsage, ToolSet } from "ai";
+import { z } from "zod";
+import {
+  type AgentRunOptions,
+  createAiSdkRuntime,
+  type GenerateTextFn,
+} from "../../../src/agent-runtime/runtime.js";
+import type { Tool } from "../../../src/tool/types.js";
+
+function tool(name: string): Tool<Record<string, unknown>> {
+  return {
+    name,
+    description: `${name}-desc`,
+    inputSchema: z.object({}) as unknown as z.ZodType<Record<string, unknown>>,
+    execute: async () => ({ data: "ok", isError: false }),
+  };
+}
+
+interface SeenCall {
+  model: string;
+  system: string | undefined;
+  toolNames: string[];
+  abortSignal: AbortSignal | undefined;
+}
+
+function makeUsage(t: { input?: number; output?: number } = {}): LanguageModelUsage {
+  return {
+    inputTokens: t.input ?? 0,
+    outputTokens: t.output ?? 0,
+    totalTokens: (t.input ?? 0) + (t.output ?? 0),
+    inputTokenDetails: {
+      noCacheTokens: undefined,
+      cacheReadTokens: undefined,
+      cacheWriteTokens: undefined,
+    },
+    outputTokenDetails: { textTokens: undefined, reasoningTokens: undefined },
+  };
+}
+
+interface BuildResultOpts {
+  text?: string;
+  finishReason?: GenerateTextResult<ToolSet, never>["finishReason"];
+  usage?: LanguageModelUsage;
+}
+
+function buildResult(opts: BuildResultOpts = {}): GenerateTextResult<ToolSet, never> {
+  // Only the four fields runtime.ts reads need to be real — the rest are
+  // padded so the cast typechecks.
+  return {
+    text: opts.text ?? "the answer",
+    finishReason: opts.finishReason ?? "stop",
+    totalUsage: opts.usage ?? makeUsage({ input: 5, output: 7 }),
+    usage: opts.usage ?? makeUsage({ input: 5, output: 7 }),
+  } as unknown as GenerateTextResult<ToolSet, never>;
+}
+
+// generateText is heavily overloaded; annotate params with `any` so the test
+// seam typechecks without trying to spell out every overload.
+type AnyGenerateParams = {
+  model: unknown;
+  system?: string;
+  tools?: Record<string, unknown>;
+  abortSignal?: AbortSignal;
+};
+
+function fakeGenerate(produce: (params: AnyGenerateParams) => unknown) {
+  const seen: SeenCall[] = [];
+  // biome-ignore lint/suspicious/noExplicitAny: test seam — generateText has many overloads
+  const fn: GenerateTextFn = (async (params: AnyGenerateParams) => {
+    seen.push({
+      model: typeof params.model === "string" ? params.model : "<LanguageModel>",
+      system: params.system,
+      toolNames: Object.keys(params.tools ?? {}),
+      abortSignal: params.abortSignal,
+    });
+    const out = produce(params);
+    if (out instanceof Promise) return await out;
+    return out;
+    // biome-ignore lint/suspicious/noExplicitAny: test seam — generateText has many overloads
+  }) as any;
+  return { fn, seen };
+}
+
+const baseOpts = (overrides: Partial<AgentRunOptions> = {}): AgentRunOptions => ({
+  systemPrompt: "you are an agent",
+  input: "do the thing",
+  tools: [tool("readFile"), tool("writeFile")],
+  timeoutMs: 5_000,
+  workingDir: "/tmp/x",
+  ...overrides,
+});
+
+describe("createAiSdkRuntime — call assembly", () => {
+  test("passes model, system prompt, and Evolving tools to generateText", async () => {
+    const { fn, seen } = fakeGenerate(() => buildResult());
+    const runtime = createAiSdkRuntime({
+      model: "anthropic/claude-sonnet-4.5",
+      generateTextFn: fn,
+    });
+    await runtime.run(baseOpts());
+
+    expect(seen).toHaveLength(1);
+    const call = seen[0];
+    if (!call) throw new Error("expected one call");
+    expect(call.model).toBe("anthropic/claude-sonnet-4.5");
+    expect(call.system).toBe("you are an agent");
+    expect(call.toolNames).toEqual(["readFile", "writeFile"]);
+    expect(call.abortSignal).toBeInstanceOf(AbortSignal);
+  });
+});
+
+describe("createAiSdkRuntime — output extraction", () => {
+  test("ok status returns the result text + summed token usage", async () => {
+    const { fn } = fakeGenerate(() =>
+      buildResult({ text: "the answer", usage: makeUsage({ input: 100, output: 50 }) }),
+    );
+    const runtime = createAiSdkRuntime({
+      model: "anthropic/claude-sonnet-4.5",
+      generateTextFn: fn,
+    });
+    const result = await runtime.run(baseOpts());
+
+    expect(result.status).toBe("ok");
+    expect(result.output).toBe("the answer");
+    expect(result.tokensUsed).toBe(150);
+    expect(result.durationMs).toBeGreaterThanOrEqual(0);
+  });
+
+  test("non-stop finishReason maps to status: error with diagnostic output", async () => {
+    const { fn } = fakeGenerate(() => buildResult({ text: "partial", finishReason: "tool-calls" }));
+    const runtime = createAiSdkRuntime({ model: "openai/gpt-5", generateTextFn: fn });
+    const result = await runtime.run(baseOpts());
+
+    expect(result.status).toBe("error");
+    expect(result.output).toContain("tool-calls");
+    expect(result.output).toContain("partial");
+  });
+
+  test("length finishReason (truncated output) also maps to status: error", async () => {
+    const { fn } = fakeGenerate(() => buildResult({ finishReason: "length" }));
+    const runtime = createAiSdkRuntime({ model: "openai/gpt-5", generateTextFn: fn });
+    const result = await runtime.run(baseOpts());
+
+    expect(result.status).toBe("error");
+    expect(result.output).toContain("length");
+  });
+
+  test("generateText throwing maps to status: error and surfaces the message", async () => {
+    const { fn } = fakeGenerate(() => {
+      throw new Error("model unreachable");
+    });
+    const runtime = createAiSdkRuntime({ model: "openai/gpt-5", generateTextFn: fn });
+    const result = await runtime.run(baseOpts());
+
+    expect(result.status).toBe("error");
+    expect(result.output).toBe("model unreachable");
+    expect(result.tokensUsed).toBe(0);
+  });
+
+  test("missing usage fields default to zero rather than NaN", async () => {
+    const { fn } = fakeGenerate(() =>
+      buildResult({
+        usage: {
+          inputTokens: undefined,
+          outputTokens: undefined,
+          totalTokens: undefined,
+          inputTokenDetails: {
+            noCacheTokens: undefined,
+            cacheReadTokens: undefined,
+            cacheWriteTokens: undefined,
+          },
+          outputTokenDetails: { textTokens: undefined, reasoningTokens: undefined },
+        },
+      }),
+    );
+    const runtime = createAiSdkRuntime({
+      model: "anthropic/claude-sonnet-4.5",
+      generateTextFn: fn,
+    });
+    const result = await runtime.run(baseOpts());
+    expect(result.tokensUsed).toBe(0);
+  });
+});
+
+describe("createAiSdkRuntime — timeout", () => {
+  // Mirror the claude-cli timer-callback race test: a setTimeout that fires
+  // *just after* generateText resolves must not flip status to "timeout".
+  test("a timer firing after a successful run does not clobber the result", async () => {
+    let abortObserved = false;
+    // biome-ignore lint/suspicious/noExplicitAny: test seam — generateText has many overloads
+    const fn: GenerateTextFn = (async (params: AnyGenerateParams) => {
+      params.abortSignal?.addEventListener("abort", () => {
+        abortObserved = true;
+      });
+      return buildResult({ text: "the real answer" });
+      // biome-ignore lint/suspicious/noExplicitAny: test seam
+    }) as any;
+    const runtime = createAiSdkRuntime({
+      model: "anthropic/claude-sonnet-4.5",
+      generateTextFn: fn,
+    });
+    const result = await runtime.run(baseOpts({ timeoutMs: 1 }));
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(result.status).toBe("ok");
+    expect(result.output).toBe("the real answer");
+    expect(abortObserved).toBe(false);
+  });
+
+  test("trips the AbortController and maps to status: timeout", async () => {
+    const captured: { signal: AbortSignal | null } = { signal: null };
+    // biome-ignore lint/suspicious/noExplicitAny: test seam — generateText has many overloads
+    const fn: GenerateTextFn = (async (params: AnyGenerateParams) => {
+      captured.signal = params.abortSignal ?? null;
+      return await new Promise((_, reject) => {
+        const sig = captured.signal;
+        if (!sig) throw new Error("expected abortSignal");
+        if (sig.aborted) {
+          reject(new Error("AbortError"));
+          return;
+        }
+        sig.addEventListener("abort", () => reject(new Error("AbortError")));
+      });
+      // biome-ignore lint/suspicious/noExplicitAny: test seam
+    }) as any;
+    const runtime = createAiSdkRuntime({
+      model: "anthropic/claude-sonnet-4.5",
+      generateTextFn: fn,
+    });
+    const start = Date.now();
+    const result = await runtime.run(baseOpts({ timeoutMs: 60 }));
+    const elapsed = Date.now() - start;
+
+    expect(result.status).toBe("timeout");
+    expect(result.output).toBe("");
+    expect(result.tokensUsed).toBe(0);
+    expect(elapsed).toBeGreaterThanOrEqual(50);
+    expect(captured.signal?.aborted).toBe(true);
+  });
+});
+
+describe("createAiSdkRuntime — defaults", () => {
+  test("uses sdk generateText when no override is supplied", () => {
+    // Just smoke-test that the factory accepts the minimal options shape and
+    // returns an AgentRuntime; we don't actually call run() (would hit the
+    // network).
+    const runtime = createAiSdkRuntime({ model: "anthropic/claude-sonnet-4.5" });
+    expect(typeof runtime.run).toBe("function");
+  });
+});
