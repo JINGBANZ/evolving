@@ -23,7 +23,8 @@ const inputSchema = z.object({
   limit: z.number().int().min(1).optional(),
 });
 
-type ReadFileInput = z.infer<typeof inputSchema>;
+export type ReadFileInput = z.infer<typeof inputSchema>;
+export { inputSchema as readFileInputSchema };
 
 const DEFAULT_LIMIT = 2_000;
 
@@ -33,36 +34,43 @@ export const readFile: Tool<ReadFileInput> = {
     "Read a file at `path` with line-based pagination. `offset` is 1-indexed; defaults to 1. `limit` defaults to 2000. Returning fewer than `limit` lines means EOF.",
   inputSchema,
   async execute(input, ctx): Promise<ToolResult> {
-    const offset = input.offset ?? 1;
-    const limit = input.limit ?? DEFAULT_LIMIT;
-
-    const scope = await resolveInsideCwd(input.path, ctx.cwd);
-    if (!scope.ok) {
-      return { data: scope.error, isError: true };
-    }
-
-    let content: string;
-    try {
-      content = await fsReadFile(scope.absolute, "utf8");
-    } catch (err) {
-      return { data: errorMessage(err), isError: true };
-    }
-
-    const lines = content.split("\n");
-    const totalLines = lines.length;
-    const start = offset - 1;
-    const end = Math.min(start + limit, totalLines);
-    const slice = lines.slice(start, end);
-
-    const header =
-      `// ${input.path} — lines ${offset}-${start + slice.length} of ${totalLines}` +
-      (end >= totalLines ? " (EOF)" : "");
-
-    const data = applyHardBackstop(`${header}\n${slice.join("\n")}`);
-    return { data, isError: false };
+    return readPaginated(input, ctx.cwd);
   },
 };
 
-function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
+/**
+ * Shared body for the paginated `readFile` tool and its scoped variant.
+ * Resolves `path` inside `cwd`, reads the file, slices `[offset, offset+limit)`
+ * (1-indexed offset), and renders the header + EOF marker.
+ *
+ * Exported so `createScopedReadFile` can layer a glob-allowlist check on top
+ * without re-implementing pagination semantics.
+ */
+export async function readPaginated(input: ReadFileInput, cwd: string): Promise<ToolResult> {
+  const offset = input.offset ?? 1;
+  const limit = input.limit ?? DEFAULT_LIMIT;
+
+  const scope = await resolveInsideCwd(input.path, cwd);
+  if (!scope.ok) {
+    return { data: scope.error, isError: true };
+  }
+
+  let content: string;
+  try {
+    content = await fsReadFile(scope.absolute, "utf8");
+  } catch (err) {
+    return { data: err instanceof Error ? err.message : String(err), isError: true };
+  }
+
+  const lines = content.split("\n");
+  const totalLines = lines.length;
+  const start = offset - 1;
+  const end = Math.min(start + limit, totalLines);
+  const slice = lines.slice(start, end);
+
+  const header =
+    `// ${input.path} — lines ${offset}-${start + slice.length} of ${totalLines}` +
+    (end >= totalLines ? " (EOF)" : "");
+
+  return { data: applyHardBackstop(`${header}\n${slice.join("\n")}`), isError: false };
 }

@@ -51,8 +51,22 @@ export interface ToolsetPaths {
 
 const DEFAULT_RETROSPECTOR_GLOBS = [".evolving/prompts/*.md", ".evolving/*/prompts/*.md"] as const;
 
-export function defaultRetrospectorGlobs(): readonly string[] {
-  return DEFAULT_RETROSPECTOR_GLOBS;
+/**
+ * Glob set the Retrospector's `readFile` is restricted to.
+ *
+ * For a known tag (the orchestrator passes one when it knows it), the glob
+ * is narrowed to **that tag's** prompts dir only — so a Retrospector run on
+ * `evolving/<tag>` cannot read prompts from a sibling tag. Default tag uses
+ * the flat layout (`.evolving/prompts/*.md`); non-default tags use the
+ * namespaced layout (`.evolving/<tag>/prompts/*.md`). See spec §11.
+ *
+ * Callers that don't yet know the tag (e.g. tests, ad-hoc tooling) can call
+ * this without an argument to fall back to the union of both layouts.
+ */
+export function defaultRetrospectorGlobs(tag?: string): readonly string[] {
+  if (tag === undefined) return DEFAULT_RETROSPECTOR_GLOBS;
+  if (tag === "main") return [".evolving/prompts/*.md"];
+  return [`.evolving/${tag}/prompts/*.md`];
 }
 
 export function buildToolset(

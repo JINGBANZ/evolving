@@ -77,7 +77,10 @@ export async function retrospectCommand(
       runtime,
       config,
       rolePrompts: promptBlobs.allRoles,
-      toolsetPaths: { logPath: paths.logPath, retrospectorReadGlobs: defaultRetrospectorGlobs() },
+      toolsetPaths: {
+        logPath: paths.logPath,
+        retrospectorReadGlobs: defaultRetrospectorGlobs(tag),
+      },
       workingDir: opts.cwd,
       // Off-pipeline; spec §14 says the Retrospector reads prompt files, not
       // the preamble. cycleNumber 0 + empty history are inert placeholders.

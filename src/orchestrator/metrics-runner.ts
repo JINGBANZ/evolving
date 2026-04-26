@@ -31,51 +31,93 @@ import { tokenizeCommand, validateCommand } from "../tool/validate-command.js";
 
 export type MetricSnapshot = Record<string, number | null>;
 
+/**
+ * Why a metric resolved to `null`. The wire shape (`ScalarStats`, spec §10)
+ * doesn't carry this — but the orchestrator surfaces it on stdout so a user
+ * can tell "metric is misconfigured" from "metric was skipped this cycle"
+ * without having to read agent logs.
+ */
+export type MetricFailureReason =
+  | "skipped"
+  | "compound-rejection"
+  | "spawn-error"
+  | "timeout"
+  | "non-zero-exit"
+  | "empty-output"
+  | "non-numeric-output";
+
+export interface MetricResultEvent {
+  name: string;
+  value: number | null;
+  /** `null` when the metric produced a usable number. */
+  reason: MetricFailureReason | null;
+}
+
 export interface RunMetricsOptions {
   cwd: string;
   cycleNumber: number;
   metrics: Config["metrics"];
   /** Per-command wall-clock cap. Defaults to 60s. */
   timeoutMs?: number;
+  /**
+   * Called once per metric after evaluation, success or failure. Lets the
+   * orchestrator log misconfigurations / skips without changing the wire
+   * shape of `MetricSnapshot`.
+   */
+  onResult?: (event: MetricResultEvent) => void;
 }
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 
 export async function runMetrics(opts: RunMetricsOptions): Promise<MetricSnapshot> {
-  const { cwd, cycleNumber, metrics, timeoutMs = DEFAULT_TIMEOUT_MS } = opts;
+  const { cwd, cycleNumber, metrics, timeoutMs = DEFAULT_TIMEOUT_MS, onResult } = opts;
   const out: MetricSnapshot = {};
   for (const [name, entry] of Object.entries(metrics)) {
     if (entry.sampleEveryNCycles && cycleNumber % entry.sampleEveryNCycles !== 0) {
       out[name] = null;
+      onResult?.({ name, value: null, reason: "skipped" });
       continue;
     }
-    out[name] = await runOne(entry, cwd, timeoutMs);
+    const result = await runOne(entry, cwd, timeoutMs);
+    out[name] = result.value;
+    onResult?.({ name, ...result });
   }
   return out;
 }
 
-async function runOne(entry: MetricEntry, cwd: string, timeoutMs: number): Promise<number | null> {
+interface RunOneResult {
+  value: number | null;
+  reason: MetricFailureReason | null;
+}
+
+async function runOne(entry: MetricEntry, cwd: string, timeoutMs: number): Promise<RunOneResult> {
   // Compound rejection via the same gate runCommand uses; a metric
   // command is implicitly allow-listed against itself.
   const validation = validateCommand(entry.command, [entry.command]);
-  if (!validation.ok) return null;
+  if (!validation.ok) return { value: null, reason: "compound-rejection" };
 
   const tokens = tokenizeCommand(entry.command);
   const [program, ...args] = tokens;
-  if (!program) return null;
+  if (!program) return { value: null, reason: "compound-rejection" };
 
   const result = await runOnce(program, args, cwd, timeoutMs);
-  if (result.exitCode !== 0) return null;
+  if (result.exitCode === null) {
+    // `null` exit code means either spawn-error or SIGKILL-on-timeout.
+    return { value: null, reason: result.timedOut ? "timeout" : "spawn-error" };
+  }
+  if (result.exitCode !== 0) return { value: null, reason: "non-zero-exit" };
 
   const trimmed = result.stdout.trim();
-  if (!trimmed) return null;
+  if (!trimmed) return { value: null, reason: "empty-output" };
   const n = Number(trimmed);
-  return Number.isFinite(n) ? n : null;
+  if (!Number.isFinite(n)) return { value: null, reason: "non-numeric-output" };
+  return { value: n, reason: null };
 }
 
 interface SpawnResult {
   stdout: string;
   exitCode: number | null;
+  timedOut: boolean;
 }
 
 function runOnce(
@@ -100,11 +142,11 @@ function runOnce(
     // stderr should not pollute the parsed value.
     child.on("error", () => {
       clearTimeout(timer);
-      resolve({ stdout: "", exitCode: null });
+      resolve({ stdout: "", exitCode: null, timedOut: false });
     });
     child.on("close", (code) => {
       clearTimeout(timer);
-      resolve({ stdout, exitCode: killed ? null : code });
+      resolve({ stdout, exitCode: killed ? null : code, timedOut: killed });
     });
   });
 }

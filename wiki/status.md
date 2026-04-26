@@ -48,11 +48,11 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 - `src/tool/write-file.ts` (`createWriteFile` factory — runs through `checkMutationPath`, creates parent dirs, returns byte count) → [spec §3 tool permissions](./specification.md#3-tool-permissions-per-agent)
 - `src/tool/delete-file.ts` (`createDeleteFile` factory — same path checks as write minus the extension allowlist; only constructed when `boundaries.allowDelete: true`) → [spec §10 enforcement model](./specification.md#enforcement-model)
 - `src/tool/read-log.ts` (`createReadLog` factory — Retrospector-only; `limit` clamped to `maxWindowSize` inside the tool; status filter; most-recent-first; malformed lines skipped with a count) → [spec §3 readLog](./specification.md#readlog-retrospector-only)
-- `src/tool/scoped-read-file.ts` (`createScopedReadFile` factory — same pagination as `readFile` but rejects paths outside a caller-supplied glob set; the Retrospector's variant) → [spec §3 tool permissions](./specification.md#3-tool-permissions-per-agent)
+- `src/tool/scoped-read-file.ts` (`createScopedReadFile` factory — same pagination as `readFile` but rejects paths outside a caller-supplied glob set; delegates to `readPaginated` exported from `read-file.ts` so the two share one body) → [spec §3 tool permissions](./specification.md#3-tool-permissions-per-agent)
 
 ### Per-role toolset assembly
 
-- `src/agent-runtime/toolset.ts` (`buildToolset(role, config, paths) → Tool[]`) returns the exact palette per role from spec §3 — Scout/Gatekeeper read-only; Worker adds `runCommand` + `writeFile` (+ `deleteFile` when `boundaries.allowDelete: true`); Retrospector gets `readLog` + a scoped `readFile` for `.evolving/prompts/*.md`. `aggregateAllowedCommands(config)` merges `boundaries.allowedCommands` + `[testing.command]` + `metrics[*].command` per spec §3 line 188 + §10 line 512. `defaultRetrospectorGlobs()` covers default + tagged prompt directories.
+- `src/agent-runtime/toolset.ts` (`buildToolset(role, config, paths) → Tool[]`) returns the exact palette per role from spec §3 — Scout/Gatekeeper read-only; Worker adds `runCommand` + `writeFile` (+ `deleteFile` when `boundaries.allowDelete: true`); Retrospector gets `readLog` + a scoped `readFile` for `.evolving/prompts/*.md`. `aggregateAllowedCommands(config)` merges `boundaries.allowedCommands` + `[testing.command]` + `metrics[*].command` per spec §3 line 188 + §10 line 512. `defaultRetrospectorGlobs(tag?)` narrows to **just that tag's** prompts dir when called with a tag (cross-tag isolation); falls back to the union of layouts when called without one.
 
 ### Persistence
 
@@ -74,7 +74,7 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 
 ### Scalar metrics runner
 
-- `src/orchestrator/metrics-runner.ts` (`runMetrics(opts) → MetricSnapshot`; `mergeScalarStats(baseline, postWork, metrics) → ScalarStats`) — spawns each configured metric command at baseline + post-work, parses numeric stdout, records `null` on failure, non-numeric output, compound rejection, timeout, or skip via `sampleEveryNCycles`. Compound rejection reuses `validateCommand` with `[entry.command]` as the implicit single-entry allowlist (per spec §10 line 513). Merge step computes the `improved` flag from the configured `direction`; observational metrics (no direction) get `improved: null` per spec §5.
+- `src/orchestrator/metrics-runner.ts` (`runMetrics(opts) → MetricSnapshot`; `mergeScalarStats(baseline, postWork, metrics) → ScalarStats`) — spawns each configured metric command at baseline + post-work, parses numeric stdout, records `null` on failure, non-numeric output, compound rejection, timeout, or skip via `sampleEveryNCycles`. Compound rejection reuses `validateCommand` with `[entry.command]` as the implicit single-entry allowlist (per spec §10 line 513). Optional `onResult` callback fires once per metric per sample with a `MetricFailureReason` (`"skipped" | "compound-rejection" | "spawn-error" | "timeout" | "non-zero-exit" | "empty-output" | "non-numeric-output"`) so the orchestrator can surface misconfigurations on stdout — the wire shape stays `number | null` per spec §10. Merge step computes the `improved` flag from the configured `direction`; observational metrics (no direction) get `improved: null` per spec §5.
 
 ### Built-in metrics
 
@@ -158,6 +158,4 @@ Order is roughly the next chunks we'd take in, but not strict — pick what unbl
 
 If anything in the wiki currently disagrees with `src/`, list it here so a future chunk can reconcile rather than discovering it by accident. Empty is the goal state.
 
-- **`readFile` body duplicated in `scoped-read-file.ts`.** The pagination + EOF-marker + path-scope flow is reimplemented rather than wrapped (no clean post-process hook for the additional glob check). Risk: header format / pagination semantics drift between the two files. Fix when next touching either: extract a shared inner helper. Tracked here so the next edit in this neighborhood doesn't compound the duplication.
-- **Retrospector glob narrowing belongs to the orchestrator chunk.** `defaultRetrospectorGlobs()` returns both `.evolving/prompts/*.md` and `.evolving/*/prompts/*.md`. That's the right fallback for callers that don't yet know the active tag, but the orchestrator should pass a single tag-narrowed glob (`.evolving/prompts/*.md` for `main`, `.evolving/<tag>/prompts/*.md` otherwise) so the Retrospector cannot inspect prompts from other tags. Wire this in the orchestrator chunk.
-- **`MetricSnapshot` collapses every failure cause into `null`.** `runMetrics` returns `null` whether the cause was compound rejection, non-zero exit, non-numeric stdout, timeout, spawn error, or `sampleEveryNCycles` skip. Spec §10's wire shape (`number | null`) doesn't carry a reason, so this matches the spec — but the orchestrator wire-up chunk needs a logging surface so a user can distinguish "metric is misconfigured" from "metric was skipped this cycle." Resolve before metrics run autonomously.
+_(none — last reconciliation 2026-04-26.)_

@@ -160,8 +160,21 @@ describe("metricAllowedCommands", () => {
 });
 
 describe("defaultRetrospectorGlobs", () => {
-  test("covers default-tag and tagged prompt locations", () => {
-    expect(defaultRetrospectorGlobs()).toContain(".evolving/prompts/*.md");
-    expect(defaultRetrospectorGlobs()).toContain(".evolving/*/prompts/*.md");
+  test("with no tag: union of default + namespaced layouts (caller doesn't yet know the tag)", () => {
+    const globs = defaultRetrospectorGlobs();
+    expect(globs).toContain(".evolving/prompts/*.md");
+    expect(globs).toContain(".evolving/*/prompts/*.md");
+  });
+
+  test("tag === 'main': narrows to the flat default-tag prompts dir only", () => {
+    expect(defaultRetrospectorGlobs("main")).toEqual([".evolving/prompts/*.md"]);
+  });
+
+  test("non-default tag: narrows to that tag's namespaced prompts dir only", () => {
+    expect(defaultRetrospectorGlobs("experiment")).toEqual([".evolving/experiment/prompts/*.md"]);
+    // Cross-tag isolation: an `experiment`-scoped Retrospector cannot match
+    // the default-tag layout or another tag's directory.
+    expect(defaultRetrospectorGlobs("experiment")).not.toContain(".evolving/prompts/*.md");
+    expect(defaultRetrospectorGlobs("experiment")).not.toContain(".evolving/*/prompts/*.md");
   });
 });

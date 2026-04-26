@@ -11,28 +11,16 @@
  * glob set.
  */
 
-import { readFile as fsReadFile } from "node:fs/promises";
 import picomatch from "picomatch";
-import { z } from "zod";
-import { resolveInsideCwd } from "./path-scope.js";
-import { applyHardBackstop, type Tool, type ToolResult } from "./types.js";
-
-const inputSchema = z.object({
-  path: z.string().min(1),
-  offset: z.number().int().min(1).optional(),
-  limit: z.number().int().min(1).optional(),
-});
-
-type ScopedReadFileInput = z.infer<typeof inputSchema>;
+import { type ReadFileInput, readFileInputSchema, readPaginated } from "./read-file.js";
+import type { Tool, ToolResult } from "./types.js";
 
 export interface ScopedReadFileOptions {
   /** Globs (cwd-relative) that the `path` argument must match at least one of. */
   allowedGlobs: readonly string[];
 }
 
-const DEFAULT_LIMIT = 2_000;
-
-export function createScopedReadFile(options: ScopedReadFileOptions): Tool<ScopedReadFileInput> {
+export function createScopedReadFile(options: ScopedReadFileOptions): Tool<ReadFileInput> {
   const { allowedGlobs } = options;
   const matcher = picomatch([...allowedGlobs]);
   const globsLabel = allowedGlobs.join(", ");
@@ -40,7 +28,7 @@ export function createScopedReadFile(options: ScopedReadFileOptions): Tool<Scope
   return {
     name: "readFile",
     description: `Read a file at \`path\` with line-based pagination. \`path\` is restricted to: ${globsLabel}. Reads outside this allowlist are rejected.`,
-    inputSchema,
+    inputSchema: readFileInputSchema,
     async execute(input, ctx): Promise<ToolResult> {
       if (!matcher(input.path)) {
         return {
@@ -48,37 +36,7 @@ export function createScopedReadFile(options: ScopedReadFileOptions): Tool<Scope
           isError: true,
         };
       }
-
-      const scope = await resolveInsideCwd(input.path, ctx.cwd);
-      if (!scope.ok) {
-        return { data: scope.error, isError: true };
-      }
-
-      const offset = input.offset ?? 1;
-      const limit = input.limit ?? DEFAULT_LIMIT;
-
-      let content: string;
-      try {
-        content = await fsReadFile(scope.absolute, "utf8");
-      } catch (err) {
-        return { data: errorMessage(err), isError: true };
-      }
-
-      const lines = content.split("\n");
-      const totalLines = lines.length;
-      const start = offset - 1;
-      const end = Math.min(start + limit, totalLines);
-      const slice = lines.slice(start, end);
-
-      const header =
-        `// ${input.path} — lines ${offset}-${start + slice.length} of ${totalLines}` +
-        (end >= totalLines ? " (EOF)" : "");
-
-      return { data: applyHardBackstop(`${header}\n${slice.join("\n")}`), isError: false };
+      return readPaginated(input, ctx.cwd);
     },
   };
-}
-
-function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }

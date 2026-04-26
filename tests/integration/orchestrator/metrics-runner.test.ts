@@ -2,7 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { mergeScalarStats, runMetrics } from "../../../src/orchestrator/metrics-runner.js";
+import {
+  type MetricResultEvent,
+  mergeScalarStats,
+  runMetrics,
+} from "../../../src/orchestrator/metrics-runner.js";
 import type { Config } from "../../../src/schema/config.js";
 
 function withTempDir(fn: (dir: string) => Promise<void> | void): Promise<void> {
@@ -119,6 +123,55 @@ describe("runMetrics", () => {
         metrics: metrics(["x", { command: "evolving-nonexistent-program-xyz" }]),
       });
       expect(result.x).toBeNull();
+    });
+  });
+
+  test("onResult callback fires with reason `null` on success", async () => {
+    await withTempDir(async (dir) => {
+      writeFileSync(join(dir, "n.js"), "console.log(7)");
+      const events: MetricResultEvent[] = [];
+      await runMetrics({
+        cwd: dir,
+        cycleNumber: 1,
+        metrics: metrics(["loc", { command: "node n.js" }]),
+        onResult: (e) => events.push(e),
+      });
+      expect(events).toEqual([{ name: "loc", value: 7, reason: null }]);
+    });
+  });
+
+  test("onResult reasons distinguish each failure cause", async () => {
+    await withTempDir(async (dir) => {
+      writeFileSync(join(dir, "fail.js"), "process.exit(1)");
+      writeFileSync(join(dir, "wat.js"), "console.log('seventeen')");
+      writeFileSync(join(dir, "silent.js"), "");
+      writeFileSync(join(dir, "hang.js"), "setInterval(() => {}, 1000)");
+
+      const events: MetricResultEvent[] = [];
+      await runMetrics({
+        cwd: dir,
+        cycleNumber: 5,
+        metrics: metrics(
+          ["compound", { command: "echo ok && rm /" }],
+          ["nonzero", { command: "node fail.js" }],
+          ["nonnumeric", { command: "node wat.js" }],
+          ["empty", { command: "node silent.js" }],
+          ["timeout", { command: "node hang.js" }],
+          ["spawn", { command: "evolving-nonexistent-program-xyz" }],
+          ["skipped", { command: "node wat.js", sampleEveryNCycles: 100 }],
+        ),
+        timeoutMs: 100,
+        onResult: (e) => events.push(e),
+      });
+
+      const byName = new Map(events.map((e) => [e.name, e.reason]));
+      expect(byName.get("compound")).toBe("compound-rejection");
+      expect(byName.get("nonzero")).toBe("non-zero-exit");
+      expect(byName.get("nonnumeric")).toBe("non-numeric-output");
+      expect(byName.get("empty")).toBe("empty-output");
+      expect(byName.get("timeout")).toBe("timeout");
+      expect(byName.get("spawn")).toBe("spawn-error");
+      expect(byName.get("skipped")).toBe("skipped");
     });
   });
 });

@@ -56,7 +56,12 @@ import type {
 } from "../schema/log-entry.js";
 import type { TestResult } from "../schema/test-result.js";
 import { runBuiltinLoc } from "./builtin-metrics.js";
-import { type MetricSnapshot, mergeScalarStats, runMetrics } from "./metrics-runner.js";
+import {
+  type MetricResultEvent,
+  type MetricSnapshot,
+  mergeScalarStats,
+  runMetrics,
+} from "./metrics-runner.js";
 import { runTests } from "./test-runner.js";
 
 export interface CycleDeps {
@@ -68,6 +73,13 @@ export interface CycleDeps {
   runtime: AgentRuntime;
   rolePrompts: Record<AgentRole, string>;
   toolsetPaths: ToolsetPaths;
+  /**
+   * Optional logging hook for metric evaluation. Called once per metric per
+   * sample (baseline + post-work) with the value + reason for any null.
+   * Enables `evolving run` to surface "metric is misconfigured" vs
+   * "metric was skipped this cycle" without re-deriving from log entries.
+   */
+  onMetricResult?: (phase: "baseline" | "postWork", event: MetricResultEvent) => void;
 }
 
 export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
@@ -106,6 +118,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       cwd: deps.cwd,
       cycleNumber: deps.cycleNumber,
       metrics: deps.config.metrics,
+      onResult: (event) => deps.onMetricResult?.("baseline", event),
     });
     const baselineLoc = await runBuiltinLoc({ cwd: deps.cwd });
 
@@ -195,6 +208,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       cwd: deps.cwd,
       cycleNumber: deps.cycleNumber,
       metrics: deps.config.metrics,
+      onResult: (event) => deps.onMetricResult?.("postWork", event),
     });
     const postWorkLoc = await runBuiltinLoc({ cwd: deps.cwd });
     const scalarStats = composeScalarStats(

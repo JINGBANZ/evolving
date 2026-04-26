@@ -146,7 +146,7 @@ export async function runCommand(
   const runtime = io.runtimeFactory ? io.runtimeFactory() : createClaudeCliRuntime();
   const toolsetPaths = {
     logPath: paths.logPath,
-    retrospectorReadGlobs: defaultRetrospectorGlobs(),
+    retrospectorReadGlobs: defaultRetrospectorGlobs(tag),
   };
 
   // Loop.
@@ -174,6 +174,13 @@ export async function runCommand(
         runtime,
         rolePrompts,
         toolsetPaths,
+        onMetricResult: (phase, event) => {
+          // Skip the success and the skipped-by-sampling cases — both are
+          // expected. Surface anything that signals a misconfigured metric so
+          // the user notices before relying on the (silent) `null` endpoint.
+          if (event.reason === null || event.reason === "skipped") return;
+          io.print(`metric ${event.name} (${phase}): ${event.reason}`);
+        },
       });
 
       await appendCycleEntry(paths.logPath, entry);
