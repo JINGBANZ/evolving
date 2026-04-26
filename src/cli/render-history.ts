@@ -43,9 +43,9 @@ function filterEntries(entries: CycleEntry[], opts: RenderHistoryOptions): Cycle
 }
 
 function renderTable(entries: CycleEntry[]): string {
-  const header = "Cycle  Status   Duration  Tokens  Coverage   Task";
+  const header = "Cycle  Status   Duration  Tokens  Coverage  Task";
   const sep =
-    "-----  -------  --------  ------  --------   --------------------------------------------";
+    "-----  -------  --------  ------  --------  --------------------------------------------";
   const rows = entries.map(renderRow);
   return [header, sep, ...rows].join("\n");
 }
@@ -57,7 +57,7 @@ function renderRow(entry: CycleEntry): string {
   const tokens = formatTokens(totalTokens(entry)).padEnd(6, " ");
   const coverage = renderCoverage(entry).padEnd(8, " ");
   const task = renderTask(entry);
-  return `${cycle}  ${status}  ${duration}  ${tokens}  ${coverage}   ${task}`;
+  return `${cycle}  ${status}  ${duration}  ${tokens}  ${coverage}  ${task}`;
 }
 
 function totalTokens(e: CycleEntry): number {
@@ -68,7 +68,8 @@ function formatDuration(seconds: number): string {
   const total = Math.round(seconds);
   const m = Math.floor(total / 60);
   const s = total % 60;
-  return `${m}m ${s}s`;
+  // Seconds zero-padded so columns line up (`0m 08s`, `1m 02s`, `4m 33s`).
+  return `${m}m ${String(s).padStart(2, "0")}s`;
 }
 
 function formatTokens(n: number): string {
@@ -93,6 +94,10 @@ function renderCoverage(e: CycleEntry): string {
       return baseline === undefined ? "—" : fmtCov(baseline);
     case "crash":
       return baseline === undefined ? "—" : fmtCov(baseline);
+    default: {
+      const _exhaustive: never = e;
+      return _exhaustive;
+    }
   }
 }
 
@@ -109,6 +114,10 @@ function renderTask(e: CycleEntry): string {
       return "—";
     case "crash":
       return `(${e.phase} phase: ${e.error})`;
+    default: {
+      const _exhaustive: never = e;
+      return _exhaustive;
+    }
   }
 }
 

@@ -44,7 +44,7 @@ function keepEntry(cycle: number, task: string): CycleEntry {
 
 function writeLog(logPath: string, entries: CycleEntry[]): void {
   mkdirSync(join(logPath, ".."), { recursive: true });
-  const body = entries.map((e) => JSON.stringify(e)).join("\n") + (entries.length ? "\n" : "");
+  const body = entries.map((e) => `${JSON.stringify(e)}\n`).join("");
   writeFileSync(logPath, body);
 }
 
@@ -97,9 +97,9 @@ describe("historyCommand", () => {
       const { io: io1, lines: l1 } = captureIO();
       await historyCommand({ cwd, since: 55 }, io1);
       const out1 = l1.join("\n");
-      expect(out1).not.toContain(" t1 ");
-      expect(out1).toContain("t55");
-      expect(out1).toContain("t60");
+      expect(out1).not.toMatch(/\bt1\b/);
+      expect(out1).toMatch(/\bt55\b/);
+      expect(out1).toMatch(/\bt60\b/);
 
       const { io: io2, lines: l2 } = captureIO();
       await historyCommand({ cwd, all: true }, io2);
@@ -113,7 +113,6 @@ describe("historyCommand", () => {
       const logPath = join(cwd, "evolving.log.jsonl");
       const good = JSON.stringify(keepEntry(1, "good task"));
       const malformed = "{ this is not json";
-      writeLog(logPath, []); // create dir
       writeFileSync(logPath, `${good}\n${malformed}\n`);
 
       const { io, lines } = captureIO();

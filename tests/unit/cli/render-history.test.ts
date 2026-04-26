@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { renderHistory } from "../../../src/cli/render-history.js";
-import type { CycleEntry } from "../../../src/schema/log-entry.js";
+import type { CrashEntry, CycleEntry } from "../../../src/schema/log-entry.js";
 
 const emptyDiff = {
   codeFilesChanged: [],
@@ -85,7 +85,7 @@ function crash(args: {
   cycle: number;
   duration_s?: number;
   tokens?: number;
-  phase: CycleEntry extends infer T ? (T extends { phase: infer P } ? P : never) : never;
+  phase: CrashEntry["phase"];
   error: string;
   task?: string | null;
   baselineCov?: number;
@@ -151,7 +151,7 @@ describe("renderHistory — table rows", () => {
     const entries = [idle({ cycle: 44, duration_s: 8, tokens: 3_000, baselineCov: 79 })];
     const out = renderHistory(entries, {});
     expect(out).toContain("idle");
-    expect(out).toContain("0m 8s");
+    expect(out).toContain("0m 08s");
     expect(out).toContain("3k");
     expect(out).toMatch(/\b79\b(?!\s*→)/); // 79, not "79 → ..."
     expect(out).toContain("—");
@@ -169,7 +169,7 @@ describe("renderHistory — table rows", () => {
     ];
     const out = renderHistory(entries, {});
     expect(out).toContain("crash");
-    expect(out).toContain("1m 2s");
+    expect(out).toContain("1m 02s");
     expect(out).toContain("5k");
     expect(out).toMatch(/\(.*writeFile rejected path.*\)/);
     // The Coverage column should show `—` for crash without baseline.
@@ -236,6 +236,24 @@ describe("renderHistory — summary footer", () => {
     expect(out).toMatch(/cumulative tokens (4\.5k|4500|5k)/);
     expect(out).toContain("coverage trend 60 → 70 (+10)");
   });
+
+  test("coverage trend skips leading entries with no baseline", () => {
+    // First entry crashes before baseline; trend should anchor on cycle 2's baseline.
+    const entries: CycleEntry[] = [
+      crash({ cycle: 1, phase: "baseline", error: "exec failed" }), // no tests at all
+      keep({ cycle: 2, task: "t", baselineCov: 60, postWorkCov: 70 }),
+    ];
+    const out = renderHistory(entries, {});
+    expect(out).toContain("coverage trend 60 → 70 (+10)");
+  });
+
+  test("coverage trend omitted when no entry has a baseline coverage value", () => {
+    // Only postWork present somewhere, but no baseline anywhere — trend
+    // should be omitted (not rendered as `null → ...`).
+    const entries: CycleEntry[] = [idle({ cycle: 1 })]; // no tests at all
+    const out = renderHistory(entries, {});
+    expect(out).not.toContain("coverage trend");
+  });
 });
 
 describe("renderHistory — filters", () => {
@@ -246,18 +264,18 @@ describe("renderHistory — filters", () => {
       keep({ cycle: 3, task: "t3" }),
     ];
     const out = renderHistory(entries, { since: 2 });
-    expect(out).not.toContain("t1");
-    expect(out).toContain("t2");
-    expect(out).toContain("t3");
+    expect(out).not.toMatch(/\bt1\b/);
+    expect(out).toMatch(/\bt2\b/);
+    expect(out).toMatch(/\bt3\b/);
   });
 
   test("default shows last 50 cycles", () => {
     const entries: CycleEntry[] = [];
     for (let i = 1; i <= 60; i++) entries.push(keep({ cycle: i, task: `t${i}` }));
     const out = renderHistory(entries, {});
-    expect(out).not.toContain(" t1 "); // first 10 dropped
-    expect(out).toContain("t11");
-    expect(out).toContain("t60");
+    expect(out).not.toMatch(/\bt1\b/); // first 10 dropped
+    expect(out).toMatch(/\bt11\b/);
+    expect(out).toMatch(/\bt60\b/);
     expect(out).toContain("50 cycles shown");
   });
 
@@ -265,8 +283,8 @@ describe("renderHistory — filters", () => {
     const entries: CycleEntry[] = [];
     for (let i = 1; i <= 60; i++) entries.push(keep({ cycle: i, task: `t${i}` }));
     const out = renderHistory(entries, { all: true });
-    expect(out).toContain("t1");
-    expect(out).toContain("t60");
+    expect(out).toMatch(/\bt1\b/);
+    expect(out).toMatch(/\bt60\b/);
     expect(out).toContain("60 cycles shown");
   });
 });
@@ -315,4 +333,34 @@ describe("renderHistory — sparklines", () => {
     expect(lines.find((l) => l.trim().startsWith("lint"))).toBeDefined();
     expect(lines.find((l) => l.trim().startsWith("loc"))).toBeDefined();
   });
+
+  test("buckets sparklines to a fixed 24-cell width past the threshold", () => {
+    // 50 cycles → bucket into 24 cells. Without bucketing the line would be
+    // 50 chars wide; with bucketing it's exactly 24.
+    const entries: CycleEntry[] = [];
+    for (let i = 1; i <= 50; i++) {
+      entries.push(
+        keep({ cycle: i, task: `t${i}`, baselineCov: 50 + i / 10, postWorkCov: 50 + i / 10 }),
+      );
+    }
+    const out = renderHistory(entries, { all: true });
+    const lines = out.split("\n");
+
+    // Coverage sparkline: 24 chars after the 11-char label column.
+    const cov = lines.find((l) => /^coverage\s+[▁▂▃▄▅▆▇█]/.test(l));
+    expect(cov).toBeDefined();
+    if (cov) expect(stripLabel(cov).length).toBe(24);
+
+    const keepLine = lines.find((l) => l.trim().startsWith("keep-rate"));
+    if (keepLine) expect(stripLabel(keepLine).length).toBe(24);
+
+    const tokLine = lines.find((l) => l.trim().startsWith("tokens/cy"));
+    if (tokLine) expect(stripLabel(tokLine).length).toBe(24);
+  });
 });
+
+function stripLabel(line: string): string {
+  // The renderer pads labels to an 11-char column, so the chars after that
+  // are the sparkline payload.
+  return line.slice(11);
+}
