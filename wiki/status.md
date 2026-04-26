@@ -129,6 +129,7 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 - `tests/e2e/orchestrator/run-cycle.test.ts` — real-git cycle integration over a temp repo. `AgentRuntime` is the only mocked surface. Covers happy-keep, idle, discard-with-reset, baseline-fail, scout-timeout, worker-schema-fail, gatekeeper-timeout-with-reset, token-budget-exceeded at every phase, coverage-constraint, non-empty DiffStats, multi-cycle history accumulation, empty Worker commit, failing scalar metric.
 - `tests/e2e/cli/init.test.ts` — real-git `evolving init` (default + named tag, idempotency, `--reinit`, `.gitignore` dedupe, re-init preserves committed history).
 - `tests/e2e/cli/run.test.ts` — real-git `evolving run` preflight (branch / dirty-tree / config), single-cycle, lifetime token cap, max-cycles-without-progress, lockfile contention + stale-lock recovery, SIGINT mid-run reset + lock release, re-entrant SIGINT guard.
+- `tests/e2e/runtime/claude-cli-smoke.test.ts` — env-gated real-subprocess smoke. Skipped unless `EVOLVING_E2E=1`. Drives `createClaudeCliRuntime()` against the real `@anthropic-ai/claude-agent-sdk` `query()` with a "respond with exactly this JSON literal" prompt; asserts `status: "ok"`, non-zero `tokensUsed`, and parsed-JSON match. Tripwire for SDK-version drift in the `Options` shape, the `SDKResultMessage` shape, and the four `usage` token fields.
 
 ### Quality gates
 
@@ -150,10 +151,6 @@ Order is roughly the next chunks we'd take in, but not strict — pick what unbl
 
 - `merge` (interactive merge to user's main branch) — [architecture.md §9](./architecture.md#9-cli-interface--onboarding)
 - `init` interactive prompts. v1 writes a default config template; the user edits `evolving.config.json` after init. Interactive goal/boundary prompts can come later.
-
-### End-to-end tests
-
-- **Real Claude Code subprocess smoke run** — would catch SDK-version drift in `@anthropic-ai/claude-agent-sdk`'s `query()` and real-model behavior. Recommend gating behind `EVOLVING_E2E=1` so CI doesn't burn credits. The other test tiers (real-git cycle, real-git CLI, in-process MCP) are built and listed under "Built" above.
 
 ---
 
