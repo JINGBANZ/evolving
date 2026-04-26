@@ -29,6 +29,7 @@
  * pick its own palette.
  */
 
+import { DEFAULT_TAG } from "../persistence/tag-paths.js";
 import type { Config } from "../schema/config.js";
 import { createDeleteFile } from "../tool/delete-file.js";
 import { listFiles } from "../tool/list-files.js";
@@ -65,7 +66,7 @@ const DEFAULT_RETROSPECTOR_GLOBS = [".evolving/prompts/*.md", ".evolving/*/promp
  */
 export function defaultRetrospectorGlobs(tag?: string): readonly string[] {
   if (tag === undefined) return DEFAULT_RETROSPECTOR_GLOBS;
-  if (tag === "main") return [".evolving/prompts/*.md"];
+  if (tag === DEFAULT_TAG) return [".evolving/prompts/*.md"];
   return [`.evolving/${tag}/prompts/*.md`];
 }
 

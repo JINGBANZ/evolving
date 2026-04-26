@@ -75,14 +75,32 @@ export async function runMetrics(opts: RunMetricsOptions): Promise<MetricSnapsho
   for (const [name, entry] of Object.entries(metrics)) {
     if (entry.sampleEveryNCycles && cycleNumber % entry.sampleEveryNCycles !== 0) {
       out[name] = null;
-      onResult?.({ name, value: null, reason: "skipped" });
+      emit(onResult, { name, value: null, reason: "skipped" });
       continue;
     }
     const result = await runOne(entry, cwd, timeoutMs);
     out[name] = result.value;
-    onResult?.({ name, ...result });
+    emit(onResult, { name, ...result });
   }
   return out;
+}
+
+/**
+ * Invoke a user-supplied logging callback without letting it crash the cycle.
+ * `runMetrics` runs at every cycle boundary; a buggy logger would otherwise
+ * tear down the loop on a metric we already evaluated successfully.
+ */
+function emit(
+  onResult: ((event: MetricResultEvent) => void) | undefined,
+  event: MetricResultEvent,
+): void {
+  if (!onResult) return;
+  try {
+    onResult(event);
+  } catch {
+    // Swallow — logging hooks are best-effort. The metric value is already
+    // captured in `out` so the cycle entry remains correct.
+  }
 }
 
 interface RunOneResult {
