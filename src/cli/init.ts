@@ -2,7 +2,9 @@
  * `evolving init` — scaffolds the on-disk artifacts spec §11 calls out:
  *
  *   - `evolving.config.json` at the repo root (skipped if it exists; `--reinit`
- *     overwrites). Contains the goal + boundaries + safety + metrics shape.
+ *     overwrites). Built from interactive answers (goal + runtime backend);
+ *     boundaries use a safe-defaults preset that the user edits in the
+ *     config file afterward.
  *   - `evolving/<tag>` branch, created from current HEAD if missing.
  *   - `.evolving/prompts/*.md` (default tag) or `.evolving/<tag>/prompts/*.md`
  *     (named tag) populated with the four default agent prompts. Existing
@@ -10,25 +12,40 @@
  *   - `.gitignore` entries: `evolving.log.jsonl`, `.evolving/lock`,
  *     `.evolving/<tag>/`, `.evolving/retrospectives/`.
  *
- * v1 is non-interactive: a default config template is written when the
- * config file is missing. Interactive prompts (goal, boundaries) can come
- * later — for now the user edits `evolving.config.json` after init. The
- * function is idempotent: re-running on an initialized repo only touches
- * what's missing (with `--reinit` to overwrite the config).
+ * The function is idempotent: re-running on an initialized repo only touches
+ * what's missing (with `--reinit` to overwrite the config). Prompts are only
+ * invoked when the config is being (re)written — second runs without
+ * `--reinit` skip them entirely.
  */
 
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { createInterface } from "node:readline/promises";
 import { GitError, runGit } from "../git/run-git.js";
 import { scaffoldPrompts } from "../persistence/scaffold-prompts.js";
 import { DEFAULT_TAG, resolveTagPaths } from "../persistence/tag-paths.js";
+
+/**
+ * Interactive question seam. Tests inject canned answers; production wires
+ * a `node:readline` instance against stdin/stdout (see `defaultPrompts`).
+ * Mirrors the `confirm` seam in `src/cli/merge.ts`. `dispose` releases any
+ * underlying resource (e.g. a readline interface) and runs in a `finally`
+ * around the prompt session so a thrown question doesn't pin the event loop.
+ */
+export interface InitPrompts {
+  goal: () => Promise<string>;
+  backend: () => Promise<string>;
+  dispose?: () => void;
+}
 
 export interface InitCommandOptions {
   cwd: string;
   tag?: string;
   /** When true, overwrite `evolving.config.json` even if present. */
   reinit?: boolean;
+  /** Test seam — defaults to a real readline-on-stdin prompter. */
+  prompts?: InitPrompts;
 }
 
 export interface InitCommandIO {
@@ -37,47 +54,62 @@ export interface InitCommandIO {
 
 export type InitCommandExit =
   | { kind: "ok"; tag: string; branch: string }
-  | { kind: "git-error"; reason: string };
+  | { kind: "git-error"; reason: string }
+  | { kind: "input-error"; reason: string };
 
-const DEFAULT_CONFIG = {
-  version: 1,
-  goal: "Improve this project — fill in your specific goal here.",
-  boundaries: {
-    protectedPaths: [],
-    allowedFileExtensions: [".ts", ".tsx", ".js", ".jsx", ".json", ".md", ".css"],
-    allowDelete: false,
-    allowedCommands: [],
-    testFilePatterns: [
-      "**/*.test.ts",
-      "**/*.test.tsx",
-      "**/*.spec.ts",
-      "**/*.test.js",
-      "**/*.test.jsx",
-      "**/*.spec.js",
-      "**/*_test.py",
-      "**/test_*.py",
-      "**/tests/**",
-      "**/test/**",
-      "**/__tests__/**",
-    ],
-  },
-  testing: {
-    command: "npm test",
-    coverageThreshold: 80,
-  },
-  runtime: {
-    backend: "claude-cli",
-    timeoutMinutes: 15,
-    timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
-  },
-  safety: {
-    maxCyclesWithoutProgress: 5,
-    maxTokensPerCycle: 100_000,
-    maxTotalTokens: 1_000_000,
-  },
-  retrospect: { windowSize: 20 },
-  metrics: {},
+const SUPPORTED_BACKENDS = ["claude-cli"] as const;
+type SupportedBackend = (typeof SUPPORTED_BACKENDS)[number];
+
+/**
+ * Safe-defaults boundaries preset. The user is expected to edit
+ * `evolving.config.json` after init to widen these — that's the documented
+ * UX (spec §11). Keep the preset conservative: no allowed shell commands,
+ * no protected paths beyond the implicit `.git` block (enforced in code,
+ * not config), no deletes, and a permissive code-file extension list.
+ */
+const BOUNDARIES_PRESET = {
+  protectedPaths: [] as string[],
+  allowedFileExtensions: [".ts", ".tsx", ".js", ".jsx", ".json", ".md", ".css"],
+  allowDelete: false,
+  allowedCommands: [] as string[],
+  testFilePatterns: [
+    "**/*.test.ts",
+    "**/*.test.tsx",
+    "**/*.spec.ts",
+    "**/*.test.js",
+    "**/*.test.jsx",
+    "**/*.spec.js",
+    "**/*_test.py",
+    "**/test_*.py",
+    "**/tests/**",
+    "**/test/**",
+    "**/__tests__/**",
+  ],
 };
+
+function buildConfig(args: { goal: string; backend: SupportedBackend }) {
+  return {
+    version: 1,
+    goal: args.goal,
+    boundaries: BOUNDARIES_PRESET,
+    testing: {
+      command: "npm test",
+      coverageThreshold: 80,
+    },
+    runtime: {
+      backend: args.backend,
+      timeoutMinutes: 15,
+      timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
+    },
+    safety: {
+      maxCyclesWithoutProgress: 5,
+      maxTokensPerCycle: 100_000,
+      maxTotalTokens: 1_000_000,
+    },
+    retrospect: { windowSize: 20 },
+    metrics: {},
+  };
+}
 
 const GITIGNORE_BLOCK = [
   "# evolving",
@@ -99,8 +131,23 @@ export async function initCommand(
   const configPath = join(opts.cwd, "evolving.config.json");
 
   // 1. Config.
-  if (!existsSync(configPath) || opts.reinit) {
-    await writeFile(configPath, `${JSON.stringify(DEFAULT_CONFIG, null, 2)}\n`, "utf8");
+  const writeFreshConfig = !existsSync(configPath) || opts.reinit === true;
+  if (writeFreshConfig) {
+    const prompts = opts.prompts ?? defaultPrompts();
+    let answers: { goal: string; backend: SupportedBackend };
+    try {
+      answers = await collectAnswers(prompts);
+    } catch (err) {
+      const reason = (err as Error).message;
+      io.print(`init aborted: ${reason}`);
+      return { kind: "input-error", reason };
+    } finally {
+      // Always release the prompter — a thrown question (e.g. EOF on stdin)
+      // would otherwise leave the readline pinning the event loop.
+      prompts.dispose?.();
+    }
+    const cfg = buildConfig(answers);
+    await writeFile(configPath, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
     io.print(`wrote ${configPath}`);
   } else {
     io.print(`kept existing ${configPath}`);
@@ -174,6 +221,82 @@ async function ensureBranch(cwd: string, branch: string): Promise<void> {
   if (head !== `refs/heads/${branch}`) {
     await runGit(cwd, ["checkout", "-q", branch]);
   }
+}
+
+async function collectAnswers(
+  prompts: InitPrompts,
+): Promise<{ goal: string; backend: SupportedBackend }> {
+  const rawGoal = await prompts.goal();
+  const goal = rawGoal.trim();
+  if (goal.length === 0) {
+    throw new Error("project goal cannot be empty");
+  }
+  const rawBackend = (await prompts.backend()).trim();
+  // Single supported backend today; anything else is a misconfiguration the
+  // user should see at init time rather than discover at first `evolving run`.
+  if (!isSupportedBackend(rawBackend)) {
+    throw new Error(
+      `unsupported runtime backend '${rawBackend}' — supported: ${SUPPORTED_BACKENDS.join(", ")}`,
+    );
+  }
+  return { goal, backend: rawBackend };
+}
+
+function isSupportedBackend(value: string): value is SupportedBackend {
+  return (SUPPORTED_BACKENDS as readonly string[]).includes(value);
+}
+
+/**
+ * Default readline-backed prompter. Exported for symmetry with `defaultConfirm`
+ * in `merge.ts` so a focused test can stub stdin/stdout instead of the real
+ * terminal. Production users never construct this directly.
+ *
+ * The readline is created lazily on the first `question()` and torn down by
+ * `dispose()` — the caller (`initCommand`) wraps the question session in a
+ * `try/finally` to guarantee cleanup even when a question rejects.
+ */
+export function defaultPrompts(
+  input: NodeJS.ReadableStream = process.stdin,
+  output: NodeJS.WritableStream = process.stdout,
+): InitPrompts {
+  let rl: ReturnType<typeof createInterface> | null = null;
+  // Tied to the readline lifecycle — fires when the underlying stream ends
+  // (Ctrl-D, EOF on a piped stdin, etc.) so a pending `question()` rejects
+  // instead of hanging forever.
+  let closedAbort: AbortController | null = null;
+  const ensureRl = () => {
+    if (!rl) {
+      rl = createInterface({ input, output });
+      closedAbort = new AbortController();
+      rl.once("close", () => {
+        closedAbort?.abort(new Error("stdin closed before an answer was provided"));
+      });
+    }
+    return { rl, signal: closedAbort?.signal };
+  };
+  return {
+    goal: async () => {
+      const { rl: reader, signal } = ensureRl();
+      return await reader.question("Project goal: ", { signal });
+    },
+    backend: async () => {
+      const { rl: reader, signal } = ensureRl();
+      const answer = await reader.question(
+        `Runtime backend [${SUPPORTED_BACKENDS.join("/")}, default ${SUPPORTED_BACKENDS[0]}]: `,
+        { signal },
+      );
+      const trimmed = answer.trim();
+      // Empty input → accept the single default. This keeps the UX a single
+      // <Enter> when there's only one option; future-compatible when more
+      // backends arrive (then the prompt's default becomes meaningful).
+      return trimmed.length === 0 ? SUPPORTED_BACKENDS[0] : trimmed;
+    },
+    dispose: () => {
+      rl?.close();
+      rl = null;
+      closedAbort = null;
+    },
+  };
 }
 
 async function ensureGitignore(cwd: string): Promise<void> {

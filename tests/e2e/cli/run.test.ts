@@ -32,7 +32,17 @@ async function withInitedRepo(
     runSync(cwd, "git", ["add", "README.md"]);
     runSync(cwd, "git", ["commit", "-q", "-m", "seed"]);
 
-    await initCommand({ cwd, tag: opts.tag }, { print: () => {} });
+    await initCommand(
+      {
+        cwd,
+        tag: opts.tag,
+        prompts: {
+          goal: () => Promise.resolve("test goal"),
+          backend: () => Promise.resolve("claude-cli"),
+        },
+      },
+      { print: () => {} },
+    );
 
     // Replace the default `npm test` command with a passing shell script.
     const testScript = "test.sh";

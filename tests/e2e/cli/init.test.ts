@@ -3,7 +3,8 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { initCommand } from "../../../src/cli/init.js";
+import { PassThrough, Writable } from "node:stream";
+import { defaultPrompts, type InitPrompts, initCommand } from "../../../src/cli/init.js";
 
 function runSync(cwd: string, cmd: string, args: string[]): void {
   const r = spawnSync(cmd, args, { cwd, stdio: "pipe", encoding: "utf8" });
@@ -33,11 +34,19 @@ function captureIO() {
   return { io: { print: (l: string) => lines.push(l) }, lines };
 }
 
+/** A non-interactive prompt seam for tests — returns canned answers. */
+function fixedPrompts(answers: { goal?: string; backend?: string } = {}): InitPrompts {
+  return {
+    goal: () => Promise.resolve(answers.goal ?? "Test goal."),
+    backend: () => Promise.resolve(answers.backend ?? "claude-cli"),
+  };
+}
+
 describe("initCommand", () => {
   test("default tag — writes config, creates evolving/main branch, scaffolds prompts", async () => {
     await withRepo(async (cwd) => {
       const { io, lines } = captureIO();
-      const r = await initCommand({ cwd }, io);
+      const r = await initCommand({ cwd, prompts: fixedPrompts() }, io);
       expect(r.kind).toBe("ok");
       if (r.kind === "ok") {
         expect(r.tag).toBe("main");
@@ -74,7 +83,7 @@ describe("initCommand", () => {
   test("named tag — namespaces prompts under .evolving/<tag>/prompts/", async () => {
     await withRepo(async (cwd) => {
       const { io } = captureIO();
-      const r = await initCommand({ cwd, tag: "perf" }, io);
+      const r = await initCommand({ cwd, tag: "perf", prompts: fixedPrompts() }, io);
       expect(r.kind).toBe("ok");
       expect(existsSync(join(cwd, ".evolving/perf/prompts/scout.md"))).toBe(true);
       expect(existsSync(join(cwd, ".evolving/prompts/scout.md"))).toBe(false);
@@ -87,13 +96,27 @@ describe("initCommand", () => {
   test("idempotent — re-running keeps the existing config and prompts", async () => {
     await withRepo(async (cwd) => {
       const { io } = captureIO();
-      await initCommand({ cwd }, io);
+      await initCommand({ cwd, prompts: fixedPrompts() }, io);
       // Mutate the user's config to verify it's preserved.
       writeFileSync(join(cwd, "evolving.config.json"), '{"version":1,"goal":"USER EDIT"}');
 
+      // Second call must not invoke prompts (config already exists, no --reinit).
+      const promptCalls: string[] = [];
+      const failingPrompts: InitPrompts = {
+        goal: () => {
+          promptCalls.push("goal");
+          return Promise.reject(new Error("must not prompt when config exists"));
+        },
+        backend: () => {
+          promptCalls.push("backend");
+          return Promise.reject(new Error("must not prompt when config exists"));
+        },
+      };
+
       const { io: io2, lines } = captureIO();
-      const r2 = await initCommand({ cwd }, io2);
+      const r2 = await initCommand({ cwd, prompts: failingPrompts }, io2);
       expect(r2.kind).toBe("ok");
+      expect(promptCalls).toHaveLength(0);
       const cfg = readFileSync(join(cwd, "evolving.config.json"), "utf8");
       expect(cfg).toContain("USER EDIT");
       expect(lines.some((l) => l.includes("kept existing"))).toBe(true);
@@ -103,17 +126,18 @@ describe("initCommand", () => {
   test("--reinit overwrites the config but never the prompt files", async () => {
     await withRepo(async (cwd) => {
       const { io } = captureIO();
-      await initCommand({ cwd }, io);
+      await initCommand({ cwd, prompts: fixedPrompts({ goal: "First goal" }) }, io);
       const promptPath = join(cwd, ".evolving/prompts/scout.md");
       writeFileSync(promptPath, "USER-EDITED PROMPT");
       writeFileSync(join(cwd, "evolving.config.json"), '{"version":1,"goal":"USER EDIT"}');
 
       const { io: io2 } = captureIO();
-      await initCommand({ cwd, reinit: true }, io2);
+      await initCommand({ cwd, reinit: true, prompts: fixedPrompts({ goal: "Reinit goal" }) }, io2);
 
-      // Config was overwritten back to the default template.
+      // Config was re-written from the new prompt answers.
       const cfg = JSON.parse(readFileSync(join(cwd, "evolving.config.json"), "utf8"));
       expect(cfg.runtime.backend).toBe("claude-cli");
+      expect(cfg.goal).toBe("Reinit goal");
       // Prompt was preserved.
       expect(readFileSync(promptPath, "utf8")).toBe("USER-EDITED PROMPT");
     });
@@ -122,8 +146,8 @@ describe("initCommand", () => {
   test("does not duplicate .gitignore entries on second run", async () => {
     await withRepo(async (cwd) => {
       const { io } = captureIO();
-      await initCommand({ cwd }, io);
-      await initCommand({ cwd }, io);
+      await initCommand({ cwd, prompts: fixedPrompts() }, io);
+      await initCommand({ cwd, prompts: fixedPrompts() }, io);
       const gitignore = readFileSync(join(cwd, ".gitignore"), "utf8");
       const hits = gitignore.split("\n").filter((l) => l.trim() === "evolving.log.jsonl");
       expect(hits).toHaveLength(1);
@@ -136,7 +160,7 @@ describe("initCommand", () => {
     // be a no-op for the scaffold commit if nothing changed.
     await withRepo(async (cwd) => {
       const { io } = captureIO();
-      await initCommand({ cwd }, io);
+      await initCommand({ cwd, prompts: fixedPrompts() }, io);
       const firstHead = spawnSync("git", ["rev-parse", "HEAD"], {
         cwd,
         encoding: "utf8",
@@ -154,7 +178,7 @@ describe("initCommand", () => {
 
       // Second init.
       const { io: io2 } = captureIO();
-      await initCommand({ cwd }, io2);
+      await initCommand({ cwd, prompts: fixedPrompts() }, io2);
       const thirdHead = spawnSync("git", ["rev-parse", "HEAD"], {
         cwd,
         encoding: "utf8",
@@ -163,6 +187,127 @@ describe("initCommand", () => {
       expect(thirdHead).toBe(secondHead);
       // Human's prompt edit is preserved.
       expect(readFileSync(join(cwd, ".evolving/prompts/scout.md"), "utf8")).toBe("USER EDIT");
+    });
+  });
+
+  describe("interactive flow", () => {
+    test("stores the prompted goal in the written config", async () => {
+      await withRepo(async (cwd) => {
+        const { io } = captureIO();
+        const prompts = fixedPrompts({ goal: "Make the test runner faster." });
+        const r = await initCommand({ cwd, prompts }, io);
+        expect(r.kind).toBe("ok");
+
+        const cfg = JSON.parse(readFileSync(join(cwd, "evolving.config.json"), "utf8"));
+        expect(cfg.goal).toBe("Make the test runner faster.");
+      });
+    });
+
+    test("uses the safe-defaults boundaries preset (user edits config later)", async () => {
+      await withRepo(async (cwd) => {
+        const { io } = captureIO();
+        await initCommand({ cwd, prompts: fixedPrompts() }, io);
+
+        const cfg = JSON.parse(readFileSync(join(cwd, "evolving.config.json"), "utf8"));
+        expect(cfg.boundaries.allowDelete).toBe(false);
+        expect(cfg.boundaries.allowedCommands).toEqual([]);
+        expect(cfg.boundaries.protectedPaths).toEqual([]);
+        expect(cfg.boundaries.allowedFileExtensions).toContain(".ts");
+        expect(cfg.boundaries.allowedFileExtensions).toContain(".md");
+        expect(cfg.boundaries.testFilePatterns.length).toBeGreaterThan(0);
+      });
+    });
+
+    test("rejects an empty goal", async () => {
+      // `goal: z.string().min(1)` in the config schema; surface the error
+      // before writing the config rather than producing an invalid file.
+      await withRepo(async (cwd) => {
+        const { io } = captureIO();
+        const prompts: InitPrompts = {
+          goal: () => Promise.resolve("   "),
+          backend: () => Promise.resolve("claude-cli"),
+        };
+        const r = await initCommand({ cwd, prompts }, io);
+        expect(r.kind).toBe("input-error");
+        // No config written.
+        expect(existsSync(join(cwd, "evolving.config.json"))).toBe(false);
+      });
+    });
+
+    test("uses the selected backend (single-option today, future-compat)", async () => {
+      await withRepo(async (cwd) => {
+        const { io } = captureIO();
+        const prompts = fixedPrompts({ backend: "claude-cli" });
+        await initCommand({ cwd, prompts }, io);
+
+        const cfg = JSON.parse(readFileSync(join(cwd, "evolving.config.json"), "utf8"));
+        expect(cfg.runtime.backend).toBe("claude-cli");
+      });
+    });
+
+    test("rejects an unknown runtime backend", async () => {
+      await withRepo(async (cwd) => {
+        const { io } = captureIO();
+        const prompts: InitPrompts = {
+          goal: () => Promise.resolve("test goal"),
+          backend: () => Promise.resolve("not-a-real-backend"),
+        };
+        const r = await initCommand({ cwd, prompts }, io);
+        expect(r.kind).toBe("input-error");
+        expect(existsSync(join(cwd, "evolving.config.json"))).toBe(false);
+      });
+    });
+  });
+
+  test("defaultPrompts — empty backend reply accepts the lone supported default", async () => {
+    const input = new PassThrough();
+    const output = new Writable({ write: (_c, _e, cb) => cb() });
+    const prompts = defaultPrompts(input, output);
+
+    // Each question() call waits on the next line — write after attaching the
+    // pending awaitable, mirroring `defaultConfirm`'s test pattern in merge.test.ts.
+    const goalPromise = prompts.goal();
+    input.write("Make tests faster.\n");
+    const goal = await goalPromise;
+
+    const backendPromise = prompts.backend();
+    input.write("\n");
+    const backend = await backendPromise;
+
+    expect(goal).toBe("Make tests faster.");
+    expect(backend).toBe("claude-cli");
+  });
+
+  test("defaultPrompts — explicit backend choice is returned as-typed", async () => {
+    const input = new PassThrough();
+    const output = new Writable({ write: (_c, _e, cb) => cb() });
+    const prompts = defaultPrompts(input, output);
+
+    const goalPromise = prompts.goal();
+    input.write("any goal\n");
+    expect(await goalPromise).toBe("any goal");
+
+    const backendPromise = prompts.backend();
+    input.write("claude-cli\n");
+    expect(await backendPromise).toBe("claude-cli");
+    prompts.dispose?.();
+  });
+
+  test("immediate EOF on stdin during init — input-error, dispose releases the readline", async () => {
+    // EOF before the goal answers must surface as an `input-error` and the
+    // command must not hang. The dispose seam is what guarantees readline
+    // cleanup when `goal()` rejects mid-session.
+    await withRepo(async (cwd) => {
+      const input = new PassThrough();
+      const output = new Writable({ write: (_c, _e, cb) => cb() });
+      const prompts = defaultPrompts(input, output);
+      input.end(); // EOF — no answers will ever arrive.
+
+      const { io } = captureIO();
+      const r = await initCommand({ cwd, prompts }, io);
+      expect(r.kind).toBe("input-error");
+      // No config written.
+      expect(existsSync(join(cwd, "evolving.config.json"))).toBe(false);
     });
   });
 });
