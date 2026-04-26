@@ -2,7 +2,7 @@
 
 The runtime is the component that drives each pipeline phase (Scout, Worker, Gatekeeper, Retrospector) as an agent session. Given a system prompt, an input, a tool palette, and a working directory, it runs the agent to completion and returns the final structured output.
 
-It is a pluggable boundary. V1 ships one backend, `claude-cli`. The interface is designed so future backends (direct Anthropic SDK, OpenAI, Gemini, …) can slot in without orchestrator changes.
+It is a pluggable boundary. V1 ships one backend, `claude-cli`. The interface is designed so future backends (direct Anthropic SDK, OpenAI, Gemini, …) can slot in without orchestrator changes. See [runtime-backend-survey.md](./runtime-backend-survey.md) for evaluations of candidate backends not yet implemented.
 
 ## Interface
 

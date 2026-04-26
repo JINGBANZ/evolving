@@ -1,10 +1,8 @@
 # Runtime backend survey
 
-> Reference notes for future `AgentRuntime` adapters. Captures the install/invoke surface, output schema, tool injection, scope control, provider coverage, and headless-reliability footprint of candidate subagent CLIs that the Evolving runtime could wrap.
->
-> Survey date: 2026-04-26. Versions and links cited here drift quickly — re-check before committing to an adapter.
+> **Survey date: 2026-04-26.** Versions and links cited here drift quickly — re-check before building against any of these.
 
-The implemented backends are documented in [runtime.md](./runtime.md). This page is for the *next* adapter and the one after that. The agent-runtime interface is fixed by [specification.md §2](./specification.md#2-agent-runtime-interface):
+Survey of candidate `AgentRuntime` backends. Each section evaluates one CLI against the runtime contract. Implemented backends are documented in [runtime.md](./runtime.md). The agent-runtime interface is fixed by [specification.md §2](./specification.md#2-agent-runtime-interface):
 
 ```ts
 interface AgentRuntime {
@@ -23,9 +21,7 @@ What an adapter must deliver against that interface:
 
 Each section below evaluates a candidate against those four. Ratings: **straightforward** / **doable with workarounds** / **structural mismatch**.
 
-The two candidates here — **Codex CLI** and **Goose** — are subagent CLIs Evolving could wrap as a *third* adapter once the in-process `ai-sdk` backend is in place. Crush was evaluated and rejected: as of v0.62.1 it has no `--json` / `--output-schema` mode (open feature request [charmbracelet/crush#1034](https://github.com/charmbracelet/crush/issues/1034)), so an Evolving adapter would have to parse a JSON code fence out of unstructured prose for every Gatekeeper verdict. Re-evaluate after #1034 ships.
-
-A complementary tool-layer simplification — replacing `src/tool/` with [`vercel-labs/bash-tool`](https://github.com/vercel-labs/bash-tool) — is a separate decision tracked in [the AI SDK ADR](./decisions/008-ai-sdk-runtime.md).
+The two candidates here are **Codex CLI** (subagent CLI) and **Goose** (subagent CLI with ACP). Crush was evaluated and excluded: as of v0.62.1 it has no `--json` / `--output-schema` mode (open feature request [charmbracelet/crush#1034](https://github.com/charmbracelet/crush/issues/1034)), so an adapter would have to parse a JSON code fence out of unstructured prose for every Gatekeeper verdict. Re-evaluate after #1034 ships.
 
 ---
 
@@ -83,7 +79,7 @@ Plus `codex exec resume [--last|<session-id>] "<prompt>"` for multi-turn (see fo
 
 Event taxonomy: `thread.started` → `turn.started` → repeated `item.started` / `item.completed` (item types: `agent_message`, `reasoning`, `command_execution`, `file_change`, `mcp_tool_call`, `web_search`, `plan_update`) → `turn.completed` (carries usage) → `error` on failure.
 
-For Evolving's Gatekeeper specifically, `--output-schema` constrains the final agent message to a Zod-derived JSON Schema and `--output-last-message <path>` writes the constrained JSON to a known file. That maps almost 1:1 onto Evolving's "validate against schema, retry once on failure, crash on second failure" flow — Codex performs the validation server-side and refuses to emit non-conforming output.
+For Evolving's Gatekeeper specifically, `--output-schema` constrains the final agent message to a JSON Schema (the adapter generates one from the same Zod schema the orchestrator parses against), and `--output-last-message <path>` writes the constrained JSON to a known file. That maps almost 1:1 onto Evolving's "validate against schema, retry once on failure, crash on second failure" flow — Codex performs the validation server-side and refuses to emit non-conforming output.
 
 **Footguns:**
 
@@ -129,13 +125,25 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-export function createCodexCliRuntime(opts: { model: string; mcpServerCommand: string[]; sandbox: "read-only" | "workspace-write" }): AgentRuntime {
+interface CodexRuntimeOpts {
+  model: string;
+  mcpServerCommand: string[];
+  sandbox: "read-only" | "workspace-write";
+  outputJsonSchema: unknown; // the *agent-output* schema (e.g. Gatekeeper verdict)
+}
+
+export function createCodexCliRuntime(opts: CodexRuntimeOpts): AgentRuntime {
   return {
     async run({ systemPrompt, input, tools, timeoutMs, workingDir }) {
       const scratch = mkdtempSync(join(tmpdir(), "evolving-codex-"));
       const schemaPath = join(scratch, "schema.json");
       const lastMsgPath = join(scratch, "out.json");
-      writeFileSync(schemaPath, JSON.stringify(buildJsonSchemaFromTools(tools))); // schema for the *final* agent output
+      writeFileSync(schemaPath, JSON.stringify(opts.outputJsonSchema));
+
+      // Codex doesn't take an inline system prompt flag; prepend it to the user
+      // input. (Per-profile `instructions` in ~/.codex/config.toml is the
+      // alternative if profile management is acceptable.)
+      const composedInput = `${systemPrompt}\n\n---\n\n${input}`;
 
       const ac = new AbortController();
       const timer = setTimeout(() => ac.abort(), timeoutMs);
@@ -152,9 +160,8 @@ export function createCodexCliRuntime(opts: { model: string; mcpServerCommand: s
         "--json",
         "-c", `mcp_servers.evolving.command=${opts.mcpServerCommand[0]}`,
         "-c", `mcp_servers.evolving.args=${JSON.stringify(opts.mcpServerCommand.slice(1))}`,
-        "-c", `system_prompt=${JSON.stringify(systemPrompt)}`,
-        input,
-      ], { signal: ac.signal, env: { ...process.env, CODEX_API_KEY: process.env.CODEX_API_KEY } });
+        composedInput,
+      ], { signal: ac.signal, env: process.env });
 
       let totalTokens = 0;
       child.stdout.on("data", (chunk) => {
@@ -199,17 +206,17 @@ Every Evolving primitive has a first-class match: `--cd` for working directory, 
 
 ### Install + invocation
 
-- `brew install pivotal/tap/goose-cli`, prebuilt-binary download, or `cargo install goose`. Single static binary.
+- `brew install block-goose-cli` (Homebrew core), or use the AAIF download script. Single static binary.
 - Two headless paths:
     1. **`goose run -t "<prompt>"`** — one-shot, exits at task completion. Simpler.
-    2. **`goose serve`** — long-lived process speaking [Agent Client Protocol](https://agentclientprotocol.com/) (ACP) over JSON-RPC. The Evolving orchestrator becomes an ACP *client* (via `@agentclientprotocol/sdk`) and creates one *session* per phase. Spawning a session is a JSON-RPC call, not a process fork — three sessions per Evolving cycle (Scout/Worker/Gatekeeper) reuse one Goose subprocess.
+    2. **`goose acp`** — long-lived process speaking [Agent Client Protocol](https://agentclientprotocol.com/) (ACP) over stdio JSON-RPC. (`goose serve` is the HTTP/WebSocket variant and takes `--host`/`--port`.) The Evolving orchestrator becomes an ACP *client* (via `@agentclientprotocol/sdk`) and creates one *session* per phase. Spawning a session is a JSON-RPC call, not a process fork — three sessions per Evolving cycle (Scout/Worker/Gatekeeper) reuse one Goose subprocess.
 - **No in-process Rust → Node binding.** The `agent-client-protocol` crate is Rust-only; Node consumers always go through subprocess + JSON-RPC.
 - **Auth:** provider API keys via `~/.config/goose/config.yaml` or the corresponding env vars.
 
 ### Output for programmatic consumption
 
-- `goose run` prints the agent's final message to stdout; structured event log goes to `~/.local/state/goose/sessions/<id>.jsonl`.
-- `goose serve` over ACP is the structured surface: typed `session/update` notifications stream tool calls, intermediate messages, and a final `agent_message`. JSON-RPC `requestPermission` round-trips back to the *client* before any flagged tool call — **this is the per-call hook Evolving wants**, and it lives in TS code, not config.
+- `goose run` prints the agent's final message to stdout; structured event log goes to a per-session JSONL file under Goose's state directory (resolves per-OS — run `goose info` for the path on your platform).
+- `goose acp` over ACP is the structured surface: typed `session/update` notifications stream tool calls, intermediate messages, and a final `agent_message`. JSON-RPC `requestPermission` round-trips back to the *client* before any flagged tool call — **this is the per-call hook Evolving wants**, and it lives in TS code, not config.
 - **No native `--output-schema` mode.** The Gatekeeper's Zod-typed verdict has to be obtained the way the Claude CLI backend does it today: prompt-engineered JSON in the final `agent_message`, schema-validated by the orchestrator with one retry on failure.
 - Token usage is exposed per session via ACP's `session/update` events (cached + uncached input + output).
 
@@ -232,24 +239,27 @@ Every Evolving primitive has a first-class match: `--cd` for working directory, 
 
 ### Resource footprint
 
-- Cold start: ~200–500 ms for `goose serve` (Rust binary).
+- Cold start: ~200–500 ms for `goose acp` (Rust binary).
 - RAM: ~80–150 MB at idle for the server; sessions add modest per-session overhead (conversation context).
 - Binary: ~30–60 MB.
 
 ### Headless reliability
 
 - ACP is the protocol that Zed / JetBrains use to drive Goose — battle-tested, not a bolt-on.
-- `goose run` is a thinner one-shot surface; for Evolving's three-phases-per-cycle pattern, `goose serve` is the right shape.
+- `goose run` is a thinner one-shot surface; for Evolving's three-phases-per-cycle pattern, `goose acp` is the right shape.
 - Schema-drift risk: low for ACP itself (a published, multi-implementer protocol); medium for Goose's session-update payload shape (track release notes).
 - Maintainer attitude: actively positive toward third-party orchestration — ACP exists precisely for this use case.
 
 ### Adapter sketch
 
+The adapter spawns one `goose acp` subprocess for the whole Evolving run and creates a fresh ACP session per phase. Sketch is intentionally schematic — the actual `@agentclientprotocol/sdk` shape (verified at v0.20.0) is `ClientSideConnection(toClient, stream)` where the `Client` you pass via `toClient` implements `requestPermission` and `sessionUpdate`. Streaming output arrives via `sessionUpdate` notifications, not as an iterator on a returned session object; the prompt API is `conn.prompt({ sessionId, prompt: [...] })` returning a single `PromptResponse`.
+
 ```ts
 import { spawn, type ChildProcess } from "node:child_process";
-import { ClientSideConnection } from "@agentclientprotocol/sdk";
+import { ClientSideConnection, type Agent, type Client } from "@agentclientprotocol/sdk";
 
-// One Goose subprocess per Evolving run, three sessions per cycle.
+// One Goose subprocess per Evolving run; one ACP session per phase.
+// IMPORTANT: invoke `goose acp` (stdio ACP), NOT `goose serve` (HTTP/WebSocket).
 export function createGooseRuntime(opts: { mcpServerCommand: string[]; model: string }): AgentRuntime {
   let server: ChildProcess | null = null;
   let conn: ClientSideConnection | null = null;
@@ -257,45 +267,56 @@ export function createGooseRuntime(opts: { mcpServerCommand: string[]; model: st
   return {
     async run({ systemPrompt, input, tools, timeoutMs, workingDir }) {
       if (!server) {
-        server = spawn("goose", ["serve", "--stdio"], { stdio: ["pipe", "pipe", "inherit"] });
-        conn = new ClientSideConnection({
-          stdin: server.stdin!, stdout: server.stdout!,
-          // The per-call hook the Crush adapter can't have:
-          onPermissionRequest: async (toolName, args) => host.validate(toolName, args),
-        });
-        await conn.initialize();
+        server = spawn("goose", ["acp"], { stdio: ["pipe", "pipe", "inherit"] });
       }
 
-      const session = await conn!.newSession({
+      // Per-session usage accumulator + final text — populated by sessionUpdate.
+      const collected = { finalText: "", totalTokens: 0 };
+
+      if (!conn) {
+        conn = new ClientSideConnection(
+          (_agent: Agent): Client => ({
+            // Per-call host validation — the standout Goose feature for Evolving.
+            requestPermission: async (params) => hostValidate(params),
+            // Streaming notifications: agent text, tool calls, usage.
+            sessionUpdate: async (params) => collectUpdate(params, collected),
+          }),
+          { stdin: server.stdin!, stdout: server.stdout! },
+        );
+        await conn.initialize({ /* ACP init params */ });
+      }
+
+      const { sessionId } = await conn.newSession({
         cwd: workingDir,
-        systemPrompt,
-        extensions: [
-          { name: "evolving-mcp", transport: "stdio", command: opts.mcpServerCommand[0], args: opts.mcpServerCommand.slice(1) },
-        ],
-        excludeBuiltins: true, // ADR 006
-        model: opts.model,
+        // Evolving's tools served as an MCP server. Omitting Goose's `--with-builtin`
+        // flag at the `goose acp` level keeps built-ins disabled (ADR 006).
+        mcpServers: [{ name: "evolving", command: opts.mcpServerCommand[0], args: opts.mcpServerCommand.slice(1) }],
       });
+
+      // Per-session model selection is via the `unstable_setSessionModel` request.
+      // System prompt is conventionally prepended to the first user message —
+      // ACP's NewSessionRequest has no systemPrompt field.
+      await conn.unstable_setSessionModel({ sessionId, modelId: opts.model });
+      const composedInput = `${systemPrompt}\n\n---\n\n${input}`;
 
       const ac = new AbortController();
       const timer = setTimeout(() => ac.abort(), timeoutMs);
       const start = performance.now();
 
-      let finalText = "";
-      let totalTokens = 0;
       try {
-        for await (const update of session.send(input, { signal: ac.signal })) {
-          if (update.type === "agent_message") finalText = update.text;
-          if (update.usage) totalTokens += update.usage.input + update.usage.output;
+        const res = await conn.prompt({ sessionId, prompt: [{ type: "text", text: composedInput }] });
+        clearTimeout(timer);
+        const durationMs = performance.now() - start;
+        if (res.stopReason === "max_turns") {
+          return { output: collected.finalText, tokensUsed: collected.totalTokens, durationMs, status: "error" };
         }
+        return { output: collected.finalText, tokensUsed: collected.totalTokens, durationMs, status: "ok" };
       } catch (err) {
         clearTimeout(timer);
         const durationMs = performance.now() - start;
-        if (ac.signal.aborted) return { output: "", tokensUsed: totalTokens, durationMs, status: "timeout" };
-        return { output: (err as Error).message, tokensUsed: totalTokens, durationMs, status: "error" };
+        if (ac.signal.aborted) return { output: "", tokensUsed: collected.totalTokens, durationMs, status: "timeout" };
+        return { output: (err as Error).message, tokensUsed: collected.totalTokens, durationMs, status: "error" };
       }
-      clearTimeout(timer);
-
-      return { output: finalText, tokensUsed: totalTokens, durationMs: performance.now() - start, status: "ok" };
     },
   };
 }
