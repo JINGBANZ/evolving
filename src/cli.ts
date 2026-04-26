@@ -3,6 +3,7 @@
 import { createRequire } from "node:module";
 import { historyCommand } from "./cli/history.js";
 import { initCommand } from "./cli/init.js";
+import { retrospectCommand } from "./cli/retrospect.js";
 import { runCommand } from "./cli/run.js";
 
 const { version: VERSION } = createRequire(import.meta.url)("../package.json") as {
@@ -43,6 +44,13 @@ const dispatch = async () => {
         process.exit(0);
       }
       console.error(`init failed: ${r.reason}`);
+      process.exit(1);
+      return;
+    }
+    case "retrospect": {
+      const r = await retrospectCommand({ cwd, tag }, io);
+      if (r.kind === "ok") process.exit(0);
+      // `agent-error` and `config-error` already printed a human-readable line.
       process.exit(1);
       return;
     }
@@ -124,8 +132,11 @@ function printHelp(): void {
       `      Show per-cycle outcomes — table + summary footer + sparklines.\n` +
       `      Default shows the last 50 cycles.\n` +
       `\n` +
+      `  evolving retrospect [--tag <name>]\n` +
+      `      Off-pipeline analysis of recent cycles. Writes a markdown\n` +
+      `      artifact under .evolving/retrospectives/ with proposed prompt edits.\n` +
+      `\n` +
       `Planned commands (not yet wired):\n` +
-      `  evolving retrospect    analyze recent cycles, propose prompt edits\n` +
       `  evolving merge         merge evolving branch back into main\n` +
       `\n` +
       `See ${REPO} for design and status.\n`,
