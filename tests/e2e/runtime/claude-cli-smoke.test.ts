@@ -30,10 +30,9 @@ import { readFile } from "../../../src/tool/read-file.js";
 import { searchFiles } from "../../../src/tool/search-files.js";
 
 const enabled = process.env.EVOLVING_E2E === "1";
-const live = enabled ? test : test.skip;
 
 describe("claude-cli runtime — real subprocess smoke", () => {
-  live(
+  test.skipIf(!enabled)(
     "drives a real Claude Code subprocess and returns the requested JSON",
     async () => {
       const cwd = mkdtempSync(join(tmpdir(), "evolving-e2e-smoke-"));
