@@ -3,6 +3,7 @@
 import { createRequire } from "node:module";
 import { historyCommand } from "./cli/history.js";
 import { initCommand } from "./cli/init.js";
+import { mergeCommand } from "./cli/merge.js";
 import { retrospectCommand } from "./cli/retrospect.js";
 import { runCommand } from "./cli/run.js";
 
@@ -31,6 +32,7 @@ const reinit = restArgs.includes("--reinit");
 const all = restArgs.includes("--all");
 const sinceRaw = readFlagValue(restArgs, "--since");
 const since = sinceRaw === undefined ? undefined : Number(sinceRaw);
+const into = readFlagValue(restArgs, "--into");
 const io = { print: (line: string) => console.log(line) };
 
 const cwd = process.cwd();
@@ -46,6 +48,32 @@ const dispatch = async () => {
       console.error(`init failed: ${r.reason}`);
       process.exit(1);
       return;
+    }
+    case "merge": {
+      const r = await mergeCommand({ cwd, tag, into }, io);
+      switch (r.kind) {
+        case "ok":
+          process.exit(0);
+          return;
+        case "aborted":
+          process.exit(0);
+          return;
+        case "branch-error":
+        case "dirty-tree":
+          process.exit(1);
+          return;
+        case "conflict":
+          // Non-zero so scripts notice; the conflict markers remain in the
+          // tree for the user to resolve.
+          process.exit(1);
+          return;
+        default: {
+          const _exhaustive: never = r;
+          console.error(`merge produced an unrecognized exit kind: ${JSON.stringify(_exhaustive)}`);
+          process.exit(1);
+          return;
+        }
+      }
     }
     case "retrospect": {
       const r = await retrospectCommand({ cwd, tag }, io);
@@ -136,8 +164,9 @@ function printHelp(): void {
       `      Off-pipeline analysis of recent cycles. Writes a markdown\n` +
       `      artifact under .evolving/retrospectives/ with proposed prompt edits.\n` +
       `\n` +
-      `Planned commands (not yet wired):\n` +
-      `  evolving merge         merge evolving branch back into main\n` +
+      `  evolving merge [--tag <name>] [--into <branch>]\n` +
+      `      Interactive merge of evolving/<tag> into the user's main branch.\n` +
+      `      Default --into is 'main'. Conflicts are left for manual resolution.\n` +
       `\n` +
       `See ${REPO} for design and status.\n`,
   );
