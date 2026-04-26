@@ -54,7 +54,7 @@ export function toAiSdkTool<TInput>(t: Tool<TInput>, ctx: ToolContext): AiSdkToo
       if (result.isError) throw new ToolExecutionError(t.name, data);
       return data;
     },
-  }) as AiSdkTool<TInput, string>;
+  });
 }
 
 export class ToolExecutionError extends Error {
