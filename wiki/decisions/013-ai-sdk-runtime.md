@@ -17,9 +17,9 @@ The full evaluation of standalone-agent candidates is in [runtime-backend-survey
 
 ## Decision
 
-The new backend uses Vercel AI SDK v6 in-process — `generateText({ model, system, prompt, tools, stopWhen, abortSignal })`. Models are passed as `"<provider>/<model>"` strings and routed through Vercel AI Gateway by default; `AI_GATEWAY_API_KEY` selects credentials.
+The new backend uses Vercel AI SDK v6 in-process — one `generateText` call per phase, multi-provider via the standard model-string id, default routing through Vercel AI Gateway. The implementation shape is in [runtime.md §Backend: `ai-sdk`](../runtime.md#backend-ai-sdk).
 
-Evolving's existing `Tool<T>[]` palette adapts to AI SDK's `ToolSet` via `buildAiSdkTools` (`src/agent-runtime/ai-sdk-tools.ts`), preserving the Tool Layer Contract from [specification.md §3](../specification.md#3-tool-permissions-per-agent) — Zod input schemas, `applyHardBackstop` after the tool's own size strategy, and `{ isError: true }` thrown as `ToolExecutionError` (which AI SDK surfaces as a `tool-error` content part for the next turn).
+Evolving's existing `Tool<T>[]` palette adapts to AI SDK's `ToolSet` rather than being replaced — preserving the Tool Layer Contract from [specification.md §3](../specification.md#3-tool-permissions-per-agent) (Zod input schemas, the per-tool hard backstop, `isError` propagation).
 
 ## Alternatives considered
 
@@ -37,9 +37,9 @@ Evolving's existing `Tool<T>[]` palette adapts to AI SDK's `ToolSet` via `buildA
 - Per-call tool validation lives in TS (the `Tool.execute` body), exactly as it does for `claude-cli`. No second permission system to reason about.
 
 **Harder:**
-- A second SDK to track. AI SDK v5 → v6 was a significant break (e.g. `parameters` → `inputSchema`, `stopWhen` semantics changed); adopting any v7 will need a similar audit. Pin the version in `package.json` and budget for a periodic upgrade.
+- A second SDK to track. Major releases break the surface (e.g. v4 → v5 renamed `parameters` → `inputSchema` and `maxSteps` → `stopWhen`); adopting v7 will need a similar audit. Pin the version in `package.json` and budget for a periodic upgrade.
 - AI SDK's defaults bite: `stopWhen` defaults to `stepCountIs(1)` (no tool loop) and `tools` is heavily overloaded so test seams need explicit shape wrangling. The runtime sets `stepCountIs(maxSteps)` explicitly and the maintenance invariant in [runtime.md §Backend: `ai-sdk`](../runtime.md#backend-ai-sdk) calls this out.
-- `result.finishReason` carries more states than `claude-cli`'s `subtype` does. The runtime maps non-`stop` reasons (`tool-calls`, `length`, `error`) to `status: "error"` with a diagnostic, which is correct for Evolving's "schema-parse, retry once, crash on second failure" pattern but discards a nuance: a `tool-calls` finish is the runtime's own step cap firing, not a model fault. A future improvement could distinguish them.
+- `result.finishReason` carries more states than `claude-cli`'s `subtype` does. The runtime maps any non-`stop` reason (`tool-calls`, `length`, `error`, …) to `status: "error"` with a diagnostic, which is correct for Evolving's "schema-parse, retry once, crash on second failure" pattern but discards a nuance: a `tool-calls` finish is the runtime's own step cap firing, not a model fault. A future improvement could distinguish them.
 
 **What would invalidate this:**
 - If AI SDK abandons multi-provider support or pivots to a shape that no longer expresses Evolving's tool-calling needs (e.g. removes `stopWhen` overrides), Evolving migrates to direct provider SDKs and re-introduces an N-provider factory layer.
