@@ -124,11 +124,14 @@ interface AgentResult {
 }
 ```
 
-### v1 Backend: `claude-cli`
+### Backends
 
-Shells out to the `claude` CLI as a fresh subprocess per phase. Uses the existing Claude subscription — no API key required. See [runtime.md](./runtime.md) for the invocation shape, tool wiring, tripwires, and maintenance invariants.
+Two backends ship; the user picks via `runtime.backend` in `evolving.config.json`:
 
-**Future backends (v2+):** Direct API calls to Anthropic, OpenAI, etc. The interface is designed to support this, but only `claude-cli` is implemented for v1.
+- **`claude-cli`** — shells out to the `claude` CLI as a fresh subprocess per phase. Uses the existing Claude subscription; no API key required.
+- **`ai-sdk`** — calls Vercel AI SDK v6's `generateText` in-process. Takes `model: "<provider>/<model>"` (e.g. `"anthropic/claude-sonnet-4.5"`) and routes through Vercel AI Gateway by default — set `AI_GATEWAY_API_KEY`.
+
+See [runtime.md](./runtime.md) for the invocation shape, tool wiring, tripwires, and maintenance invariants of each backend, and [runtime-backend-survey.md](./runtime-backend-survey.md) for evaluations of additional candidate backends.
 
 ---
 

@@ -224,7 +224,7 @@ Evolving is distributed as an unscoped npm package `evolving`. The CLI is the on
 
 ## 10. Agent Runtime
 
-The agent runtime is the pluggable boundary that drives each pipeline phase as an agent session. v1 ships a single backend (`claude-cli`) that invokes the Claude CLI as a fresh subprocess per phase and uses the existing Claude subscription. See [runtime.md](./runtime.md) for how the backend works, the tool-wiring model, and per-phase tripwires.
+The agent runtime is the pluggable boundary that drives each pipeline phase as an agent session. Two backends ship: `claude-cli` (subprocess to the Claude CLI, uses the Claude subscription) and `ai-sdk` (in-process Vercel AI SDK call, multi-provider via AI Gateway). The user picks via `runtime.backend` in `evolving.config.json`. See [runtime.md](./runtime.md) for the invocation shape, tool wiring, and per-phase tripwires of each backend; [runtime-backend-survey.md](./runtime-backend-survey.md) surveys additional candidate backends not yet implemented.
 
 ---
 
@@ -234,7 +234,7 @@ The agent runtime is the pluggable boundary that drives each pipeline phase as a
 - **PR creation or code review integration** — the agent commits to a branch; the human decides how to integrate.
 - **Auto-deployment** — evolving never pushes to remote or triggers deploys.
 - **Cloud service / hosted mode** — v1 is a local CLI tool only.
-- **Multi-provider agent runtime** — v1 ships with `claude-cli` only. The interface supports future backends but they are not built yet.
+- **Provider SDK passthrough** — the `ai-sdk` backend currently routes through Vercel AI Gateway via model strings. Wiring a `LanguageModel` instance from a per-provider package (e.g. `@ai-sdk/openai`) directly is an unimplemented future extension.
 - **Autonomous prompt editing** — the Retrospector only *suggests* prompt edits; humans apply them. Automating this would collapse the human/agent separation of concerns that principle #4 relies on.
 - **`evolving finalize` (v2 candidate, not built).** Post-process a long `evolving/<tag>` branch into a set of file-disjoint "clean" branches built from the merge-base, one per logical group — so `evolving merge` has reviewable PR-shaped units instead of dozens of tiny cycle commits. Named here so the idea isn't lost; design deferred.
 

@@ -2,7 +2,7 @@
 
 The runtime is the component that drives each pipeline phase (Scout, Worker, Gatekeeper, Retrospector) as an agent session. Given a system prompt, an input, a tool palette, and a working directory, it runs the agent to completion and returns the final structured output.
 
-It is a pluggable boundary. V1 ships one backend, `claude-cli`. The interface is designed so future backends (direct Anthropic SDK, OpenAI, Gemini, …) can slot in without orchestrator changes. See [runtime-backend-survey.md](./runtime-backend-survey.md) for evaluations of candidate backends not yet implemented.
+It is a pluggable boundary. Two backends ship: `claude-cli` (drives a Claude Code subprocess) and `ai-sdk` (in-process Vercel AI SDK call against any provider, defaulting to AI Gateway). Users pick via `runtime.backend` in `evolving.config.json`. The interface admits more backends without orchestrator changes — see [runtime-backend-survey.md](./runtime-backend-survey.md) for evaluations of candidate backends not yet implemented.
 
 ## Interface
 
@@ -14,7 +14,13 @@ The authoritative type definition lives in [specification.md §2](./specificatio
 
 The orchestrator calls `run()` once per phase. It never nests runtime calls or reuses an `AgentRuntime` across phases.
 
-## v1 backend: `claude-cli`
+## Backend dispatch
+
+`src/agent-runtime/runtime.ts` exposes `runtimeFromConfig(config)` — a one-call dispatcher that switches on `config.runtime.backend` and constructs the right `AgentRuntime`. `evolving run` calls it once at startup; the same runtime instance is reused across every cycle's three phases. Test harnesses bypass dispatch by passing a `runtimeFactory` through `RunCommandIO` directly.
+
+The dispatcher uses TypeScript exhaustiveness (`const _exhaustive: never = r`) so adding a backend variant to `src/schema/config.ts` without updating the switch fails to compile.
+
+## Backend: `claude-cli`
 
 ### Per-phase fresh subprocess
 
@@ -60,6 +66,53 @@ Three mechanisms can terminate a phase:
 - **Whole-cycle timeout** — `runtime.timeoutMinutes`. The outer cap; kills anything still running when the cycle exceeds it.
 
 V1 does not inspect streaming tool-call events and does not run a per-turn loop detector. A Worker stuck in a tight loop burns its full wall-clock budget before the orchestrator notices. See [decisions/007](./decisions/007-defer-streaming-and-loop-detector.md) for the reasoning and the revival criterion.
+
+## Backend: `ai-sdk`
+
+### In-process call to Vercel AI SDK
+
+Each phase calls `generateText({ model, system, prompt, tools, stopWhen, abortSignal })` from `ai@6` directly in-process. No subprocess, no IPC, no MCP server — Evolving's `Tool<T>[]` palette is converted to AI SDK's `ToolSet` via `buildAiSdkTools` (`src/agent-runtime/ai-sdk-tools.ts`) and passed in the `tools` parameter.
+
+### Configuration shape
+
+```jsonc
+"runtime": {
+  "backend": "ai-sdk",
+  "model": "anthropic/claude-sonnet-4.5",   // AI Gateway model id (provider/model)
+  "maxSteps": 50,                            // optional; default 50
+  "timeoutMinutes": 15,
+  "timeBudget": { "scout": 3, "worker": 9, "gatekeeper": 3 }
+}
+```
+
+### Provider routing
+
+Models are passed as strings (`"<provider>/<model>"`). AI SDK v6 routes these through Vercel AI Gateway by default — set `AI_GATEWAY_API_KEY` in the environment. Direct provider keys (e.g. `ANTHROPIC_API_KEY`) work via the corresponding `@ai-sdk/<provider>` packages but require code changes to wire a `LanguageModel` instance instead of a string. The string form keeps the surface area narrow and gives one knob for switching providers.
+
+### Inner loop step cap
+
+`maxSteps` (default 50) caps the number of model→tool→model turns inside a single phase. AI SDK's own default is `stepCountIs(1)` — i.e. no tool loop — so any tool-using runtime must override. The orchestrator's `runtime.timeoutMinutes` outer bound and the per-phase `runtime.timeBudget.<phase>` are still in force above this.
+
+### Tool injection
+
+Tools are the same `Tool<T>` instances the `claude-cli` backend uses. `buildAiSdkTools` wraps each one's Zod input schema and `execute` for the AI SDK's `tool()` factory. The per-tool `maxResultSizeChars` hard backstop runs after the tool's own size strategy, identical to the MCP wrapper. When a tool returns `{ isError: true }`, the wrapper throws `ToolExecutionError` — AI SDK catches the throw and surfaces it as a `tool-error` content part the model sees in the next turn (rather than crashing `generateText`).
+
+### Status mapping
+
+- `finishReason === "stop"` → `status: "ok"`, `output: result.text`.
+- Any other `finishReason` (`tool-calls` from step-cap exhaustion, `length` from truncated output, `error`, etc.) → `status: "error"` with `output: "agent ended with finishReason=<reason>: <text>"`. The diagnostic shape parallels the `claude-cli` backend's `errorOutputOf` so crash-learnings consumes a uniform format.
+- `abortSignal` aborted by the timeout timer → `status: "timeout"`.
+- `generateText` itself throwing (auth, network) → `status: "error"` with the error message as output.
+
+### Token accounting
+
+Token totals come from `result.totalUsage.inputTokens + outputTokens`. Per the AI SDK V3 provider contract, `inputTokens` is the *total* input including cache reads and writes, so a single sum covers everything that hit the wire. Each field can be `undefined` if the provider didn't report it; the runtime defaults to 0 to keep `safety.maxTokensPerCycle` arithmetic well-defined.
+
+### Maintenance invariants
+
+- **AI SDK has no built-in tools to disable.** Unlike Claude Code, there is no `tools: []` lever — tools are *only* what the runtime passes in. ADR 006's "no host built-ins" invariant is satisfied by construction.
+- **The `ai` package is pinned in `package.json`.** When upgrading, audit `LanguageModelUsage` (token field shape), `GenerateTextResult.finishReason` enum members, and the `tool({ inputSchema, execute })` shape — all three are read directly by the runtime.
+- **`stopWhen` must be set.** The AI SDK default is `stepCountIs(1)`, which means no tool loop. The runtime sets `stepCountIs(maxSteps)` explicitly; do not drop this in any refactor.
 
 ## What the runtime does not do
 
