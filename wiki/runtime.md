@@ -106,7 +106,7 @@ Tools are the same `Tool<T>` instances the `claude-cli` backend uses. `buildAiSd
 
 ### Token accounting
 
-Token totals come from `result.totalUsage.inputTokens + outputTokens`. Per the AI SDK V3 provider contract, `inputTokens` is the *total* input including cache reads and writes, so a single sum covers everything that hit the wire. Each field can be `undefined` if the provider didn't report it; the runtime defaults to 0 to keep `safety.maxTokensPerCycle` arithmetic well-defined.
+Token totals come from `result.totalUsage.inputTokens + outputTokens`. AI SDK's `LanguageModelUsage` exposes the cache breakdown via `inputTokenDetails` (`noCacheTokens` / `cacheReadTokens` / `cacheWriteTokens`); the top-level `inputTokens` is the total input including those cached portions, so a single sum covers everything that hit the wire. Each field can be `undefined` if the provider didn't report it; the runtime defaults to 0 to keep `safety.maxTokensPerCycle` arithmetic well-defined.
 
 ### Maintenance invariants
 

@@ -190,8 +190,8 @@ export interface AiSdkRuntimeOptions {
   /**
    * Model id passed to AI SDK as a string (e.g. `"anthropic/claude-sonnet-4.5"`,
    * `"openai/gpt-5"`). AI SDK routes string models through Vercel AI Gateway by
-   * default — set `AI_GATEWAY_API_KEY` (or rely on Vercel OIDC). Direct provider
-   * SDKs can be wired by passing a `LanguageModel` instance instead, but the
+   * default — set `AI_GATEWAY_API_KEY` in the environment. Direct provider SDKs
+   * can be wired by passing a `LanguageModel` instance instead, but the
    * config-driven path keeps surface area narrow.
    */
   model: string;

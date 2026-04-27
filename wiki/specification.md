@@ -486,6 +486,10 @@ Only one evolving process can run **per tag** per repository at a time. Differen
     "command": "npm test -- --coverage",
     "coverageThreshold": 80
   },
+  // Pick one of:
+  //   { "backend": "claude-cli", ... }                 — Claude Code subprocess
+  //   { "backend": "ai-sdk", "model": "<provider>/<model>", "maxSteps"?: <int>, ... }
+  //                                                    — in-process AI SDK call (AI Gateway)
   "runtime": {
     "backend": "claude-cli",
     "timeoutMinutes": 15,
