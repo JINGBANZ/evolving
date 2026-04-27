@@ -68,27 +68,33 @@ export type InitCommandExit =
  *   1. Add the variant to `src/schema/config.ts`'s discriminated union.
  *   2. Add an entry to `BACKEND_INIT` here.
  *
- * The `satisfies Record<BackendName, _>` clause makes step 2 a compile-time
- * obligation — if step 1 lands without step 2, init.ts fails to typecheck.
+ * The `BackendInitMap` annotation makes step 2 a compile-time obligation
+ * (every backend must have an entry) AND narrows each entry's return type
+ * to the matching runtime variant — a `claude-cli` entry that accidentally
+ * returns an `ai-sdk` shape (or vice versa) fails to typecheck.
  */
-interface BackendInit {
-  /** Shown next to the backend name in the prompt's option list. */
-  label: string;
-  /**
-   * Prompt the user for backend-specific fields and return the runtime block
-   * that goes into `evolving.config.json`. Throw to abort init with the
-   * thrown message as the user-facing reason.
-   */
-  promptRuntime: (prompts: InitPrompts) => Promise<Config["runtime"]>;
-}
+type RuntimeFor<K extends BackendName> = Extract<Config["runtime"], { backend: K }>;
+
+type BackendInitMap = {
+  [K in BackendName]: {
+    /** Shown next to the backend name in the prompt's option list. */
+    label: string;
+    /**
+     * Prompt the user for backend-specific fields and return the runtime
+     * block that goes into `evolving.config.json`. Throw to abort init with
+     * the thrown message as the user-facing reason.
+     */
+    promptRuntime: (prompts: InitPrompts) => Promise<RuntimeFor<K>>;
+  };
+};
 
 const DEFAULT_TIME_BUDGET = { scout: 3, worker: 9, gatekeeper: 3 } as const;
 const DEFAULT_TIMEOUT_MINUTES = 15;
 
-const BACKEND_INIT = {
+const BACKEND_INIT: BackendInitMap = {
   "claude-cli": {
     label: "Claude Code subprocess (uses your Claude subscription)",
-    async promptRuntime(): Promise<Config["runtime"]> {
+    async promptRuntime() {
       return {
         backend: "claude-cli",
         timeoutMinutes: DEFAULT_TIMEOUT_MINUTES,
@@ -98,7 +104,7 @@ const BACKEND_INIT = {
   },
   "ai-sdk": {
     label: "Vercel AI SDK in-process (multi-provider via AI Gateway; needs AI_GATEWAY_API_KEY)",
-    async promptRuntime(prompts): Promise<Config["runtime"]> {
+    async promptRuntime(prompts) {
       const model = (
         await prompts.text("AI Gateway model id (e.g. anthropic/claude-sonnet-4.5): ")
       ).trim();
@@ -113,7 +119,7 @@ const BACKEND_INIT = {
       };
     },
   },
-} satisfies Record<BackendName, BackendInit>;
+};
 
 /**
  * Safe-defaults boundaries preset. The user is expected to edit

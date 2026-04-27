@@ -41,7 +41,13 @@ function fixedPrompts(
   return {
     goal: () => Promise.resolve(answers.goal ?? "Test goal."),
     backend: () => Promise.resolve(answers.backend ?? "claude-cli"),
-    text: (q) => Promise.resolve(answers.text ? answers.text(q) : ""),
+    // Fail loud rather than returning "" — a backend that needs `text` but
+    // didn't get a handler should crash the test, not silently route into
+    // its empty-input rejection branch.
+    text: (q) =>
+      answers.text
+        ? Promise.resolve(answers.text(q))
+        : Promise.reject(new Error(`fixedPrompts.text was called (${q}) but no handler provided`)),
   };
 }
 
