@@ -35,10 +35,13 @@ function captureIO() {
 }
 
 /** A non-interactive prompt seam for tests — returns canned answers. */
-function fixedPrompts(answers: { goal?: string; backend?: string } = {}): InitPrompts {
+function fixedPrompts(
+  answers: { goal?: string; backend?: string; text?: (q: string) => string } = {},
+): InitPrompts {
   return {
     goal: () => Promise.resolve(answers.goal ?? "Test goal."),
     backend: () => Promise.resolve(answers.backend ?? "claude-cli"),
+    text: (q) => Promise.resolve(answers.text ? answers.text(q) : ""),
   };
 }
 
@@ -109,6 +112,10 @@ describe("initCommand", () => {
         },
         backend: () => {
           promptCalls.push("backend");
+          return Promise.reject(new Error("must not prompt when config exists"));
+        },
+        text: () => {
+          promptCalls.push("text");
           return Promise.reject(new Error("must not prompt when config exists"));
         },
       };
@@ -226,6 +233,7 @@ describe("initCommand", () => {
         const prompts: InitPrompts = {
           goal: () => Promise.resolve("   "),
           backend: () => Promise.resolve("claude-cli"),
+          text: () => Promise.resolve(""),
         };
         const r = await initCommand({ cwd, prompts }, io);
         expect(r.kind).toBe("input-error");
@@ -234,7 +242,7 @@ describe("initCommand", () => {
       });
     });
 
-    test("uses the selected backend (single-option today, future-compat)", async () => {
+    test("uses the selected backend (claude-cli)", async () => {
       await withRepo(async (cwd) => {
         const { io } = captureIO();
         const prompts = fixedPrompts({ backend: "claude-cli" });
@@ -242,6 +250,35 @@ describe("initCommand", () => {
 
         const cfg = JSON.parse(readFileSync(join(cwd, "evolving.config.json"), "utf8"));
         expect(cfg.runtime.backend).toBe("claude-cli");
+        expect(cfg.runtime.model).toBeUndefined();
+      });
+    });
+
+    test("scaffolds an ai-sdk config with the prompted model id", async () => {
+      await withRepo(async (cwd) => {
+        const { io } = captureIO();
+        const prompts = fixedPrompts({
+          backend: "ai-sdk",
+          text: () => "anthropic/claude-sonnet-4.5",
+        });
+        const r = await initCommand({ cwd, prompts }, io);
+        expect(r.kind).toBe("ok");
+
+        const cfg = JSON.parse(readFileSync(join(cwd, "evolving.config.json"), "utf8"));
+        expect(cfg.runtime.backend).toBe("ai-sdk");
+        expect(cfg.runtime.model).toBe("anthropic/claude-sonnet-4.5");
+        expect(cfg.runtime.timeoutMinutes).toBe(15);
+        expect(cfg.runtime.timeBudget).toEqual({ scout: 3, worker: 9, gatekeeper: 3 });
+      });
+    });
+
+    test("rejects an empty model id for ai-sdk", async () => {
+      await withRepo(async (cwd) => {
+        const { io } = captureIO();
+        const prompts = fixedPrompts({ backend: "ai-sdk", text: () => "   " });
+        const r = await initCommand({ cwd, prompts }, io);
+        expect(r.kind).toBe("input-error");
+        expect(existsSync(join(cwd, "evolving.config.json"))).toBe(false);
       });
     });
 
@@ -251,6 +288,7 @@ describe("initCommand", () => {
         const prompts: InitPrompts = {
           goal: () => Promise.resolve("test goal"),
           backend: () => Promise.resolve("not-a-real-backend"),
+          text: () => Promise.resolve(""),
         };
         const r = await initCommand({ cwd, prompts }, io);
         expect(r.kind).toBe("input-error");

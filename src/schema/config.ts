@@ -69,4 +69,15 @@ export const config = z.object({
 export type Config = z.infer<typeof config>;
 export type MetricEntry = z.infer<typeof metricEntry>;
 
+/**
+ * The set of backend names the schema accepts. Derived from the discriminated
+ * union options so it stays in sync — adding a variant to the union extends
+ * this automatically; an init/CLI registry that uses `Record<BackendName, _>`
+ * then fails to compile until the new backend is wired through.
+ */
+export type BackendName = Config["runtime"]["backend"];
+export const BACKEND_NAMES = config.shape.runtime.options.map(
+  (opt) => opt.shape.backend.value,
+) as readonly BackendName[];
+
 export const configJsonSchema = z.toJSONSchema(config);

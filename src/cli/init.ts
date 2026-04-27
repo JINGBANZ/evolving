@@ -25,6 +25,7 @@ import { createInterface } from "node:readline/promises";
 import { GitError, runGit } from "../git/run-git.js";
 import { scaffoldPrompts } from "../persistence/scaffold-prompts.js";
 import { DEFAULT_TAG, resolveTagPaths } from "../persistence/tag-paths.js";
+import { BACKEND_NAMES, type BackendName, type Config } from "../schema/config.js";
 
 /**
  * Interactive question seam. Tests inject canned answers; production wires
@@ -32,10 +33,15 @@ import { DEFAULT_TAG, resolveTagPaths } from "../persistence/tag-paths.js";
  * Mirrors the `confirm` seam in `src/cli/merge.ts`. `dispose` releases any
  * underlying resource (e.g. a readline interface) and runs in a `finally`
  * around the prompt session so a thrown question doesn't pin the event loop.
+ *
+ * `text` is the generic question primitive backend-specific prompts use
+ * (see `BACKEND_INIT`). Adding a new field to a backend's init flow does
+ * not require extending `InitPrompts`.
  */
 export interface InitPrompts {
   goal: () => Promise<string>;
   backend: () => Promise<string>;
+  text: (question: string) => Promise<string>;
   dispose?: () => void;
 }
 
@@ -57,8 +63,57 @@ export type InitCommandExit =
   | { kind: "git-error"; reason: string }
   | { kind: "input-error"; reason: string };
 
-const SUPPORTED_BACKENDS = ["claude-cli"] as const;
-type SupportedBackend = (typeof SUPPORTED_BACKENDS)[number];
+/**
+ * Per-backend init descriptor. Adding a new backend requires:
+ *   1. Add the variant to `src/schema/config.ts`'s discriminated union.
+ *   2. Add an entry to `BACKEND_INIT` here.
+ *
+ * The `satisfies Record<BackendName, _>` clause makes step 2 a compile-time
+ * obligation — if step 1 lands without step 2, init.ts fails to typecheck.
+ */
+interface BackendInit {
+  /** Shown next to the backend name in the prompt's option list. */
+  label: string;
+  /**
+   * Prompt the user for backend-specific fields and return the runtime block
+   * that goes into `evolving.config.json`. Throw to abort init with the
+   * thrown message as the user-facing reason.
+   */
+  promptRuntime: (prompts: InitPrompts) => Promise<Config["runtime"]>;
+}
+
+const DEFAULT_TIME_BUDGET = { scout: 3, worker: 9, gatekeeper: 3 } as const;
+const DEFAULT_TIMEOUT_MINUTES = 15;
+
+const BACKEND_INIT = {
+  "claude-cli": {
+    label: "Claude Code subprocess (uses your Claude subscription)",
+    async promptRuntime(): Promise<Config["runtime"]> {
+      return {
+        backend: "claude-cli",
+        timeoutMinutes: DEFAULT_TIMEOUT_MINUTES,
+        timeBudget: { ...DEFAULT_TIME_BUDGET },
+      };
+    },
+  },
+  "ai-sdk": {
+    label: "Vercel AI SDK in-process (multi-provider via AI Gateway; needs AI_GATEWAY_API_KEY)",
+    async promptRuntime(prompts): Promise<Config["runtime"]> {
+      const model = (
+        await prompts.text("AI Gateway model id (e.g. anthropic/claude-sonnet-4.5): ")
+      ).trim();
+      if (model.length === 0) {
+        throw new Error("model id cannot be empty for the ai-sdk backend");
+      }
+      return {
+        backend: "ai-sdk",
+        model,
+        timeoutMinutes: DEFAULT_TIMEOUT_MINUTES,
+        timeBudget: { ...DEFAULT_TIME_BUDGET },
+      };
+    },
+  },
+} satisfies Record<BackendName, BackendInit>;
 
 /**
  * Safe-defaults boundaries preset. The user is expected to edit
@@ -87,7 +142,7 @@ const BOUNDARIES_PRESET = {
   ],
 };
 
-function buildConfig(args: { goal: string; backend: SupportedBackend }) {
+function buildConfig(args: { goal: string; runtime: Config["runtime"] }) {
   return {
     version: 1,
     goal: args.goal,
@@ -96,11 +151,7 @@ function buildConfig(args: { goal: string; backend: SupportedBackend }) {
       command: "npm test",
       coverageThreshold: 80,
     },
-    runtime: {
-      backend: args.backend,
-      timeoutMinutes: 15,
-      timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
-    },
+    runtime: args.runtime,
     safety: {
       maxCyclesWithoutProgress: 5,
       maxTokensPerCycle: 100_000,
@@ -134,7 +185,7 @@ export async function initCommand(
   const writeFreshConfig = !existsSync(configPath) || opts.reinit === true;
   if (writeFreshConfig) {
     const prompts = opts.prompts ?? defaultPrompts();
-    let answers: { goal: string; backend: SupportedBackend };
+    let answers: { goal: string; runtime: Config["runtime"] };
     try {
       answers = await collectAnswers(prompts);
     } catch (err) {
@@ -225,25 +276,24 @@ async function ensureBranch(cwd: string, branch: string): Promise<void> {
 
 async function collectAnswers(
   prompts: InitPrompts,
-): Promise<{ goal: string; backend: SupportedBackend }> {
+): Promise<{ goal: string; runtime: Config["runtime"] }> {
   const rawGoal = await prompts.goal();
   const goal = rawGoal.trim();
   if (goal.length === 0) {
     throw new Error("project goal cannot be empty");
   }
   const rawBackend = (await prompts.backend()).trim();
-  // Single supported backend today; anything else is a misconfiguration the
-  // user should see at init time rather than discover at first `evolving run`.
-  if (!isSupportedBackend(rawBackend)) {
+  if (!isBackendName(rawBackend)) {
     throw new Error(
-      `unsupported runtime backend '${rawBackend}' — supported: ${SUPPORTED_BACKENDS.join(", ")}`,
+      `unsupported runtime backend '${rawBackend}' — supported: ${BACKEND_NAMES.join(", ")}`,
     );
   }
-  return { goal, backend: rawBackend };
+  const runtime = await BACKEND_INIT[rawBackend].promptRuntime(prompts);
+  return { goal, runtime };
 }
 
-function isSupportedBackend(value: string): value is SupportedBackend {
-  return (SUPPORTED_BACKENDS as readonly string[]).includes(value);
+function isBackendName(value: string): value is BackendName {
+  return (BACKEND_NAMES as readonly string[]).includes(value);
 }
 
 /**
@@ -281,15 +331,23 @@ export function defaultPrompts(
     },
     backend: async () => {
       const { rl: reader, signal } = ensureRl();
+      // List every registered backend with its label so the user can pick
+      // an unfamiliar option without consulting docs. Default to the first
+      // entry in the registry on empty input.
+      output.write("Runtime backend:\n");
+      for (const name of BACKEND_NAMES) {
+        output.write(`  - ${name}: ${BACKEND_INIT[name].label}\n`);
+      }
       const answer = await reader.question(
-        `Runtime backend [${SUPPORTED_BACKENDS.join("/")}, default ${SUPPORTED_BACKENDS[0]}]: `,
+        `Pick one [${BACKEND_NAMES.join("/")}, default ${BACKEND_NAMES[0]}]: `,
         { signal },
       );
       const trimmed = answer.trim();
-      // Empty input → accept the single default. This keeps the UX a single
-      // <Enter> when there's only one option; future-compatible when more
-      // backends arrive (then the prompt's default becomes meaningful).
-      return trimmed.length === 0 ? SUPPORTED_BACKENDS[0] : trimmed;
+      return trimmed.length === 0 ? BACKEND_NAMES[0] : trimmed;
+    },
+    text: async (question) => {
+      const { rl: reader, signal } = ensureRl();
+      return await reader.question(question, { signal });
     },
     dispose: () => {
       rl?.close();
