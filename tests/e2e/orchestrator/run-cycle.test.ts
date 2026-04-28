@@ -12,6 +12,7 @@ import type { AgentRole, ToolsetPaths } from "../../../src/agent-runtime/toolset
 import { runCycle } from "../../../src/orchestrator/run-cycle.js";
 import type { Config } from "../../../src/schema/config.js";
 import type { CycleEntry } from "../../../src/schema/log-entry.js";
+import { assertInsideTmpdir, sanitizedGitEnv } from "../../helpers/temp-git-repo.js";
 
 /**
  * End-to-end harness for runCycle. We spin up a real temp git repo (the
@@ -146,7 +147,12 @@ interface RepoSetup {
 }
 
 function runSync(cwd: string, cmd: string, args: string[]): void {
-  const r = spawnSync(cmd, args, { cwd, stdio: "pipe", encoding: "utf8" });
+  const r = spawnSync(cmd, args, {
+    cwd,
+    stdio: "pipe",
+    encoding: "utf8",
+    env: sanitizedGitEnv(),
+  });
   if (r.status !== 0) {
     throw new Error(`[${cmd} ${args.join(" ")}] failed: ${r.stdout}\n${r.stderr}`);
   }
@@ -154,6 +160,7 @@ function runSync(cwd: string, cmd: string, args: string[]): void {
 
 async function withCycleRepo(setup: RepoSetup, fn: (cwd: string) => Promise<void>): Promise<void> {
   const cwd = mkdtempSync(join(tmpdir(), "evolving-cycle-"));
+  assertInsideTmpdir(cwd);
   try {
     runSync(cwd, "git", ["init", "-q", "-b", "main"]);
     runSync(cwd, "git", ["config", "--local", "user.email", "test@evolving.local"]);

@@ -10,9 +10,15 @@ import type {
 } from "../../../src/agent-runtime/runtime.js";
 import { initCommand } from "../../../src/cli/init.js";
 import { makeProcessSignalHandler, runCommand } from "../../../src/cli/run.js";
+import { assertInsideTmpdir, sanitizedGitEnv } from "../../helpers/temp-git-repo.js";
 
 function runSync(cwd: string, cmd: string, args: string[]): void {
-  const r = spawnSync(cmd, args, { cwd, stdio: "pipe", encoding: "utf8" });
+  const r = spawnSync(cmd, args, {
+    cwd,
+    stdio: "pipe",
+    encoding: "utf8",
+    env: sanitizedGitEnv(),
+  });
   if (r.status !== 0) {
     throw new Error(`[${cmd} ${args.join(" ")}] failed: ${r.stdout}\n${r.stderr}`);
   }
@@ -23,6 +29,7 @@ async function withInitedRepo(
   opts: { tag?: string; testCommand?: string } = {},
 ): Promise<void> {
   const cwd = mkdtempSync(join(tmpdir(), "evolving-cli-run-"));
+  assertInsideTmpdir(cwd);
   try {
     runSync(cwd, "git", ["init", "-q", "-b", "main"]);
     runSync(cwd, "git", ["config", "--local", "user.email", "t@t.local"]);

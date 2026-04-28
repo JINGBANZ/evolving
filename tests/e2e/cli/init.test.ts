@@ -5,9 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { defaultPrompts, type InitPrompts, initCommand } from "../../../src/cli/init.js";
+import { assertInsideTmpdir, sanitizedGitEnv } from "../../helpers/temp-git-repo.js";
 
 function runSync(cwd: string, cmd: string, args: string[]): void {
-  const r = spawnSync(cmd, args, { cwd, stdio: "pipe", encoding: "utf8" });
+  const r = spawnSync(cmd, args, {
+    cwd,
+    stdio: "pipe",
+    encoding: "utf8",
+    env: sanitizedGitEnv(),
+  });
   if (r.status !== 0) {
     throw new Error(`[${cmd} ${args.join(" ")}] failed: ${r.stdout}\n${r.stderr}`);
   }
@@ -15,6 +21,7 @@ function runSync(cwd: string, cmd: string, args: string[]): void {
 
 async function withRepo(fn: (cwd: string) => Promise<void>): Promise<void> {
   const cwd = mkdtempSync(join(tmpdir(), "evolving-init-"));
+  assertInsideTmpdir(cwd);
   try {
     runSync(cwd, "git", ["init", "-q", "-b", "main"]);
     runSync(cwd, "git", ["config", "--local", "user.email", "t@t.local"]);
