@@ -78,7 +78,7 @@ Each phase calls `generateText({ model, system, prompt, tools, stopWhen, abortSi
 ```jsonc
 "runtime": {
   "backend": "ai-sdk",
-  "model": "anthropic/claude-sonnet-4.5",   // AI Gateway model id (provider/model)
+  "model": "deepseek/deepseek-v4",          // <provider>/<model>; provider must be wired
   "maxSteps": 50,                            // optional; default 50
   "timeoutMinutes": 15,
   "timeBudget": { "scout": 3, "worker": 9, "gatekeeper": 3 }
@@ -87,7 +87,7 @@ Each phase calls `generateText({ model, system, prompt, tools, stopWhen, abortSi
 
 ### Provider routing
 
-Models are passed as strings (`"<provider>/<model>"`). AI SDK v6 routes these through Vercel AI Gateway by default — set `AI_GATEWAY_API_KEY` in the environment. Direct provider keys (e.g. `ANTHROPIC_API_KEY`) work via the corresponding `@ai-sdk/<provider>` packages but require code changes to wire a `LanguageModel` instance instead of a string. The string form keeps the surface area narrow and gives one knob for switching providers.
+Models are passed as strings (`"<provider>/<model>"`). The runtime resolves the `<provider>` prefix against a small registry in `src/agent-runtime/runtime.ts` (`MODEL_PROVIDERS`) that maps each prefix to a provider-native package (e.g. `@ai-sdk/deepseek`) and the env var that package reads its API key from (e.g. `DEEPSEEK_API_KEY`). Adding a new provider is a three-step change: install the `@ai-sdk/<provider>` package, add a `MODEL_PROVIDERS` entry, and (optionally) add a preset to the init flow's curated model list. An unknown prefix throws `UnknownProviderError` at runtime construction, before any cycle starts.
 
 ### Inner loop step cap
 

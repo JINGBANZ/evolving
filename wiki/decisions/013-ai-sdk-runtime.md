@@ -17,7 +17,7 @@ The full evaluation of standalone-agent candidates is in [runtime-backend-survey
 
 ## Decision
 
-The new backend uses Vercel AI SDK v6 in-process — one `generateText` call per phase, multi-provider via the standard model-string id, default routing through Vercel AI Gateway. The implementation shape is in [runtime.md §Backend: `ai-sdk`](../runtime.md#backend-ai-sdk).
+The new backend uses Vercel AI SDK v6 in-process — one `generateText` call per phase, multi-provider via the standard `provider/model` string id. The runtime resolves each prefix against a small registry that maps it to a provider-native `@ai-sdk/<provider>` package (e.g. `@ai-sdk/deepseek`); each package reads its own API key from the environment (`DEEPSEEK_API_KEY`, etc.). `evolving init` captures the key at setup time and writes it to a gitignored `.env`. The implementation shape is in [runtime.md §Backend: `ai-sdk`](../runtime.md#backend-ai-sdk).
 
 Evolving's existing `Tool<T>[]` palette adapts to AI SDK's `ToolSet` rather than being replaced — preserving the Tool Layer Contract from [specification.md §3](../specification.md#3-tool-permissions-per-agent) (Zod input schemas, the per-tool hard backstop, `isError` propagation).
 

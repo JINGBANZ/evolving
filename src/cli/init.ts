@@ -22,6 +22,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
+import { providerEnvVarFor } from "../agent-runtime/runtime.js";
 import { GitError, runGit } from "../git/run-git.js";
 import { scaffoldPrompts } from "../persistence/scaffold-prompts.js";
 import { DEFAULT_TAG, resolveTagPaths } from "../persistence/tag-paths.js";
@@ -34,14 +35,28 @@ import { BACKEND_NAMES, type BackendName, type Config } from "../schema/config.j
  * underlying resource (e.g. a readline interface) and runs in a `finally`
  * around the prompt session so a thrown question doesn't pin the event loop.
  *
- * `text` is the generic question primitive backend-specific prompts use
- * (see `BACKEND_INIT`). Adding a new field to a backend's init flow does
- * not require extending `InitPrompts`.
+ * `text` and `select` are the generic question primitives backend-specific
+ * prompts use (see `BACKEND_INIT`). Adding a new field to a backend's init
+ * flow does not require extending `InitPrompts`.
  */
+export interface SelectOption {
+  /** The string returned to the caller when this option is chosen. */
+  value: string;
+  /** Short label shown in the option list. */
+  label: string;
+  /** Optional secondary line shown next to the label. */
+  description?: string;
+}
+
 export interface InitPrompts {
   goal: () => Promise<string>;
   backend: () => Promise<string>;
   text: (question: string) => Promise<string>;
+  /**
+   * Pick one of `options` by its `value`. Production renders a numbered
+   * list and reads a digit; tests inject the chosen value directly.
+   */
+  select: (args: { question: string; options: SelectOption[] }) => Promise<string>;
   dispose?: () => void;
 }
 
@@ -75,47 +90,94 @@ export type InitCommandExit =
  */
 type RuntimeFor<K extends BackendName> = Extract<Config["runtime"], { backend: K }>;
 
+/**
+ * What a backend's prompt step produces: the `runtime` block destined for
+ * `evolving.config.json`, plus optional `envWrites` to persist to the repo's
+ * local `.env` file (used by the bring-your-own-key flow to capture the
+ * provider's API key alongside the config). `initCommand` applies both.
+ */
+type BackendInitResult<K extends BackendName> = {
+  runtime: RuntimeFor<K>;
+  /** Env vars to merge into `<cwd>/.env`. Persisted alongside the config. */
+  envWrites?: Record<string, string>;
+};
+
 type BackendInitMap = {
   [K in BackendName]: {
     /** Shown next to the backend name in the prompt's option list. */
     label: string;
     /**
      * Prompt the user for backend-specific fields and return the runtime
-     * block that goes into `evolving.config.json`. Throw to abort init with
-     * the thrown message as the user-facing reason.
+     * block (and any env vars to persist). Throw to abort init with the
+     * thrown message as the user-facing reason.
      */
-    promptRuntime: (prompts: InitPrompts) => Promise<RuntimeFor<K>>;
+    promptRuntime: (prompts: InitPrompts) => Promise<BackendInitResult<K>>;
   };
 };
 
 const DEFAULT_TIME_BUDGET = { scout: 3, worker: 9, gatekeeper: 3 } as const;
 const DEFAULT_TIMEOUT_MINUTES = 15;
 
+/**
+ * Curated model presets shown when the user picks the API-key backend.
+ * Each preset uses the corresponding provider's native API key (e.g.
+ * `DEEPSEEK_API_KEY`); the runtime wires the matching provider package
+ * directly. The list is intentionally short for now and will be extended.
+ */
+const MODEL_PRESETS: SelectOption[] = [
+  { value: "deepseek/deepseek-v4", label: "DeepSeek V4", description: "DeepSeek" },
+];
+
 const BACKEND_INIT: BackendInitMap = {
   "claude-cli": {
-    label: "Claude Code subprocess (uses your Claude subscription)",
+    label: "Claude Code (uses your Claude subscription; no API key required)",
     async promptRuntime() {
       return {
-        backend: "claude-cli",
-        timeoutMinutes: DEFAULT_TIMEOUT_MINUTES,
-        timeBudget: { ...DEFAULT_TIME_BUDGET },
+        runtime: {
+          backend: "claude-cli",
+          timeoutMinutes: DEFAULT_TIMEOUT_MINUTES,
+          timeBudget: { ...DEFAULT_TIME_BUDGET },
+        },
       };
     },
   },
   "ai-sdk": {
-    label: "Vercel AI SDK in-process (multi-provider via AI Gateway; needs AI_GATEWAY_API_KEY)",
+    label: "Bring-your-own API key",
     async promptRuntime(prompts) {
-      const model = (
-        await prompts.text("AI Gateway model id (e.g. anthropic/claude-sonnet-4.5): ")
-      ).trim();
+      const model = await prompts.select({
+        question: "Model:",
+        options: MODEL_PRESETS,
+      });
       if (model.length === 0) {
-        throw new Error("model id cannot be empty for the ai-sdk backend");
+        throw new Error("no model selected");
+      }
+      const envVar = providerEnvVarFor(model);
+      if (!envVar) {
+        // Should not happen with the curated preset list, but if a future
+        // preset is added without a provider entry the user gets a clear
+        // error before any config is written.
+        throw new Error(`no provider package wired for model '${model}'`);
+      }
+      const envWrites: Record<string, string> = {};
+      // Skip the prompt if the key is already in the environment — the
+      // user has already told us via shell/dotenv. Otherwise prompt and
+      // persist to <cwd>/.env so subsequent `evolving run` invocations
+      // pick it up without re-prompting.
+      if (!process.env[envVar]) {
+        const key = (await prompts.text(`API key (${envVar}): `)).trim();
+        if (key.length === 0) {
+          throw new Error(`${envVar} cannot be empty`);
+        }
+        envWrites[envVar] = key;
       }
       return {
-        backend: "ai-sdk",
-        model,
-        timeoutMinutes: DEFAULT_TIMEOUT_MINUTES,
-        timeBudget: { ...DEFAULT_TIME_BUDGET },
+        runtime: {
+          backend: "ai-sdk",
+          model,
+          timeoutMinutes: DEFAULT_TIMEOUT_MINUTES,
+          timeBudget: { ...DEFAULT_TIME_BUDGET },
+        },
+        envWrites,
       };
     },
   },
@@ -170,6 +232,7 @@ function buildConfig(args: { goal: string; runtime: Config["runtime"] }) {
 
 const GITIGNORE_BLOCK = [
   "# evolving",
+  ".env",
   "evolving.log.jsonl",
   ".evolving/lock",
   ".evolving/retrospectives/",
@@ -191,7 +254,11 @@ export async function initCommand(
   const writeFreshConfig = !existsSync(configPath) || opts.reinit === true;
   if (writeFreshConfig) {
     const prompts = opts.prompts ?? defaultPrompts();
-    let answers: { goal: string; runtime: Config["runtime"] };
+    let answers: {
+      goal: string;
+      runtime: Config["runtime"];
+      envWrites?: Record<string, string>;
+    };
     try {
       answers = await collectAnswers(prompts);
     } catch (err) {
@@ -206,6 +273,10 @@ export async function initCommand(
     const cfg = buildConfig(answers);
     await writeFile(configPath, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
     io.print(`wrote ${configPath}`);
+    if (answers.envWrites && Object.keys(answers.envWrites).length > 0) {
+      const written = await mergeEnvFile(opts.cwd, answers.envWrites);
+      io.print(`wrote ${written.join(", ")} to .env`);
+    }
   } else {
     io.print(`kept existing ${configPath}`);
   }
@@ -280,13 +351,15 @@ async function ensureBranch(cwd: string, branch: string): Promise<void> {
   }
 }
 
-async function collectAnswers(
-  prompts: InitPrompts,
-): Promise<{ goal: string; runtime: Config["runtime"] }> {
+async function collectAnswers(prompts: InitPrompts): Promise<{
+  goal: string;
+  runtime: Config["runtime"];
+  envWrites?: Record<string, string>;
+}> {
   const rawGoal = await prompts.goal();
   const goal = rawGoal.trim();
   if (goal.length === 0) {
-    throw new Error("project goal cannot be empty");
+    throw new Error("evolving goal cannot be empty");
   }
   const rawBackend = (await prompts.backend()).trim();
   if (!isBackendName(rawBackend)) {
@@ -294,8 +367,41 @@ async function collectAnswers(
       `unsupported runtime backend '${rawBackend}' — supported: ${BACKEND_NAMES.join(", ")}`,
     );
   }
-  const runtime = await BACKEND_INIT[rawBackend].promptRuntime(prompts);
-  return { goal, runtime };
+  const result = await BACKEND_INIT[rawBackend].promptRuntime(prompts);
+  return { goal, runtime: result.runtime, envWrites: result.envWrites };
+}
+
+/**
+ * Merge `<cwd>/.env` with `entries`. Existing entries with the same name are
+ * overwritten; other lines (comments, unrelated keys) are preserved.
+ * Returns the names of the keys that were written (for user feedback).
+ */
+async function mergeEnvFile(cwd: string, entries: Record<string, string>): Promise<string[]> {
+  const path = join(cwd, ".env");
+  let existing = "";
+  try {
+    existing = await readFile(path, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
+  const written: string[] = [];
+  const overwriteRe = (name: string) => new RegExp(`^${name}=.*$`, "m");
+  let next = existing;
+  for (const [name, value] of Object.entries(entries)) {
+    const line = `${name}=${value}`;
+    if (overwriteRe(name).test(next)) {
+      // Function form: `line` is treated literally — a key containing `$1`,
+      // `$&`, `$$`, etc. would otherwise be interpreted as a backreference.
+      next = next.replace(overwriteRe(name), () => line);
+    } else {
+      const sep = next.length === 0 || next.endsWith("\n") ? "" : "\n";
+      next = `${next}${sep}${line}\n`;
+    }
+    written.push(name);
+  }
+  if (!next.endsWith("\n")) next += "\n";
+  await writeFile(path, next, "utf8");
+  return written;
 }
 
 function isBackendName(value: string): value is BackendName {
@@ -330,31 +436,55 @@ export function defaultPrompts(
     }
     return { rl, signal: closedAbort?.signal };
   };
+  // Numbered-list selector. Empty input picks option 1; out-of-range or
+  // non-numeric replies re-prompt. A real EOF (Ctrl-D, closed stdin) trips
+  // `closedAbort` and rejects the `question()` call naturally.
+  const askSelect: InitPrompts["select"] = async ({ question, options }) => {
+    if (options.length === 0) {
+      throw new Error("select() called with no options");
+    }
+    const { rl: reader, signal } = ensureRl();
+    output.write(`${question}\n`);
+    options.forEach((opt, i) => {
+      const tail = opt.description ? ` — ${opt.description}` : "";
+      output.write(`  ${i + 1}) ${opt.label}${tail}\n`);
+    });
+    while (true) {
+      const answer = await reader.question(`Pick one [1-${options.length}, default 1]: `, {
+        signal,
+      });
+      const trimmed = answer.trim();
+      if (trimmed.length === 0) return options[0].value;
+      const n = Number(trimmed);
+      if (Number.isInteger(n) && n >= 1 && n <= options.length) {
+        return options[n - 1].value;
+      }
+      output.write(`  invalid choice '${trimmed}' — enter a number 1-${options.length}\n`);
+    }
+  };
+
   return {
     goal: async () => {
       const { rl: reader, signal } = ensureRl();
-      return await reader.question("Project goal: ", { signal });
+      return await reader.question("Evolving goal: ", { signal });
     },
     backend: async () => {
-      const { rl: reader, signal } = ensureRl();
-      // List every registered backend with its label so the user can pick
-      // an unfamiliar option without consulting docs. Default to the first
-      // entry in the registry on empty input.
-      output.write("Runtime backend:\n");
-      for (const name of BACKEND_NAMES) {
-        output.write(`  - ${name}: ${BACKEND_INIT[name].label}\n`);
-      }
-      const answer = await reader.question(
-        `Pick one [${BACKEND_NAMES.join("/")}, default ${BACKEND_NAMES[0]}]: `,
-        { signal },
-      );
-      const trimmed = answer.trim();
-      return trimmed.length === 0 ? BACKEND_NAMES[0] : trimmed;
+      // The user only sees `BACKEND_INIT[name].label` — the raw `name`
+      // (e.g. `ai-sdk`) is implementation jargon and stays in `value`,
+      // which the orchestrator parses but the user never reads.
+      return await askSelect({
+        question: "Runtime backend:",
+        options: BACKEND_NAMES.map((name) => ({
+          value: name,
+          label: BACKEND_INIT[name].label,
+        })),
+      });
     },
     text: async (question) => {
       const { rl: reader, signal } = ensureRl();
       return await reader.question(question, { signal });
     },
+    select: askSelect,
     dispose: () => {
       rl?.close();
       rl = null;

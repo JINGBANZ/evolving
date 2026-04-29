@@ -47,6 +47,7 @@ async function withInitedRepo(
           goal: () => Promise.resolve("test goal"),
           backend: () => Promise.resolve("claude-cli"),
           text: () => Promise.resolve(""),
+          select: () => Promise.resolve(""),
         },
       },
       { print: () => {} },

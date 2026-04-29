@@ -95,7 +95,7 @@ describe("createAiSdkRuntime — call assembly", () => {
   test("passes model, system prompt, and Evolving tools to generateText", async () => {
     const { fn, seen } = fakeGenerate(() => buildResult());
     const runtime = createAiSdkRuntime({
-      model: "anthropic/claude-sonnet-4.5",
+      model: "deepseek/deepseek-v4",
       generateTextFn: fn,
     });
     await runtime.run(baseOpts());
@@ -103,7 +103,10 @@ describe("createAiSdkRuntime — call assembly", () => {
     expect(seen).toHaveLength(1);
     const call = seen[0];
     if (!call) throw new Error("expected one call");
-    expect(call.model).toBe("anthropic/claude-sonnet-4.5");
+    // The runtime resolves the `provider/model` id to a `LanguageModel`
+    // instance before calling generateText (see `resolveModel` in runtime.ts),
+    // so the fake records the placeholder rather than the string id.
+    expect(call.model).toBe("<LanguageModel>");
     expect(call.system).toBe("you are an agent");
     expect(call.toolNames).toEqual(["readFile", "writeFile"]);
     expect(call.abortSignal).toBeInstanceOf(AbortSignal);
@@ -116,7 +119,7 @@ describe("createAiSdkRuntime — output extraction", () => {
       buildResult({ text: "the answer", usage: makeUsage({ input: 100, output: 50 }) }),
     );
     const runtime = createAiSdkRuntime({
-      model: "anthropic/claude-sonnet-4.5",
+      model: "deepseek/deepseek-v4",
       generateTextFn: fn,
     });
     const result = await runtime.run(baseOpts());
@@ -129,7 +132,7 @@ describe("createAiSdkRuntime — output extraction", () => {
 
   test("non-stop finishReason maps to status: error with diagnostic output", async () => {
     const { fn } = fakeGenerate(() => buildResult({ text: "partial", finishReason: "tool-calls" }));
-    const runtime = createAiSdkRuntime({ model: "openai/gpt-5", generateTextFn: fn });
+    const runtime = createAiSdkRuntime({ model: "deepseek/deepseek-v4", generateTextFn: fn });
     const result = await runtime.run(baseOpts());
 
     expect(result.status).toBe("error");
@@ -139,7 +142,7 @@ describe("createAiSdkRuntime — output extraction", () => {
 
   test("length finishReason (truncated output) also maps to status: error", async () => {
     const { fn } = fakeGenerate(() => buildResult({ finishReason: "length" }));
-    const runtime = createAiSdkRuntime({ model: "openai/gpt-5", generateTextFn: fn });
+    const runtime = createAiSdkRuntime({ model: "deepseek/deepseek-v4", generateTextFn: fn });
     const result = await runtime.run(baseOpts());
 
     expect(result.status).toBe("error");
@@ -150,7 +153,7 @@ describe("createAiSdkRuntime — output extraction", () => {
     const { fn } = fakeGenerate(() => {
       throw new Error("model unreachable");
     });
-    const runtime = createAiSdkRuntime({ model: "openai/gpt-5", generateTextFn: fn });
+    const runtime = createAiSdkRuntime({ model: "deepseek/deepseek-v4", generateTextFn: fn });
     const result = await runtime.run(baseOpts());
 
     expect(result.status).toBe("error");
@@ -175,7 +178,7 @@ describe("createAiSdkRuntime — output extraction", () => {
       }),
     );
     const runtime = createAiSdkRuntime({
-      model: "anthropic/claude-sonnet-4.5",
+      model: "deepseek/deepseek-v4",
       generateTextFn: fn,
     });
     const result = await runtime.run(baseOpts());
@@ -197,7 +200,7 @@ describe("createAiSdkRuntime — timeout", () => {
       // biome-ignore lint/suspicious/noExplicitAny: test seam
     }) as any;
     const runtime = createAiSdkRuntime({
-      model: "anthropic/claude-sonnet-4.5",
+      model: "deepseek/deepseek-v4",
       generateTextFn: fn,
     });
     const result = await runtime.run(baseOpts({ timeoutMs: 1 }));
@@ -225,7 +228,7 @@ describe("createAiSdkRuntime — timeout", () => {
       // biome-ignore lint/suspicious/noExplicitAny: test seam
     }) as any;
     const runtime = createAiSdkRuntime({
-      model: "anthropic/claude-sonnet-4.5",
+      model: "deepseek/deepseek-v4",
       generateTextFn: fn,
     });
     const start = Date.now();
@@ -245,7 +248,7 @@ describe("createAiSdkRuntime — defaults", () => {
     // Just smoke-test that the factory accepts the minimal options shape and
     // returns an AgentRuntime; we don't actually call run() (would hit the
     // network).
-    const runtime = createAiSdkRuntime({ model: "anthropic/claude-sonnet-4.5" });
+    const runtime = createAiSdkRuntime({ model: "deepseek/deepseek-v4" });
     expect(typeof runtime.run).toBe("function");
   });
 });

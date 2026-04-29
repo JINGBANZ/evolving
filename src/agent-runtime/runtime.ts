@@ -2,8 +2,8 @@
  * Agent runtime — the pluggable boundary that drives each pipeline phase
  * (Scout, Worker, Gatekeeper, Retrospector) as an agent session. Two
  * backends ship: `claude-cli` (drives a Claude Code subprocess via the
- * Claude Agent SDK) and `ai-sdk` (in-process Vercel AI SDK call against
- * any provider, defaulting to AI Gateway).
+ * Claude Agent SDK) and `ai-sdk` (in-process AI SDK call against a
+ * provider's native API, using the provider's own API key).
  *
  * Interface contract (from [spec §2](../../wiki/specification.md#2-agent-runtime-interface)):
  *
@@ -24,9 +24,16 @@
  * [ADR 007](../../wiki/decisions/007-defer-streaming-and-loop-detector.md).
  */
 
+import { deepseek } from "@ai-sdk/deepseek";
 import type { Options, Query, SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
-import type { GenerateTextResult, LanguageModelUsage, StopCondition, ToolSet } from "ai";
+import type {
+  GenerateTextResult,
+  LanguageModel,
+  LanguageModelUsage,
+  StopCondition,
+  ToolSet,
+} from "ai";
 import { generateText, stepCountIs } from "ai";
 import type { Config } from "../schema/config.js";
 import type { Tool, ToolContext } from "../tool/types.js";
@@ -188,11 +195,11 @@ export type GenerateTextFn = typeof generateText;
 
 export interface AiSdkRuntimeOptions {
   /**
-   * Model id passed to AI SDK as a string (e.g. `"anthropic/claude-sonnet-4.5"`,
-   * `"openai/gpt-5"`). AI SDK routes string models through Vercel AI Gateway by
-   * default — set `AI_GATEWAY_API_KEY` in the environment. Direct provider SDKs
-   * can be wired by passing a `LanguageModel` instance instead, but the
-   * config-driven path keeps surface area narrow.
+   * `provider/model` id (e.g. `"deepseek/deepseek-v4"`). The runtime resolves
+   * the prefix to a provider-native `@ai-sdk/<provider>` package and uses the
+   * provider's own API key from the environment (e.g. `DEEPSEEK_API_KEY`).
+   * Adding a new provider means installing its package and adding an entry
+   * to `MODEL_PROVIDERS` below.
    */
   model: string;
   /**
@@ -208,15 +215,83 @@ export interface AiSdkRuntimeOptions {
 
 const DEFAULT_AI_SDK_MAX_STEPS = 50;
 
+/**
+ * Provider registry. Each entry maps a `provider/` prefix to a factory that
+ * turns the trailing `<model>` segment into a `LanguageModel` instance from
+ * the corresponding `@ai-sdk/<provider>` package. Provider keys (e.g.
+ * `DEEPSEEK_API_KEY`) are read from `process.env` by the package itself.
+ *
+ * Adding a provider:
+ *   1. `bun add @ai-sdk/<provider>`.
+ *   2. Add `<prefix>: (m) => provider(m)` to this map.
+ *   3. Optionally add a preset to `AI_SDK_MODEL_PRESETS` in `src/cli/init.ts`.
+ */
+interface ProviderEntry {
+  /** Build a `LanguageModel` instance for this provider's `<model>` tail. */
+  factory: (model: string) => LanguageModel;
+  /** Environment variable the provider package reads its API key from. */
+  envVar: string;
+}
+
+const MODEL_PROVIDERS: Record<string, ProviderEntry> = {
+  deepseek: { factory: (m) => deepseek(m), envVar: "DEEPSEEK_API_KEY" },
+};
+
+/**
+ * Look up the env var the provider behind `modelId` expects (e.g.
+ * `DEEPSEEK_API_KEY` for `deepseek/...`). Returns `null` for prefixes the
+ * runtime doesn't know — callers can fall back to a generic prompt.
+ */
+export function providerEnvVarFor(modelId: string): string | null {
+  const slash = modelId.indexOf("/");
+  if (slash <= 0) return null;
+  const entry = MODEL_PROVIDERS[modelId.slice(0, slash)];
+  return entry ? entry.envVar : null;
+}
+
+export class UnknownProviderError extends Error {
+  constructor(modelId: string, supported: readonly string[]) {
+    super(
+      `unknown provider in model id '${modelId}' — supported providers: ${supported.join(
+        ", ",
+      )}. Add the provider to MODEL_PROVIDERS in src/agent-runtime/runtime.ts.`,
+    );
+    this.name = "UnknownProviderError";
+  }
+}
+
+/**
+ * Map a `provider/model` string to a `LanguageModel` instance. Throws
+ * `UnknownProviderError` for prefixes the runtime doesn't know how to wire —
+ * surfacing as an init/preflight error rather than a cryptic auth failure
+ * partway through cycle 1.
+ */
+export function resolveModel(modelId: string): LanguageModel {
+  const slash = modelId.indexOf("/");
+  if (slash <= 0 || slash === modelId.length - 1) {
+    throw new UnknownProviderError(modelId, Object.keys(MODEL_PROVIDERS));
+  }
+  const provider = modelId.slice(0, slash);
+  const model = modelId.slice(slash + 1);
+  const entry = MODEL_PROVIDERS[provider];
+  if (!entry) {
+    throw new UnknownProviderError(modelId, Object.keys(MODEL_PROVIDERS));
+  }
+  return entry.factory(model);
+}
+
 export function createAiSdkRuntime(opts: AiSdkRuntimeOptions): AgentRuntime {
   const generate = opts.generateTextFn ?? generateText;
   const maxSteps = opts.maxSteps ?? DEFAULT_AI_SDK_MAX_STEPS;
-  return { run: (run) => runOnceAiSdk(generate, opts.model, maxSteps, run) };
+  // Resolve eagerly so an unknown provider fails fast at construction, not
+  // partway into the first cycle's first phase.
+  const resolved = resolveModel(opts.model);
+  return { run: (run) => runOnceAiSdk(generate, resolved, maxSteps, run) };
 }
 
 async function runOnceAiSdk(
   generate: GenerateTextFn,
-  model: string,
+  model: LanguageModel,
   maxSteps: number,
   run: AgentRunOptions,
 ): Promise<AgentResult> {
@@ -305,10 +380,11 @@ function aiSdkTotalTokens(usage: LanguageModelUsage): number {
  * per `evolving run` invocation; the returned runtime is reused across every
  * cycle's three phases.
  *
- * Note: for `backend: "ai-sdk"`, construction does not validate
- * `AI_GATEWAY_API_KEY` (or any provider creds). A missing key surfaces as a
- * `cycle 1: crash` with the auth error in the log — caught by `runOnceAiSdk`'s
- * try/catch around `generateText`.
+ * Note: for `backend: "ai-sdk"`, construction resolves the model id to a
+ * provider package (failing fast on an unknown prefix) but does not validate
+ * the provider's API key (e.g. `DEEPSEEK_API_KEY`). A missing key surfaces
+ * as a `cycle 1: crash` with the auth error in the log — caught by
+ * `runOnceAiSdk`'s try/catch around `generateText`.
  */
 export function runtimeFromConfig(config: Config): AgentRuntime {
   const r = config.runtime;

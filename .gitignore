@@ -6,3 +6,4 @@ coverage/
 .husky/_/
 docs/superpowers/
 .claude/worktrees/
+.env

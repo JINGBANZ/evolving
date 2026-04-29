@@ -43,7 +43,12 @@ function captureIO() {
 
 /** A non-interactive prompt seam for tests — returns canned answers. */
 function fixedPrompts(
-  answers: { goal?: string; backend?: string; text?: (q: string) => string } = {},
+  answers: {
+    goal?: string;
+    backend?: string;
+    text?: (q: string) => string;
+    select?: (args: Parameters<InitPrompts["select"]>[0]) => string;
+  } = {},
 ): InitPrompts {
   return {
     goal: () => Promise.resolve(answers.goal ?? "Test goal."),
@@ -55,6 +60,12 @@ function fixedPrompts(
       answers.text
         ? Promise.resolve(answers.text(q))
         : Promise.reject(new Error(`fixedPrompts.text was called (${q}) but no handler provided`)),
+    select: (args) =>
+      answers.select
+        ? Promise.resolve(answers.select(args))
+        : Promise.reject(
+            new Error(`fixedPrompts.select was called (${args.question}) but no handler provided`),
+          ),
   };
 }
 
@@ -129,6 +140,10 @@ describe("initCommand", () => {
         },
         text: () => {
           promptCalls.push("text");
+          return Promise.reject(new Error("must not prompt when config exists"));
+        },
+        select: () => {
+          promptCalls.push("select");
           return Promise.reject(new Error("must not prompt when config exists"));
         },
       };
@@ -247,6 +262,7 @@ describe("initCommand", () => {
           goal: () => Promise.resolve("   "),
           backend: () => Promise.resolve("claude-cli"),
           text: () => Promise.resolve(""),
+          select: () => Promise.resolve(""),
         };
         const r = await initCommand({ cwd, prompts }, io);
         expect(r.kind).toBe("input-error");
@@ -267,31 +283,138 @@ describe("initCommand", () => {
       });
     });
 
-    test("scaffolds an ai-sdk config with the prompted model id", async () => {
+    test("scaffolds an ai-sdk config with a preset model and persists the API key to .env", async () => {
+      // The bring-your-own-key flow: pick a model from the preset list,
+      // prompt for the provider's API key (via `text`), persist it to
+      // <cwd>/.env so subsequent `evolving run` invocations pick it up.
       await withRepo(async (cwd) => {
-        const { io } = captureIO();
-        const prompts = fixedPrompts({
-          backend: "ai-sdk",
-          text: () => "anthropic/claude-sonnet-4.5",
-        });
-        const r = await initCommand({ cwd, prompts }, io);
-        expect(r.kind).toBe("ok");
+        const prevKey = process.env.DEEPSEEK_API_KEY;
+        delete process.env.DEEPSEEK_API_KEY; // ensure prompt fires
+        try {
+          const { io, lines } = captureIO();
+          const textCalls: string[] = [];
+          const prompts = fixedPrompts({
+            backend: "ai-sdk",
+            select: () => "deepseek/deepseek-v4",
+            text: (q) => {
+              textCalls.push(q);
+              return "sk-test-deepseek-key";
+            },
+          });
+          const r = await initCommand({ cwd, prompts }, io);
+          expect(r.kind).toBe("ok");
 
-        const cfg = JSON.parse(readFileSync(join(cwd, "evolving.config.json"), "utf8"));
-        expect(cfg.runtime.backend).toBe("ai-sdk");
-        expect(cfg.runtime.model).toBe("anthropic/claude-sonnet-4.5");
-        expect(cfg.runtime.timeoutMinutes).toBe(15);
-        expect(cfg.runtime.timeBudget).toEqual({ scout: 3, worker: 9, gatekeeper: 3 });
+          const cfg = JSON.parse(readFileSync(join(cwd, "evolving.config.json"), "utf8"));
+          expect(cfg.runtime.backend).toBe("ai-sdk");
+          expect(cfg.runtime.model).toBe("deepseek/deepseek-v4");
+
+          // Key persisted, with the var name surfaced in the user message.
+          const envContent = readFileSync(join(cwd, ".env"), "utf8");
+          expect(envContent).toContain("DEEPSEEK_API_KEY=sk-test-deepseek-key");
+          expect(textCalls.some((q) => q.includes("DEEPSEEK_API_KEY"))).toBe(true);
+          expect(lines.some((l) => l.includes("DEEPSEEK_API_KEY") && l.includes(".env"))).toBe(
+            true,
+          );
+
+          // .env must be gitignored so the key never lands in git.
+          const gitignore = readFileSync(join(cwd, ".gitignore"), "utf8");
+          expect(gitignore.split("\n").map((l) => l.trim())).toContain(".env");
+        } finally {
+          if (prevKey !== undefined) process.env.DEEPSEEK_API_KEY = prevKey;
+        }
       });
     });
 
-    test("rejects an empty model id for ai-sdk", async () => {
+    test("ai-sdk skips the API-key prompt when the key is already in process.env", async () => {
       await withRepo(async (cwd) => {
-        const { io } = captureIO();
-        const prompts = fixedPrompts({ backend: "ai-sdk", text: () => "   " });
-        const r = await initCommand({ cwd, prompts }, io);
-        expect(r.kind).toBe("input-error");
-        expect(existsSync(join(cwd, "evolving.config.json"))).toBe(false);
+        const prevKey = process.env.DEEPSEEK_API_KEY;
+        process.env.DEEPSEEK_API_KEY = "sk-already-set";
+        try {
+          const { io } = captureIO();
+          const prompts = fixedPrompts({
+            backend: "ai-sdk",
+            select: () => "deepseek/deepseek-v4",
+            // Fail loud if `text` is invoked — the key is already set, so
+            // there's nothing to ask. (`fixedPrompts` rejects by default.)
+          });
+          const r = await initCommand({ cwd, prompts }, io);
+          expect(r.kind).toBe("ok");
+          // No .env written — we didn't capture a key.
+          expect(existsSync(join(cwd, ".env"))).toBe(false);
+        } finally {
+          if (prevKey === undefined) delete process.env.DEEPSEEK_API_KEY;
+          else process.env.DEEPSEEK_API_KEY = prevKey;
+        }
+      });
+    });
+
+    test("--reinit replaces an existing API key entry in .env (literal, not regex-substituted)", async () => {
+      // Two things in one test: (a) the overwrite branch of mergeEnvFile
+      // (which uses replace's callback form to keep the value literal) is
+      // exercised, and (b) a key containing `$1`/`$&` characters survives
+      // the replace verbatim — string-form replace would have eaten them.
+      await withRepo(async (cwd) => {
+        const prevKey = process.env.DEEPSEEK_API_KEY;
+        delete process.env.DEEPSEEK_API_KEY;
+        try {
+          // First init seeds an existing DEEPSEEK_API_KEY in .env.
+          await initCommand(
+            {
+              cwd,
+              prompts: fixedPrompts({
+                backend: "ai-sdk",
+                select: () => "deepseek/deepseek-v4",
+                text: () => "sk-old-key",
+              }),
+            },
+            captureIO().io,
+          );
+          expect(readFileSync(join(cwd, ".env"), "utf8")).toContain("DEEPSEEK_API_KEY=sk-old-key");
+
+          // Second init with --reinit overwrites the key with one that
+          // contains regex-replacement metacharacters.
+          const trickyKey = "sk-new$1key$&end";
+          await initCommand(
+            {
+              cwd,
+              reinit: true,
+              prompts: fixedPrompts({
+                backend: "ai-sdk",
+                select: () => "deepseek/deepseek-v4",
+                text: () => trickyKey,
+              }),
+            },
+            captureIO().io,
+          );
+
+          const envContent = readFileSync(join(cwd, ".env"), "utf8");
+          expect(envContent).toContain(`DEEPSEEK_API_KEY=${trickyKey}`);
+          // Old value is gone — overwrote in place, not appended.
+          expect(envContent).not.toContain("sk-old-key");
+        } finally {
+          if (prevKey !== undefined) process.env.DEEPSEEK_API_KEY = prevKey;
+        }
+      });
+    });
+
+    test("rejects an empty API key for the ai-sdk backend", async () => {
+      await withRepo(async (cwd) => {
+        const prevKey = process.env.DEEPSEEK_API_KEY;
+        delete process.env.DEEPSEEK_API_KEY;
+        try {
+          const { io } = captureIO();
+          const prompts = fixedPrompts({
+            backend: "ai-sdk",
+            select: () => "deepseek/deepseek-v4",
+            text: () => "   ",
+          });
+          const r = await initCommand({ cwd, prompts }, io);
+          expect(r.kind).toBe("input-error");
+          expect(existsSync(join(cwd, "evolving.config.json"))).toBe(false);
+          expect(existsSync(join(cwd, ".env"))).toBe(false);
+        } finally {
+          if (prevKey !== undefined) process.env.DEEPSEEK_API_KEY = prevKey;
+        }
       });
     });
 
@@ -302,6 +425,7 @@ describe("initCommand", () => {
           goal: () => Promise.resolve("test goal"),
           backend: () => Promise.resolve("not-a-real-backend"),
           text: () => Promise.resolve(""),
+          select: () => Promise.resolve(""),
         };
         const r = await initCommand({ cwd, prompts }, io);
         expect(r.kind).toBe("input-error");
@@ -310,7 +434,7 @@ describe("initCommand", () => {
     });
   });
 
-  test("defaultPrompts — empty backend reply accepts the lone supported default", async () => {
+  test("defaultPrompts — empty backend reply picks the first listed backend", async () => {
     const input = new PassThrough();
     const output = new Writable({ write: (_c, _e, cb) => cb() });
     const prompts = defaultPrompts(input, output);
@@ -321,15 +445,17 @@ describe("initCommand", () => {
     input.write("Make tests faster.\n");
     const goal = await goalPromise;
 
+    // Backend prompt is now a numbered list; empty input picks option 1.
     const backendPromise = prompts.backend();
     input.write("\n");
     const backend = await backendPromise;
 
     expect(goal).toBe("Make tests faster.");
     expect(backend).toBe("claude-cli");
+    prompts.dispose?.();
   });
 
-  test("defaultPrompts — explicit backend choice is returned as-typed", async () => {
+  test("defaultPrompts — explicit backend choice is the option at the typed index", async () => {
     const input = new PassThrough();
     const output = new Writable({ write: (_c, _e, cb) => cb() });
     const prompts = defaultPrompts(input, output);
@@ -338,9 +464,42 @@ describe("initCommand", () => {
     input.write("any goal\n");
     expect(await goalPromise).toBe("any goal");
 
+    // Pick option 2 — currently `ai-sdk`. The ordering is fixed by the
+    // BACKEND_NAMES registry; if a backend is added/reordered, this test
+    // and the registry are kept in sync deliberately.
     const backendPromise = prompts.backend();
-    input.write("claude-cli\n");
-    expect(await backendPromise).toBe("claude-cli");
+    input.write("2\n");
+    expect(await backendPromise).toBe("ai-sdk");
+    prompts.dispose?.();
+  });
+
+  test("defaultPrompts — select() rejects an out-of-range pick by re-prompting, then accepts a valid one", async () => {
+    const input = new PassThrough();
+    // readline's question() pulls one line at a time; pre-buffering all
+    // answers wedges the stream. Drive answers reactively off the output:
+    // each time the prompter writes "Pick one [...]: ", queue the next reply.
+    const replies = ["9\n", "xyz\n", "2\n"];
+    const output = new Writable({
+      write: (chunk: Buffer | string, _e, cb) => {
+        const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+        if (text.includes("Pick one [") && replies.length > 0) {
+          const next = replies.shift();
+          if (next !== undefined) input.write(next);
+        }
+        cb();
+      },
+    });
+    const prompts = defaultPrompts(input, output);
+
+    const picked = prompts.select({
+      question: "Pick:",
+      options: [
+        { value: "a", label: "Alpha" },
+        { value: "b", label: "Beta" },
+      ],
+    });
+    expect(await picked).toBe("b");
+    expect(replies).toHaveLength(0);
     prompts.dispose?.();
   });
 

@@ -41,7 +41,7 @@ describe("runtimeFromConfig", () => {
       ...baseConfig,
       runtime: {
         backend: "ai-sdk",
-        model: "anthropic/claude-sonnet-4.5",
+        model: "deepseek/deepseek-v4",
         timeoutMinutes: 5,
         timeBudget: { scout: 1, worker: 3, gatekeeper: 1 },
       },

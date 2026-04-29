@@ -200,7 +200,7 @@ npx evolving merge [--tag <name>]      # interactive merge of evolving/<tag> int
 
 All commands default to `--tag main` when omitted. See [decisions/004](./decisions/004-tagged-branches-for-parallel-runs.md) for the parallel-run model.
 
-**`evolving init`** is the user's first interaction. The user types the project goal and picks the runtime backend; the command writes `evolving.config.json` with a conservative safe-defaults boundaries preset that the user widens later by editing the file. It also scaffolds the default agent prompts, creates and checks out the `evolving/<tag>` branch, and makes the initial commit. From there, `evolving run` starts the loop. See [specification.md §11](./specification.md#11-init-phase-details) for the exact preset and prompt contract.
+**`evolving init`** is the user's first interaction. The user types the evolving goal and picks the runtime backend (and, for the API-key backend, picks a model from a curated list); the command writes `evolving.config.json` with a conservative safe-defaults boundaries preset that the user widens later by editing the file. It also scaffolds the default agent prompts, creates and checks out the `evolving/<tag>` branch, and makes the initial commit. From there, `evolving run` starts the loop. See [specification.md §11](./specification.md#11-init-phase-details) for the exact preset and prompt contract.
 
 **`evolving history`** renders the cycle log as a table (cycle, status, duration, tokens, coverage before→after, task) with a summary footer (keep-rate, avg duration, cumulative tokens, coverage trend) and ASCII sparklines for the same series over time. This is the project's transparency surface — it shows what the agents actually did, at what cost, with what effect.
 
@@ -234,7 +234,6 @@ The agent runtime is the pluggable boundary that drives each pipeline phase as a
 - **PR creation or code review integration** — the agent commits to a branch; the human decides how to integrate.
 - **Auto-deployment** — evolving never pushes to remote or triggers deploys.
 - **Cloud service / hosted mode** — v1 is a local CLI tool only.
-- **Provider SDK passthrough** — the `ai-sdk` backend currently routes through Vercel AI Gateway via model strings. Wiring a `LanguageModel` instance from a per-provider package (e.g. `@ai-sdk/openai`) directly is an unimplemented future extension.
 - **Autonomous prompt editing** — the Retrospector only *suggests* prompt edits; humans apply them. Automating this would collapse the human/agent separation of concerns that principle #4 relies on.
 - **`evolving finalize` (v2 candidate, not built).** Post-process a long `evolving/<tag>` branch into a set of file-disjoint "clean" branches built from the merge-base, one per logical group — so `evolving merge` has reviewable PR-shaped units instead of dozens of tiny cycle commits. Named here so the idea isn't lost; design deferred.
 
