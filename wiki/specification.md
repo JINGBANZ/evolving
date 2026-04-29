@@ -573,6 +573,7 @@ Layer 1 is the last line of defense. Anything that could corrupt the repo or byp
 
 ### `evolving init [--tag <name>]`
 
+0. The CLI dispatcher verifies `cwd` is inside a git work tree before invoking any command; an evolving project is a git repo by construction, so a non-repo cwd exits 1 with a friendly message before any work begins.
 1. Determines the tag (defaults to `main`) and the target branch (`evolving/<tag>`).
 2. Creates the `evolving/<tag>` branch from current HEAD. If the branch already exists, prompts: resume, or pick a different tag.
 3. Generates `evolving.config.json` via interactive prompts — the user types the **project goal** and selects the **runtime backend**. Boundaries (`allowedCommands`, `protectedPaths`, `allowDelete`, `allowedFileExtensions`, `testFilePatterns`) ship as a conservative safe-defaults preset that the user edits in `evolving.config.json` afterward. Empty/whitespace goal and unknown backend values are rejected at prompt time. Skipped when `evolving.config.json` already exists; pass `--reinit` to re-prompt and overwrite.

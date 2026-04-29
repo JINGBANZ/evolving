@@ -1,8 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { GitError, runGit } from "../../../src/git/run-git.js";
-import { withTempGitRepo } from "../../helpers/temp-git-repo.js";
+import {
+  assertInsideGitWorkTree,
+  GitError,
+  NotAGitRepoError,
+  runGit,
+} from "../../../src/git/run-git.js";
+import { assertInsideTmpdir, withTempGitRepo } from "../../helpers/temp-git-repo.js";
 
 describe("runGit", () => {
   test("returns stdout on success", async () => {
@@ -32,6 +38,52 @@ describe("runGit", () => {
         expect(caught?.exitCode).not.toBe(0);
       },
     );
+  });
+
+  test("assertInsideGitWorkTree resolves inside a real repo", async () => {
+    await withTempGitRepo(
+      async () => {},
+      async (repo) => {
+        await expect(assertInsideGitWorkTree(repo)).resolves.toBeUndefined();
+      },
+    );
+  });
+
+  test("assertInsideGitWorkTree rejects when cwd is the .git/ directory itself", async () => {
+    // `git rev-parse --is-inside-work-tree` exits 0 with stdout `false`
+    // when run from inside `.git/`. Without the stdout check the precheck
+    // would slip a `.git/` cwd past as "valid", then fail downstream.
+    await withTempGitRepo(
+      async () => {},
+      async (repo) => {
+        let caught: unknown = null;
+        try {
+          await assertInsideGitWorkTree(join(repo, ".git"));
+        } catch (err) {
+          caught = err;
+        }
+        expect(caught).toBeInstanceOf(NotAGitRepoError);
+      },
+    );
+  });
+
+  test("assertInsideGitWorkTree throws NotAGitRepoError outside a repo", async () => {
+    // A fresh empty tmpdir — git's parent-walk won't find a .git in /tmp.
+    const bare = mkdtempSync(join(tmpdir(), "evolving-not-a-repo-"));
+    assertInsideTmpdir(bare);
+    try {
+      let caught: unknown = null;
+      try {
+        await assertInsideGitWorkTree(bare);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(NotAGitRepoError);
+      expect((caught as NotAGitRepoError).cwd).toBe(bare);
+      expect((caught as Error).message).toContain("not inside a git repository");
+    } finally {
+      rmSync(bare, { recursive: true, force: true });
+    }
   });
 
   test("rejects with GitError(exitCode=null) when spawn fails (cwd does not exist)", async () => {

@@ -6,6 +6,7 @@ import { initCommand } from "./cli/init.js";
 import { mergeCommand } from "./cli/merge.js";
 import { retrospectCommand } from "./cli/retrospect.js";
 import { runCommand } from "./cli/run.js";
+import { assertInsideGitWorkTree, NotAGitRepoError } from "./git/run-git.js";
 
 const { version: VERSION } = createRequire(import.meta.url)("../package.json") as {
   version: string;
@@ -37,94 +38,85 @@ const io = { print: (line: string) => console.log(line) };
 
 const cwd = process.cwd();
 
-const dispatch = async () => {
-  switch (command) {
-    case "init": {
-      const r = await initCommand({ cwd, tag, reinit }, io);
-      if (r.kind === "ok") {
-        io.print(`init complete: tag=${r.tag} branch=${r.branch}`);
-        process.exit(0);
-      }
-      console.error(`init failed: ${r.reason}`);
+const dispatch = async (): Promise<never> => {
+  try {
+    await assertInsideGitWorkTree(cwd);
+  } catch (err) {
+    if (err instanceof NotAGitRepoError) {
+      console.error(`${command} aborted: ${err.message}`);
       process.exit(1);
-      return;
     }
-    case "merge": {
-      const r = await mergeCommand({ cwd, tag, into }, io);
-      switch (r.kind) {
-        case "ok":
-        case "aborted":
-          process.exit(0);
-          return;
-        case "branch-error":
-        case "dirty-tree":
-        case "merge-failed":
-          // Non-zero so scripts notice; for `merge-failed` the conflict
-          // markers (or hook rejection) stay in place for the user.
-          process.exit(1);
-          return;
-        default: {
-          const _exhaustive: never = r;
-          console.error(`merge produced an unrecognized exit kind: ${JSON.stringify(_exhaustive)}`);
-          process.exit(1);
-          return;
-        }
-      }
-    }
-    case "retrospect": {
-      const r = await retrospectCommand({ cwd, tag }, io);
-      if (r.kind === "ok") process.exit(0);
-      // `agent-error` and `config-error` already printed a human-readable line.
-      process.exit(1);
-      return;
-    }
-    case "history": {
-      if (sinceRaw !== undefined && !Number.isFinite(since)) {
-        console.error(`history: --since requires a number, got '${sinceRaw}'`);
-        process.exit(1);
-      }
-      const r = await historyCommand({ cwd, tag, all, since }, io);
-      if (r.kind === "ok") process.exit(0);
-      // The exit type is currently always "ok"; the never check guards future
-      // additions (e.g. a "log-error" branch) from going un-handled.
-      const _exhaustive: never = r.kind;
-      console.error(`history produced an unrecognized exit kind: ${String(_exhaustive)}`);
-      process.exit(1);
-      return;
-    }
-    case "run": {
-      const r = await runCommand({ cwd, tag, once }, io);
-      switch (r.kind) {
-        case "ok":
-          io.print(`run complete: ${r.cyclesRan} cycle(s)`);
-          process.exit(0);
-          return;
-        case "stopped":
-          io.print(`stopped after ${r.cyclesRan} cycle(s): ${r.reason}`);
-          process.exit(0);
-          return;
-        case "lock-held":
-        case "branch-error":
-        case "dirty-tree":
-        case "config-error":
-          console.error(`run aborted: ${r.reason}`);
-          process.exit(1);
-          return;
-        default: {
-          // Exhaustiveness: a new RunCommandExit kind that isn't handled
-          // above gets caught at compile time + crashes loudly at runtime.
-          const _exhaustive: never = r;
-          console.error(`run produced an unrecognized exit kind: ${JSON.stringify(_exhaustive)}`);
-          process.exit(1);
-          return;
-        }
-      }
-    }
-    default:
-      console.error(`evolving: '${command}' is not implemented yet.`);
-      console.error(`Early preview release — see ${REPO} for design and status.`);
-      process.exit(1);
+    throw err;
   }
+
+  if (command === "init") {
+    const r = await initCommand({ cwd, tag, reinit }, io);
+    if (r.kind === "ok") {
+      io.print(`init complete: tag=${r.tag} branch=${r.branch}`);
+      process.exit(0);
+    }
+    console.error(`init failed: ${r.reason}`);
+    process.exit(1);
+  }
+  if (command === "merge") {
+    const r = await mergeCommand({ cwd, tag, into }, io);
+    if (r.kind === "ok" || r.kind === "aborted") process.exit(0);
+    // Non-zero so scripts notice; for `merge-failed` the conflict markers
+    // (or hook rejection) stay in place for the user.
+    if (r.kind === "branch-error" || r.kind === "dirty-tree" || r.kind === "merge-failed") {
+      process.exit(1);
+    }
+    const _exhaustive: never = r;
+    console.error(`merge produced an unrecognized exit kind: ${JSON.stringify(_exhaustive)}`);
+    process.exit(1);
+  }
+  if (command === "retrospect") {
+    const r = await retrospectCommand({ cwd, tag }, io);
+    if (r.kind === "ok") process.exit(0);
+    // `agent-error` and `config-error` already printed a human-readable line.
+    process.exit(1);
+  }
+  if (command === "history") {
+    if (sinceRaw !== undefined && !Number.isFinite(since)) {
+      console.error(`history: --since requires a number, got '${sinceRaw}'`);
+      process.exit(1);
+    }
+    const r = await historyCommand({ cwd, tag, all, since }, io);
+    if (r.kind === "ok") process.exit(0);
+    // The exit type is currently always "ok"; the never check guards future
+    // additions (e.g. a "log-error" branch) from going un-handled.
+    const _exhaustive: never = r.kind;
+    console.error(`history produced an unrecognized exit kind: ${String(_exhaustive)}`);
+    process.exit(1);
+  }
+  if (command === "run") {
+    const r = await runCommand({ cwd, tag, once }, io);
+    if (r.kind === "ok") {
+      io.print(`run complete: ${r.cyclesRan} cycle(s)`);
+      process.exit(0);
+    }
+    if (r.kind === "stopped") {
+      io.print(`stopped after ${r.cyclesRan} cycle(s): ${r.reason}`);
+      process.exit(0);
+    }
+    if (
+      r.kind === "lock-held" ||
+      r.kind === "branch-error" ||
+      r.kind === "dirty-tree" ||
+      r.kind === "config-error"
+    ) {
+      console.error(`run aborted: ${r.reason}`);
+      process.exit(1);
+    }
+    // Exhaustiveness: a new RunCommandExit kind that isn't handled above
+    // gets caught at compile time + crashes loudly at runtime.
+    const _exhaustive: never = r;
+    console.error(`run produced an unrecognized exit kind: ${JSON.stringify(_exhaustive)}`);
+    process.exit(1);
+  }
+  console.error(`evolving: '${command}' is not implemented yet.`);
+  console.error(`Early preview release — see ${REPO} for design and status.`);
+  process.exit(1);
 };
 
 dispatch().catch((err: unknown) => {

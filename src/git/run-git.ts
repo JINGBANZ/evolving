@@ -30,6 +30,30 @@ export class GitError extends Error {
   }
 }
 
+export class NotAGitRepoError extends Error {
+  constructor(public readonly cwd: string) {
+    super(`'${cwd}' is not inside a git repository — run \`git init\` first`);
+    this.name = "NotAGitRepoError";
+  }
+}
+
+/**
+ * Throws `NotAGitRepoError` if `cwd` is not inside a git **working tree**.
+ * The stdout check rejects a `cwd` that points at the `.git/` directory
+ * itself: `git rev-parse --is-inside-work-tree` exits 0 there but prints
+ * `false`. Exit-code failures (no repo at all) come through as `GitError`.
+ */
+export async function assertInsideGitWorkTree(cwd: string): Promise<void> {
+  let out: string;
+  try {
+    out = await runGit(cwd, ["rev-parse", "--is-inside-work-tree"]);
+  } catch (err) {
+    if (err instanceof GitError) throw new NotAGitRepoError(cwd);
+    throw err;
+  }
+  if (out.trim() !== "true") throw new NotAGitRepoError(cwd);
+}
+
 export function runGit(cwd: string, args: readonly string[]): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn("git", [...LEADING_FLAGS, ...args], { cwd });
