@@ -1,0 +1,91 @@
+import { join } from "node:path";
+
+export type Network = "allow" | "deny";
+
+export interface SandboxProfileInputs {
+  userRepoRoot: string;
+  worktreeRoot: string;
+  runId: string;
+  network: Network;
+  envPassthrough: string[];
+  homePath: string;
+}
+
+export interface SandboxProfile {
+  fsRead: { allow: string[]; deny: string[] };
+  fsWrite: { allow: string[]; deny: string[] };
+  network: { mode: Network };
+  env: { home: string; scrubPatterns: string[]; passthrough: string[] };
+}
+
+const DEFAULT_ENV_SCRUB = [
+  "*_TOKEN",
+  "*_KEY",
+  "*_SECRET",
+  "*PASSWORD*",
+  "AWS_*",
+  "GH_*",
+  "GITHUB_TOKEN",
+  "OPENAI_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "DEEPSEEK_API_KEY",
+];
+
+const CREDENTIAL_PATHS = [
+  ".ssh",
+  ".aws",
+  ".config/gh",
+  ".netrc",
+  ".gitconfig",
+  ".npmrc",
+  ".docker/config.json",
+];
+
+const PER_WORKTREE_RW = [
+  "HEAD",
+  "index",
+  "ORIG_HEAD",
+  "FETCH_HEAD",
+  "MERGE_HEAD",
+  "MERGE_MSG",
+  "COMMIT_EDITMSG",
+  "logs",
+];
+
+export function buildSandboxProfile(i: SandboxProfileInputs): SandboxProfile {
+  const userGit = join(i.userRepoRoot, ".git");
+  const perWtree = join(userGit, "worktrees", i.runId);
+  const sandboxHome = join(i.worktreeRoot, ".home");
+  return {
+    fsRead: {
+      allow: ["/", i.userRepoRoot, i.worktreeRoot, sandboxHome],
+      deny: CREDENTIAL_PATHS.map((p) => join(i.homePath, p)),
+    },
+    fsWrite: {
+      allow: [
+        i.worktreeRoot,
+        sandboxHome,
+        join(userGit, "objects"),
+        join(userGit, "refs", "heads", "evolving", i.runId),
+        join(userGit, "refs", "stash"),
+        join(userGit, "logs", "refs", "stash"),
+        ...PER_WORKTREE_RW.map((f) => join(perWtree, f)),
+      ],
+      deny: [
+        join(userGit, "config"),
+        join(userGit, "hooks"),
+        join(userGit, "info"),
+        join(userGit, "packed-refs"),
+        join(userGit, "refs", "heads"),
+        join(userGit, "refs", "tags"),
+        join(userGit, "refs", "remotes"),
+        join(i.worktreeRoot, ".git"),
+        join(perWtree, "config.worktree"),
+        join(perWtree, "commondir"),
+        join(perWtree, "gitdir"),
+      ],
+    },
+    network: { mode: i.network },
+    env: { home: sandboxHome, scrubPatterns: DEFAULT_ENV_SCRUB, passthrough: i.envPassthrough },
+  };
+}

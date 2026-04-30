@@ -1,0 +1,83 @@
+import { describe, expect, test } from "bun:test";
+import { buildSandboxProfile } from "../../../src/sandbox/profile.js";
+
+const inputs = {
+  userRepoRoot: "/u/repo",
+  worktreeRoot: "/u/repo/.evolving/worktrees/abc12345",
+  runId: "abc12345",
+  network: "allow" as const,
+  envPassthrough: ["FOO_BAR"],
+  homePath: "/u/forrest",
+};
+
+describe("buildSandboxProfile", () => {
+  test("worktree path is read-write", () => {
+    expect(buildSandboxProfile(inputs).fsWrite.allow).toContain(
+      "/u/repo/.evolving/worktrees/abc12345",
+    );
+  });
+  test("user repo .git/config is read-only (denied)", () => {
+    expect(buildSandboxProfile(inputs).fsWrite.deny).toContain("/u/repo/.git/config");
+  });
+  test("worktree's .git pointer file is denied (B-R3-2)", () => {
+    expect(buildSandboxProfile(inputs).fsWrite.deny).toContain(
+      "/u/repo/.evolving/worktrees/abc12345/.git",
+    );
+  });
+  test("per-worktree config.worktree is denied (B-R4-1)", () => {
+    expect(buildSandboxProfile(inputs).fsWrite.deny).toContain(
+      "/u/repo/.git/worktrees/abc12345/config.worktree",
+    );
+  });
+  test("enumerated per-worktree allow set: HEAD, index, logs, ORIG_HEAD, FETCH_HEAD, MERGE_HEAD, MERGE_MSG, COMMIT_EDITMSG", () => {
+    const allow = buildSandboxProfile(inputs).fsWrite.allow;
+    for (const f of [
+      "HEAD",
+      "index",
+      "logs",
+      "ORIG_HEAD",
+      "FETCH_HEAD",
+      "MERGE_HEAD",
+      "MERGE_MSG",
+      "COMMIT_EDITMSG",
+    ]) {
+      expect(allow).toContain(`/u/repo/.git/worktrees/abc12345/${f}`);
+    }
+  });
+  test("evolving/<random> branch ref is read-write; refs/heads/main is denied", () => {
+    const p = buildSandboxProfile(inputs);
+    expect(p.fsWrite.allow).toContain("/u/repo/.git/refs/heads/evolving/abc12345");
+    expect(p.fsWrite.deny).toContain("/u/repo/.git/refs/heads");
+  });
+  test("refs/stash and stash reflog are read-write (S-R4-4)", () => {
+    const p = buildSandboxProfile(inputs);
+    expect(p.fsWrite.allow).toContain("/u/repo/.git/refs/stash");
+    expect(p.fsWrite.allow).toContain("/u/repo/.git/logs/refs/stash");
+  });
+  test("credentials are read-denied", () => {
+    const deny = buildSandboxProfile(inputs).fsRead.deny;
+    for (const p of [
+      "/u/forrest/.ssh",
+      "/u/forrest/.aws",
+      "/u/forrest/.config/gh",
+      "/u/forrest/.netrc",
+      "/u/forrest/.gitconfig",
+      "/u/forrest/.npmrc",
+    ]) {
+      expect(deny).toContain(p);
+    }
+  });
+  test("network: 'deny' produces no-network profile", () => {
+    expect(buildSandboxProfile({ ...inputs, network: "deny" }).network.mode).toBe("deny");
+  });
+  test("env scrub drops AWS_*, *_TOKEN, GITHUB_TOKEN by default", () => {
+    const p = buildSandboxProfile(inputs);
+    expect(p.env.scrubPatterns).toContain("AWS_*");
+    expect(p.env.scrubPatterns).toContain("*_TOKEN");
+    expect(p.env.scrubPatterns).toContain("GITHUB_TOKEN");
+    expect(p.env.passthrough).toContain("FOO_BAR");
+  });
+  test("HOME rewritten to <worktree>/.home", () => {
+    expect(buildSandboxProfile(inputs).env.home).toBe("/u/repo/.evolving/worktrees/abc12345/.home");
+  });
+});
