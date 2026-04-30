@@ -1,0 +1,58 @@
+/**
+ * Resolves the on-disk paths used per run, matching the file layout in
+ * `wiki/specification.md` §11.
+ *
+ * Each run is keyed by an opaque `runId` (8 hex chars from
+ * `crypto.randomBytes(4)` per the worktree-sandbox design). Per-run state
+ * lives under `.evolving/runs/<runId>/`, the run's git worktree lives under
+ * `.evolving/worktrees/<runId>/`, and the shared `prompts/` and
+ * `retrospectives/` directories sit at the `.evolving/` root and are
+ * independent of `runId`.
+ *
+ * Pure path resolver: no I/O, no validation, no filesystem touches.
+ */
+
+import { join } from "node:path";
+
+export interface RunPaths {
+  /** The user repo root (the directory containing `.evolving/`). */
+  userRepoRoot: string;
+  /** The opaque run identifier. */
+  runId: string;
+  /** Per-run state directory: `.evolving/runs/<runId>/`. */
+  runDir: string;
+  /** PID-keyed lockfile for this run. Gitignored. */
+  lockFile: string;
+  /** Append-only cycle log JSONL for this run. Gitignored. */
+  logFile: string;
+  /** Optional human-readable alias for this run (single line). Gitignored. */
+  labelFile: string;
+  /** SHA-256 of the last successfully-installed marker file. Gitignored. */
+  lastInstall: string;
+  /** Per-run sandbox-violation records. Gitignored. */
+  violationsDir: string;
+  /** This run's git worktree checkout: `.evolving/worktrees/<runId>/`. */
+  worktreeDir: string;
+  /** Shared per-agent system prompts. Tracked. Run-independent. */
+  promptsDir: string;
+  /** Retrospector output (markdown). Gitignored. Run-independent. */
+  retrospectivesDir: string;
+}
+
+export function resolveRunPaths(userRepoRoot: string, runId: string): RunPaths {
+  const evolving = join(userRepoRoot, ".evolving");
+  const runDir = join(evolving, "runs", runId);
+  return {
+    userRepoRoot,
+    runId,
+    runDir,
+    lockFile: join(runDir, "lock"),
+    logFile: join(runDir, "log.jsonl"),
+    labelFile: join(runDir, "label"),
+    lastInstall: join(runDir, "last-install"),
+    violationsDir: join(runDir, "violations"),
+    worktreeDir: join(evolving, "worktrees", runId),
+    promptsDir: join(evolving, "prompts"),
+    retrospectivesDir: join(evolving, "retrospectives"),
+  };
+}
