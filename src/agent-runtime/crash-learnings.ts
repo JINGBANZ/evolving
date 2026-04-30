@@ -127,6 +127,13 @@ function schemaInvalidLearnings(phase: CrashPhase, zodError: string): string {
 
 function runtimeErrorLearnings(phase: CrashPhase, message: string): string {
   switch (phase) {
+    case "preflight":
+    case "setup":
+      // Placeholder — proper templates land in the next task. This branch
+      // exists only to keep the switch exhaustive after the schema added
+      // these phases; until Task 4 fills it in, fall back to a generic
+      // sentence that still names the phase.
+      return `Cycle ${phase} phase crashed (${summarize(message)}) — investigate before further cycles.`;
     case "baseline":
     case "test":
       return `Test runner crashed with ${summarize(message)} — the project's own test setup is broken; a human should fix before further cycles can be judged.`;

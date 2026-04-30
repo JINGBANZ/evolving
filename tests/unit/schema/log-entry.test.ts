@@ -5,6 +5,7 @@ import {
   diffStats,
   scalarStats,
   testSnapshot,
+  violationSummary,
 } from "../../../src/schema/log-entry.js";
 
 const baseCommon = {
@@ -90,6 +91,8 @@ describe("DiscardEntry", () => {
 
 describe("CrashEntry", () => {
   test.each([
+    "preflight",
+    "setup",
     "baseline",
     "scout",
     "worker",
@@ -246,5 +249,134 @@ describe("CycleEntry invariants", () => {
 
   test("exports a JSON Schema snapshot", () => {
     expect(cycleEntryJsonSchema).toMatchSnapshot();
+  });
+});
+
+describe("ViolationSummary", () => {
+  const sample = {
+    total: 3,
+    topDeniedPaths: [
+      { path: "/etc/passwd", count: 2, syscallCategory: "read" as const },
+      { path: "/usr/bin/curl", count: 1, syscallCategory: "exec" as const },
+    ],
+  };
+
+  test("round-trips a valid summary", () => {
+    expect(violationSummary.parse(sample)).toEqual(sample);
+  });
+
+  test("accepts empty topDeniedPaths", () => {
+    expect(violationSummary.safeParse({ total: 0, topDeniedPaths: [] }).success).toBe(true);
+  });
+
+  test("rejects count: 0 (must be positive)", () => {
+    const bad = {
+      total: 1,
+      topDeniedPaths: [{ path: "/x", count: 0, syscallCategory: "read" as const }],
+    };
+    expect(violationSummary.safeParse(bad).success).toBe(false);
+  });
+
+  test("rejects negative total", () => {
+    expect(violationSummary.safeParse({ total: -1, topDeniedPaths: [] }).success).toBe(false);
+  });
+
+  test("rejects topDeniedPaths longer than 5", () => {
+    const six = Array.from({ length: 6 }, (_, i) => ({
+      path: `/p${i}`,
+      count: 1,
+      syscallCategory: "read" as const,
+    }));
+    expect(violationSummary.safeParse({ total: 6, topDeniedPaths: six }).success).toBe(false);
+  });
+
+  test("rejects unknown syscallCategory", () => {
+    const bad = {
+      total: 1,
+      topDeniedPaths: [{ path: "/x", count: 1, syscallCategory: "bogus" }],
+    };
+    expect(violationSummary.safeParse(bad).success).toBe(false);
+  });
+
+  test("accepts all defined syscall categories", () => {
+    for (const syscallCategory of ["read", "write", "exec", "network", "other"] as const) {
+      expect(
+        violationSummary.safeParse({
+          total: 1,
+          topDeniedPaths: [{ path: "/x", count: 1, syscallCategory }],
+        }).success,
+      ).toBe(true);
+    }
+  });
+});
+
+describe("violations field on every entry variant", () => {
+  const exampleViolations = {
+    total: 4,
+    topDeniedPaths: [
+      { path: "/etc/shadow", count: 3, syscallCategory: "read" as const },
+      { path: "/api.example.com", count: 1, syscallCategory: "network" as const },
+    ],
+  };
+
+  test("keep entry accepts violations", () => {
+    const entry = {
+      ...baseCommon,
+      status: "keep" as const,
+      commit: "abc123",
+      task: "Add regression test",
+      description: "desc",
+      diffStats: exampleDiffStats,
+      violations: exampleViolations,
+    };
+    expect(cycleEntry.safeParse(entry).success).toBe(true);
+  });
+
+  test("discard entry accepts violations", () => {
+    const entry = {
+      ...baseCommon,
+      status: "discard" as const,
+      task: "Refactor",
+      reason: "scope creep",
+      diffStats: exampleDiffStats,
+      violations: exampleViolations,
+    };
+    expect(cycleEntry.safeParse(entry).success).toBe(true);
+  });
+
+  test("crash entry accepts violations", () => {
+    const entry = {
+      ...baseCommon,
+      status: "crash" as const,
+      task: null,
+      phase: "setup" as const,
+      crashReason: "runtime_error" as const,
+      error: "boom",
+      violations: exampleViolations,
+    };
+    expect(cycleEntry.safeParse(entry).success).toBe(true);
+  });
+
+  test("idle entry accepts violations", () => {
+    const entry = {
+      ...baseCommon,
+      status: "idle" as const,
+      violations: exampleViolations,
+    };
+    expect(cycleEntry.safeParse(entry).success).toBe(true);
+  });
+
+  test("violations is optional (parses without it)", () => {
+    const entry = { ...baseCommon, status: "idle" as const };
+    expect(cycleEntry.safeParse(entry).success).toBe(true);
+  });
+
+  test("rejects malformed violations on a variant", () => {
+    const entry = {
+      ...baseCommon,
+      status: "idle" as const,
+      violations: { total: -1, topDeniedPaths: [] },
+    };
+    expect(cycleEntry.safeParse(entry).success).toBe(false);
   });
 });

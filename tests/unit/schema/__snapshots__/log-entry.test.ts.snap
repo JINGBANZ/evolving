@@ -269,6 +269,54 @@ exports[`CycleEntry invariants exports a JSON Schema snapshot 1`] = `
           ],
           "type": "object",
         },
+        "violations": {
+          "additionalProperties": false,
+          "properties": {
+            "topDeniedPaths": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "count": {
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991,
+                    "type": "integer",
+                  },
+                  "path": {
+                    "type": "string",
+                  },
+                  "syscallCategory": {
+                    "enum": [
+                      "read",
+                      "write",
+                      "exec",
+                      "network",
+                      "other",
+                    ],
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "path",
+                  "count",
+                  "syscallCategory",
+                ],
+                "type": "object",
+              },
+              "maxItems": 5,
+              "type": "array",
+            },
+            "total": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+          },
+          "required": [
+            "total",
+            "topDeniedPaths",
+          ],
+          "type": "object",
+        },
       },
       "required": [
         "cycle",
@@ -545,6 +593,54 @@ exports[`CycleEntry invariants exports a JSON Schema snapshot 1`] = `
           ],
           "type": "object",
         },
+        "violations": {
+          "additionalProperties": false,
+          "properties": {
+            "topDeniedPaths": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "count": {
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991,
+                    "type": "integer",
+                  },
+                  "path": {
+                    "type": "string",
+                  },
+                  "syscallCategory": {
+                    "enum": [
+                      "read",
+                      "write",
+                      "exec",
+                      "network",
+                      "other",
+                    ],
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "path",
+                  "count",
+                  "syscallCategory",
+                ],
+                "type": "object",
+              },
+              "maxItems": 5,
+              "type": "array",
+            },
+            "total": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+          },
+          "required": [
+            "total",
+            "topDeniedPaths",
+          ],
+          "type": "object",
+        },
       },
       "required": [
         "cycle",
@@ -672,6 +768,8 @@ exports[`CycleEntry invariants exports a JSON Schema snapshot 1`] = `
         },
         "phase": {
           "enum": [
+            "preflight",
+            "setup",
             "baseline",
             "scout",
             "worker",
@@ -781,6 +879,54 @@ exports[`CycleEntry invariants exports a JSON Schema snapshot 1`] = `
             "scout",
             "worker",
             "gatekeeper",
+          ],
+          "type": "object",
+        },
+        "violations": {
+          "additionalProperties": false,
+          "properties": {
+            "topDeniedPaths": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "count": {
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991,
+                    "type": "integer",
+                  },
+                  "path": {
+                    "type": "string",
+                  },
+                  "syscallCategory": {
+                    "enum": [
+                      "read",
+                      "write",
+                      "exec",
+                      "network",
+                      "other",
+                    ],
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "path",
+                  "count",
+                  "syscallCategory",
+                ],
+                "type": "object",
+              },
+              "maxItems": 5,
+              "type": "array",
+            },
+            "total": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+          },
+          "required": [
+            "total",
+            "topDeniedPaths",
           ],
           "type": "object",
         },
@@ -985,6 +1131,54 @@ exports[`CycleEntry invariants exports a JSON Schema snapshot 1`] = `
             "scout",
             "worker",
             "gatekeeper",
+          ],
+          "type": "object",
+        },
+        "violations": {
+          "additionalProperties": false,
+          "properties": {
+            "topDeniedPaths": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "count": {
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991,
+                    "type": "integer",
+                  },
+                  "path": {
+                    "type": "string",
+                  },
+                  "syscallCategory": {
+                    "enum": [
+                      "read",
+                      "write",
+                      "exec",
+                      "network",
+                      "other",
+                    ],
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "path",
+                  "count",
+                  "syscallCategory",
+                ],
+                "type": "object",
+              },
+              "maxItems": 5,
+              "type": "array",
+            },
+            "total": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+          },
+          "required": [
+            "total",
+            "topDeniedPaths",
           ],
           "type": "object",
         },

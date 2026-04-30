@@ -29,6 +29,20 @@ const scalarEntry = z.object({
 export const scalarStats = z.record(z.string(), scalarEntry);
 export type ScalarStats = z.infer<typeof scalarStats>;
 
+export const violationSummary = z.object({
+  total: z.number().int().nonnegative(),
+  topDeniedPaths: z
+    .array(
+      z.object({
+        path: z.string(),
+        count: z.number().int().positive(),
+        syscallCategory: z.enum(["read", "write", "exec", "network", "other"]),
+      }),
+    )
+    .max(5),
+});
+export type ViolationSummary = z.infer<typeof violationSummary>;
+
 const tokens = z.object({
   scout: z.number().int().nonnegative(),
   worker: z.number().int().nonnegative(),
@@ -65,6 +79,7 @@ const baseFields = {
   learnings: z.string().min(1),
   metrics: scalarStats.optional(),
   confusions: confusionsByPhase,
+  violations: violationSummary.optional(),
 };
 
 export const keepEntry = z
@@ -104,7 +119,16 @@ export const crashEntry = z
     ...baseFields,
     status: z.literal("crash"),
     task: z.string().min(1).nullable(),
-    phase: z.enum(["baseline", "scout", "worker", "test", "diff-classifier", "gatekeeper"]),
+    phase: z.enum([
+      "preflight",
+      "setup",
+      "baseline",
+      "scout",
+      "worker",
+      "test",
+      "diff-classifier",
+      "gatekeeper",
+    ]),
     crashReason,
     error: z.string().min(1),
   })
