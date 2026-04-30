@@ -74,10 +74,16 @@ export const defaultSpawnFn: SpawnFn = async (cmd, { cwd, env, signal }) => {
 };
 
 function profileToAsrtConfig(p: SandboxProfile): SandboxRuntimeConfig {
-  const network: SandboxRuntimeConfig["network"] =
-    p.network.mode === "deny"
-      ? { allowedDomains: [], deniedDomains: ["*"] }
-      : { allowedDomains: ["*"], deniedDomains: [] };
+  // ASRT's domainPatternSchema rejects bare "*" and "*.com"-style broad globs
+  // (sandbox-config.js:10-40), and the matcher only accepts exact domains or
+  // "*.example.com" suffix patterns (sandbox-manager.js:43-58). There is no
+  // schema-valid wildcard for "allow all". An empty allowedDomains array means
+  // "block all" (sandbox-manager.js:495). Both modes therefore use empty
+  // arrays — schema-valid, and "deny" semantics are correct out of the box.
+  // Runtime "allow" semantics require passing a SandboxAskCallback to
+  // SandboxManager.initialize that returns true; that wiring is deferred to
+  // the integration layer (Task 8+) and not expressed in the static config.
+  const network: SandboxRuntimeConfig["network"] = { allowedDomains: [], deniedDomains: [] };
   return {
     network,
     filesystem: {

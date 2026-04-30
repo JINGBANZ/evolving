@@ -1,5 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 import type { SandboxRuntimeConfig, SandboxViolationStore } from "@anthropic-ai/sandbox-runtime";
+import { SandboxRuntimeConfigSchema } from "@anthropic-ai/sandbox-runtime";
 import type { AsrtAdapter, SpawnFn } from "../../../src/sandbox/manager.js";
 import { createSandboxManager } from "../../../src/sandbox/manager.js";
 import { buildSandboxProfile } from "../../../src/sandbox/profile.js";
@@ -109,7 +110,11 @@ describe("createSandboxManager", () => {
       platform: "linux",
     });
     await mgr.spawn({ command: "echo", cwd: "/work", timeoutMs: 1000 });
-    expect(captured.initCalls[0]?.network.allowedDomains).toEqual(["*"]);
+    // ASRT's domainPatternSchema rejects bare "*" / "*.com"-style globs, and
+    // the matcher offers no schema-valid wildcard for "allow all" — so both
+    // modes serialize as empty arrays. Runtime "allow" semantics are achieved
+    // by passing a SandboxAskCallback at initialize time (deferred).
+    expect(captured.initCalls[0]?.network.allowedDomains).toEqual([]);
     expect(captured.initCalls[0]?.network.deniedDomains).toEqual([]);
   });
 
@@ -123,8 +128,28 @@ describe("createSandboxManager", () => {
       platform: "linux",
     });
     await mgr.spawn({ command: "echo", cwd: "/work", timeoutMs: 1000 });
+    // Empty allowedDomains = "block all" per sandbox-manager.js:495.
     expect(captured.initCalls[0]?.network.allowedDomains).toEqual([]);
-    expect(captured.initCalls[0]?.network.deniedDomains).toEqual(["*"]);
+    expect(captured.initCalls[0]?.network.deniedDomains).toEqual([]);
+  });
+
+  test("spawn: produced config passes ASRT's SandboxRuntimeConfigSchema (allow + deny)", async () => {
+    for (const mode of ["allow", "deny"] as const) {
+      const { adapter, captured } = makeAdapter();
+      const profile = buildSandboxProfile({ ...baseInputs, network: mode });
+      const mgr = createSandboxManager({
+        profile,
+        asrt: adapter,
+        spawn: makeSpawn(undefined, captured),
+        platform: "linux",
+      });
+      await mgr.spawn({ command: "echo", cwd: "/work", timeoutMs: 1000 });
+      const cfg = captured.initCalls[0];
+      expect(cfg).toBeDefined();
+      // Throws ZodError if the produced shape would be rejected by real ASRT
+      // (e.g., bare "*" in allowedDomains/deniedDomains).
+      expect(() => SandboxRuntimeConfigSchema.parse(cfg)).not.toThrow();
+    }
   });
 
   test("filesystem mapping: allowRead/denyRead/allowWrite/denyWrite passed through verbatim", async () => {
