@@ -114,7 +114,9 @@ async function runOne(
 ): Promise<RunOneResult> {
   // Sandbox failures (initialization, wrap, spawn) surface as exceptions —
   // the orchestrator catches them at the phase boundary and records a crash.
-  // Here we only branch on the structured spawn result.
+  // Here we only branch on the structured spawn result. Per the
+  // `SandboxedSpawnResult` contract, `exitCode === null` only occurs when
+  // `timedOut === true`, so the timeout check below covers that case.
   const r = await sandbox.spawn({ command: entry.command, cwd, timeoutMs });
   if (r.timedOut) return { value: null, reason: "timeout" };
   if (r.exitCode !== 0) return { value: null, reason: "non-zero-exit" };

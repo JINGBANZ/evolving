@@ -10,20 +10,12 @@
  *   gatekeeper    → readFile, searchFiles, listFiles
  *   retrospector  → readLog, scoped readFile (.evolving prompts only)
  *
- * The Worker's `runCommand` allowlist is the union of two sources per
- * spec §3 line 188:
- *
- *   - `boundaries.allowedCommands` (the user's explicit allowlist)
- *   - `[testing.command]` (so the Worker can run tests during dev)
- *
- * **Metric commands are deliberately NOT in the Worker's allowlist.**
- * Spec §10 line 513 says metric commands run through "the same
- * command-whitelist machinery as `runCommand`" — that's the orchestrator's
- * metric runner, not the Worker's tool. Letting the Worker invoke metric
- * commands during its phase would burn its time-budget on a measurement
- * the orchestrator will redo anyway, and would let the Worker game noisy
- * directional scalars (Lighthouse, benchmarks) by re-running until a
- * favorable sample landed.
+ * The Worker's `runCommand` is gated by the `SandboxManager` — every
+ * spawn flows through ASRT (bwrap on Linux/WSL2, sandbox-exec on macOS)
+ * with the worktree as the sole writable region and the user's `.git/`,
+ * credentials, and out-of-tree paths in the deny set. There is no
+ * command allowlist; isolation is enforced at the OS level rather than
+ * by string matching.
  *
  * The runtime adapter (when built) consumes this directly — it does not
  * pick its own palette.
