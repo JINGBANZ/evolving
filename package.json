@@ -59,6 +59,7 @@
   "dependencies": {
     "@ai-sdk/deepseek": "^2.0.30",
     "@anthropic-ai/claude-agent-sdk": "^0.2.119",
+    "@anthropic-ai/sandbox-runtime": "0.0.49",
     "ai": "^6.0.168",
     "picomatch": "^4.0.4",
     "zod": "^4.3.6"
