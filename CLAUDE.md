@@ -33,12 +33,12 @@ The pre-push hook runs the full test suite with the 95% per-file coverage thresh
 
 ### Keep `src/` and `wiki/` in sync.
 
-The wiki describes the contract; the code implements it. Implementation is allowed to be a superset — internal helpers, performance tweaks, refactor scaffolding, and other private details deliberately don't appear in the spec. The hard rule is that `src/` must never **contradict** the wiki at the contract level (agent outputs, log entries, CLI surface, tools, runtime guarantees).
+The wiki describes the contract; the code implements it. Implementation is allowed to be a superset — internal helpers, performance tweaks, refactor scaffolding, and other private details deliberately don't appear in the spec. The hard rule is that `src/` must never **contradict** the wiki at the contract level (e.g., agent outputs, log entries, CLI surface, tools, runtime guarantees).
 
 - If `src/` changes the contract and the spec is stale → update the spec.
 - If the spec changes and `src/` is stale → update the code (open an ADR first if the change is non-obvious).
 - If a `src/` change is purely internal (no contract-visible effect) → no wiki edit needed.
-- Never ship code that contradicts the spec without updating the spec first, or flagging the conflict to the human.
+- Never write code that contradicts the spec without updating the spec first, or flagging the conflict to the human.
 
 ### Check the spec before adding new agents, tools, or commands.
 
