@@ -128,12 +128,9 @@ function schemaInvalidLearnings(phase: CrashPhase, zodError: string): string {
 function runtimeErrorLearnings(phase: CrashPhase, message: string): string {
   switch (phase) {
     case "preflight":
+      return `Cycle preflight rejected the worktree state: ${summarize(message)} — the previous cycle may have left a tampered symlink or planted git file; investigate or run \`evolving uninstall --run <random>\`.`;
     case "setup":
-      // Placeholder — proper templates land in the next task. This branch
-      // exists only to keep the switch exhaustive after the schema added
-      // these phases; until Task 4 fills it in, fall back to a generic
-      // sentence that still names the phase.
-      return `Cycle ${phase} phase crashed (${summarize(message)}) — investigate before further cycles.`;
+      return `Setup command failed: ${summarize(message)} — the next cycle's Scout should avoid changes to package metadata until the install path is healthy.`;
     case "baseline":
     case "test":
       return `Test runner crashed with ${summarize(message)} — the project's own test setup is broken; a human should fix before further cycles can be judged.`;

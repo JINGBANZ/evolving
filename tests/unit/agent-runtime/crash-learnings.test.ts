@@ -20,6 +20,28 @@ describe("synthesizeCrashLearnings", () => {
     });
   });
 
+  describe("preflight / setup phase: cycle-lifecycle errors", () => {
+    test("preflight runtime_error names the offending path", () => {
+      const out = synthesizeCrashLearnings("preflight", {
+        kind: "runtime_error",
+        message: "symlink target outside worktree: /Users/x/.gitconfig",
+      });
+      expect(out.reason).toBe("runtime_error");
+      expect(out.learnings).toContain("Cycle preflight rejected");
+      expect(out.learnings).toContain(".gitconfig");
+    });
+
+    test("setup runtime_error names the install failure", () => {
+      const out = synthesizeCrashLearnings("setup", {
+        kind: "runtime_error",
+        message: "ENOTFOUND registry.npmjs.org",
+      });
+      expect(out.reason).toBe("runtime_error");
+      expect(out.learnings).toContain("Setup command failed");
+      expect(out.learnings).toContain("ENOTFOUND");
+    });
+  });
+
   describe("baseline / test phase: project tests are broken", () => {
     test("baseline runtime_error", () => {
       const out = synthesizeCrashLearnings("baseline", {
