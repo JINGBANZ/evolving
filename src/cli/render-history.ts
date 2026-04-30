@@ -113,7 +113,7 @@ function renderTask(e: CycleEntry): string {
     case "idle":
       return "—";
     case "crash":
-      return `(${e.phase} phase: ${e.error})`;
+      return `(${e.phase} phase: ${e.crashReason} — ${e.error})`;
     default: {
       const _exhaustive: never = e;
       return _exhaustive;

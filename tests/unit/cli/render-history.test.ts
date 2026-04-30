@@ -172,7 +172,9 @@ describe("renderHistory — table rows", () => {
     expect(out).toContain("crash");
     expect(out).toContain("1m 02s");
     expect(out).toContain("5k");
-    expect(out).toMatch(/\(.*writeFile rejected path.*\)/);
+    // Typed crashReason renders alongside the free-form error so dashboards
+    // can cluster on the stable taxonomy without parsing prose.
+    expect(out).toMatch(/\(worker phase: runtime_error — writeFile rejected path\)/);
     // The Coverage column should show `—` for crash without baseline.
     expect(out).toMatch(/crash[^\n]*—/);
   });

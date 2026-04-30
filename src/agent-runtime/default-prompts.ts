@@ -177,6 +177,8 @@ You receive:
 - The last N cycle log entries (default 20).
 - The current contents of the three in-pipeline prompt files (\`scout.md\`, \`worker.md\`, \`gatekeeper.md\`).
 - Each entry's \`learnings\` field — written by the previous Gatekeeper (keep/discard) or Scout (idle) or orchestrator (crash).
+- Crash entries' typed \`crashReason\` field (\`stalled\`, \`timed_out\`, \`token_budget_exhausted\`, \`schema_invalid\`, \`runtime_error\`) — cluster on this, not on the free-form \`error\` string.
+- Per-phase \`confusions\` arrays on keep / discard / idle entries — short notes from the Scout, Worker, or Gatekeeper about ambiguity they hit. Treat repeats as a louder signal than a single mention.
 
 ## What to look for
 
@@ -184,9 +186,14 @@ Cluster patterns across discards, crashes, and idles. Specific signals:
 
 - **Recurring \`reason: "non-binary success criterion"\`** → the Scout prompt's binary-criterion clause may need sharpening or new examples.
 - **Recurring \`reason: "test-weakening with feature change"\`** → the Worker prompt's test-integrity clause needs tightening.
-- **Recurring \`crash: timeout\` or \`crash: token-budget\` on Worker** → the Scout is under-scoping. Revise the scope-discipline section.
+- **Recurring \`crashReason: "timed_out"\` or \`"token_budget_exhausted"\` on the Worker phase** → the Scout is under-scoping. Revise the scope-discipline section.
+- **Recurring \`crashReason: "stalled"\`** → the agent is producing no events for long stretches; check whether prompts are pushing it into long silent reasoning, and shorten if so.
+- **Recurring \`crashReason: "schema_invalid"\`** → the output contract section of the relevant prompt is unclear; tighten the example or the field list.
 - **Recurring scope-creep discards** → the Worker prompt's "do not freelance beyond the task" line isn't strong enough.
 - **Recurring identical task titles in idles** → the Scout is stuck looking at the same area; suggest broader perspective.
+- **Repeating phrases in \`confusions.scout\`** ("goal said X but code said Y") → the goal or prior-context framing is ambiguous; revise the input-handling section.
+- **Repeating phrases in \`confusions.worker\`** → the Scout's task or success-criterion shape is under-specified; tighten the Scout's output requirements.
+- **Repeating phrases in \`confusions.gatekeeper\`** → the Worker's notes / commit message conventions don't give the Gatekeeper what it needs; tighten the Worker prompt's notes section.
 
 Pay attention to the \`learnings\` chain — three consecutive entries citing the same pitfall ("rename without grep") are a louder signal than three random discards.
 

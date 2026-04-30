@@ -69,7 +69,7 @@ export interface AgentResult {
  * The `claude-cli` backend tracks the timestamp of every message in the
  * SDK's stream and aborts if the gap exceeds this value.
  */
-export const STALL_TIMEOUT_MS = 120_000;
+const STALL_TIMEOUT_MS = 120_000;
 
 export interface AgentRunOptions {
   systemPrompt: string;

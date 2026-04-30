@@ -678,7 +678,7 @@ Cycle  Status   Duration  Tokens  Coverage  Task
 -----  -------  --------  ------  --------  --------------------------------------------
   41   keep      6m 12s    48k    78 → 79   Add regression test for empty-input parser
   42   discard   4m 33s    32k    79 → 79   Refactor auth middleware for clarity
-  43   crash     1m 02s     5k    —         (worker phase: agent runtime error: ECONNRESET)
+  43   crash     1m 02s     5k    —         (worker phase: runtime_error — ECONNRESET)
   44   idle      0m 08s      3k   79        —
 ```
 

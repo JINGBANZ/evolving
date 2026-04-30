@@ -43,8 +43,8 @@ The orchestrator constructs a `CrashCause` discriminated union at each throw sit
 ## Consequences
 
 **Easier:**
-- Retrospector clusters become trivial: `groupBy(entry.crashReason)` separates the five shapes without regex.
-- Dashboards / `evolving history` can show a stable status taxonomy without touching string content.
+- Retrospector clusters become trivial: `groupBy(entry.crashReason)` separates the five shapes without regex. The default Retrospector prompt instructs the agent to cluster on `crashReason`, not on the free-form `error` string.
+- `evolving history` renders the typed taxonomy (`(<phase> phase: <crashReason> — <error>)`) so dashboards and humans can both read the row without parsing prose.
 - Future cause kinds (e.g. a `tool_violation` if tool rejections become hard crashes) are purely additive — add the enum value, the cause kind, and a switch arm.
 
 **Harder:**
