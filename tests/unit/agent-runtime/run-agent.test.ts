@@ -12,6 +12,7 @@ import type {
   AgentRuntime,
 } from "../../../src/agent-runtime/runtime.js";
 import type { AgentRole, ToolsetPaths } from "../../../src/agent-runtime/toolset.js";
+import type { SandboxedSpawnResult, SandboxManager } from "../../../src/sandbox/manager.js";
 import { scoutOutput, scoutOutputJsonSchema } from "../../../src/schema/agent-output.js";
 import type { Config } from "../../../src/schema/config.js";
 
@@ -91,6 +92,23 @@ const validScoutTaskJson = JSON.stringify({
   generalizable: true,
 });
 
+function noopSandbox(): SandboxManager {
+  return {
+    async spawn(): Promise<SandboxedSpawnResult> {
+      return {
+        stdout: "",
+        stderr: "",
+        exitCode: 0,
+        // biome-ignore lint/suspicious/noExplicitAny: tests don't exercise the violations store
+        violations: {} as any,
+        timedOut: false,
+      };
+    },
+    // biome-ignore lint/suspicious/noExplicitAny: tests don't exercise the violations store
+    violations: () => ({}) as any,
+  };
+}
+
 const baseDeps = (runtime: AgentRuntime) => ({
   runtime,
   config: makeConfig(),
@@ -98,6 +116,7 @@ const baseDeps = (runtime: AgentRuntime) => ({
   toolsetPaths,
   workingDir: "/tmp/work",
   preamble: { cycleNumber: 7, historySummary: "no prior cycles" },
+  sandbox: noopSandbox(),
 });
 
 describe("runAgent — system-prompt assembly", () => {
@@ -241,6 +260,7 @@ describe("runAgent — assembled prompt has no undefined / unresolved placeholde
         toolsetPaths,
         workingDir: "/tmp/work",
         preamble: { cycleNumber: c.cycleNumber, historySummary: c.historySummary },
+        sandbox: noopSandbox(),
       };
       await runScout(deps, "scout input");
       await runWorker(deps, "worker input");

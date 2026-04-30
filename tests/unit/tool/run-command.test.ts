@@ -1,19 +1,16 @@
 /**
- * Unit tests for the sandbox branch of `createRunCommand`.
- *
- * The legacy (validate-command + child_process) path is exercised in
- * `tests/integration/tool/run-command.test.ts` against real processes;
- * here we mock {@link SandboxManager.spawn} so we can pin the contract
- * of the new sandbox-spawn branch (Task 17 — strangler):
+ * Unit tests for `createRunCommand`. Every command is routed through
+ * `sandbox.spawn`; the factory is a thin wrapper that adapts the sandbox's
+ * structured spawn result to the tool-layer `ToolResult` contract:
  *
  *   - ok exit  → returns merged truncated stdout/stderr, isError=false
  *   - non-zero → `[exit N]` prefix, isError=true
  *   - timeout  → timeout message, isError=true
  *
- * The `runCommand-without-sandbox` (legacy fallback) path is covered by
- * the integration suite. We add one cheap unit-level smoke check that
- * the factory still returns a Tool when no sandbox is supplied — i.e.
- * existing callers continue to work after the strangler.
+ * We mock {@link SandboxManager.spawn} so the assertions here are about
+ * the adapter behaviour rather than real process execution; the
+ * `tests/integration/tool/run-command.test.ts` suite covers the
+ * end-to-end path through a real sandbox.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -49,7 +46,7 @@ function stubSandbox(
   return { sandbox, calls };
 }
 
-describe("createRunCommand (sandbox branch)", () => {
+describe("createRunCommand", () => {
   test("routes through sandbox.spawn with cwd + timeoutMs from factory opts", async () => {
     const { sandbox, calls } = stubSandbox(() => ({
       stdout: "hello\n",
@@ -166,7 +163,7 @@ describe("createRunCommand (sandbox branch)", () => {
     expect(r.data).toContain("lines truncated — full output at");
   });
 
-  test("sandbox path bypasses validate-command (no allowlist required)", async () => {
+  test("delegates enforcement to the sandbox (no allowlist of its own)", async () => {
     const { sandbox } = stubSandbox(() => ({
       stdout: "ran-anyway",
       stderr: "",
@@ -175,9 +172,8 @@ describe("createRunCommand (sandbox branch)", () => {
       // biome-ignore lint/suspicious/noExplicitAny: test stub
       violations: emptyViolations as any,
     }));
-    // No `allowedCommands`. Legacy path would reject this; sandbox path
-    // delegates enforcement to the sandbox itself (allowlist is the
-    // legacy fallback's contract, not the sandbox's).
+    // The tool no longer validates commands itself — the sandbox owns
+    // boundary enforcement (path scope, network, command parsing).
     const tool = createRunCommand({ sandbox, cwd: "/x" });
     const r = await tool.execute(
       { command: "rm -rf /tmp/some-allowed-write-target" },
@@ -185,13 +181,5 @@ describe("createRunCommand (sandbox branch)", () => {
     );
     expect(r.isError).toBe(false);
     expect(r.data).toBe("ran-anyway");
-  });
-});
-
-describe("createRunCommand (legacy fallback still wired)", () => {
-  test("returns a Tool when no sandbox is supplied (backward compat)", () => {
-    const tool = createRunCommand({ allowedCommands: ["echo hi"] });
-    expect(tool.name).toBe("runCommand");
-    expect(typeof tool.execute).toBe("function");
   });
 });

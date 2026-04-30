@@ -19,11 +19,11 @@
  * **Metric commands are deliberately NOT in the Worker's allowlist.**
  * Spec §10 line 513 says metric commands run through "the same
  * command-whitelist machinery as `runCommand`" — that's the orchestrator's
- * metric runner using `validateCommand`, not the Worker's tool. Letting
- * the Worker invoke metric commands during its phase would burn its
- * time-budget on a measurement the orchestrator will redo anyway, and
- * would let the Worker game noisy directional scalars (Lighthouse,
- * benchmarks) by re-running until a favorable sample landed.
+ * metric runner, not the Worker's tool. Letting the Worker invoke metric
+ * commands during its phase would burn its time-budget on a measurement
+ * the orchestrator will redo anyway, and would let the Worker game noisy
+ * directional scalars (Lighthouse, benchmarks) by re-running until a
+ * favorable sample landed.
  *
  * The runtime adapter (when built) consumes this directly — it does not
  * pick its own palette.
@@ -76,11 +76,9 @@ export function buildToolset(
   config: Config,
   paths: ToolsetPaths,
   /**
-   * Sandbox handle the Worker's `runCommand` routes through. Optional during
-   * the strangler migration (Tasks 18–20); becomes required in Task 21 once
-   * every production caller threads one in. When undefined, `runCommand`
-   * falls back to its legacy validate-command + child_process path so
-   * test-only call sites keep working without rewriting their fixtures.
+   * Sandbox handle the Worker's `runCommand` routes through. Required for
+   * the worker role; ignored for read-only roles. Production callers always
+   * thread one in via `runAgent`.
    */
   sandbox?: SandboxManager,
   // biome-ignore lint/suspicious/noExplicitAny: Tool palette is heterogeneous; each tool has its own input shape.
@@ -91,15 +89,15 @@ export function buildToolset(
       return [readFile, searchFiles, listFiles];
 
     case "worker": {
-      const runCommand = sandbox
-        ? createRunCommand({ sandbox })
-        : createRunCommand({ allowedCommands: workerAllowedCommands(config) });
+      if (!sandbox) {
+        throw new Error("buildToolset(worker, …) requires a sandbox");
+      }
       // biome-ignore lint/suspicious/noExplicitAny: heterogeneous palette
       const tools: Tool<any>[] = [
         readFile,
         searchFiles,
         listFiles,
-        runCommand,
+        createRunCommand({ sandbox }),
         createWriteFile({
           protectedPaths: config.boundaries.protectedPaths,
           allowedFileExtensions: config.boundaries.allowedFileExtensions,

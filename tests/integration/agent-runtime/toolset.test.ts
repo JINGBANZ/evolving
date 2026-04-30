@@ -52,6 +52,23 @@ function names(tools: Array<{ name: string }>): string[] {
   return tools.map((t) => t.name).sort();
 }
 
+function noopSandbox(): SandboxManager {
+  return {
+    async spawn(): Promise<SandboxedSpawnResult> {
+      return {
+        stdout: "",
+        stderr: "",
+        exitCode: 0,
+        // biome-ignore lint/suspicious/noExplicitAny: tests don't exercise the violations store
+        violations: {} as any,
+        timedOut: false,
+      };
+    },
+    // biome-ignore lint/suspicious/noExplicitAny: tests don't exercise the violations store
+    violations: () => ({}) as any,
+  };
+}
+
 describe("buildToolset", () => {
   test("scout gets read-only tools", () => {
     const tools = buildToolset("scout", baseConfig, paths);
@@ -65,7 +82,7 @@ describe("buildToolset", () => {
   });
 
   test("worker gets read tools + runCommand + writeFile (no deleteFile by default)", () => {
-    const tools = buildToolset("worker", baseConfig, paths);
+    const tools = buildToolset("worker", baseConfig, paths, noopSandbox());
     expect(names(tools)).toEqual([
       "listFiles",
       "readFile",
@@ -77,7 +94,7 @@ describe("buildToolset", () => {
 
   test("worker gains deleteFile when allowDelete is true", () => {
     const cfg = { ...baseConfig, boundaries: { ...baseConfig.boundaries, allowDelete: true } };
-    const tools = buildToolset("worker", cfg, paths);
+    const tools = buildToolset("worker", cfg, paths, noopSandbox());
     expect(names(tools)).toEqual([
       "deleteFile",
       "listFiles",
@@ -117,16 +134,8 @@ describe("buildToolset", () => {
     expect(calls[0]?.cwd).toBe("/tmp/wd");
   });
 
-  test("worker's runCommand falls back to the legacy allowlist path when sandbox is omitted", async () => {
-    const tools = buildToolset("worker", baseConfig, paths);
-    const runCommand = tools.find((t) => t.name === "runCommand");
-    expect(runCommand).toBeDefined();
-    if (!runCommand) return;
-    // A command not on the legacy allowlist should be rejected by validateCommand,
-    // confirming the legacy path (which uses workerAllowedCommands) is wired —
-    // not the sandbox path (which would have spawned).
-    const result = await runCommand.execute({ command: "rm -rf /" }, { cwd: "/tmp" });
-    expect(result.isError).toBe(true);
+  test("worker requires a sandbox — building without one throws", () => {
+    expect(() => buildToolset("worker", baseConfig, paths)).toThrow(/requires a sandbox/);
   });
 
   test("retrospector gets readLog and a scoped readFile only", () => {
