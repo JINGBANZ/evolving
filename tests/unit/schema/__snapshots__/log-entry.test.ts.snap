@@ -11,6 +11,33 @@ exports[`CycleEntry invariants exports a JSON Schema snapshot 1`] = `
           "minLength": 1,
           "type": "string",
         },
+        "confusions": {
+          "additionalProperties": false,
+          "properties": {
+            "gatekeeper": {
+              "items": {
+                "minLength": 1,
+                "type": "string",
+              },
+              "type": "array",
+            },
+            "scout": {
+              "items": {
+                "minLength": 1,
+                "type": "string",
+              },
+              "type": "array",
+            },
+            "worker": {
+              "items": {
+                "minLength": 1,
+                "type": "string",
+              },
+              "type": "array",
+            },
+          },
+          "type": "object",
+        },
         "cycle": {
           "maximum": 9007199254740991,
           "minimum": 0,
@@ -260,6 +287,33 @@ exports[`CycleEntry invariants exports a JSON Schema snapshot 1`] = `
     {
       "additionalProperties": false,
       "properties": {
+        "confusions": {
+          "additionalProperties": false,
+          "properties": {
+            "gatekeeper": {
+              "items": {
+                "minLength": 1,
+                "type": "string",
+              },
+              "type": "array",
+            },
+            "scout": {
+              "items": {
+                "minLength": 1,
+                "type": "string",
+              },
+              "type": "array",
+            },
+            "worker": {
+              "items": {
+                "minLength": 1,
+                "type": "string",
+              },
+              "type": "array",
+            },
+          },
+          "type": "object",
+        },
         "cycle": {
           "maximum": 9007199254740991,
           "minimum": 0,
@@ -508,6 +562,33 @@ exports[`CycleEntry invariants exports a JSON Schema snapshot 1`] = `
     {
       "additionalProperties": false,
       "properties": {
+        "confusions": {
+          "additionalProperties": false,
+          "properties": {
+            "gatekeeper": {
+              "items": {
+                "minLength": 1,
+                "type": "string",
+              },
+              "type": "array",
+            },
+            "scout": {
+              "items": {
+                "minLength": 1,
+                "type": "string",
+              },
+              "type": "array",
+            },
+            "worker": {
+              "items": {
+                "minLength": 1,
+                "type": "string",
+              },
+              "type": "array",
+            },
+          },
+          "type": "object",
+        },
         "crashReason": {
           "enum": [
             "stalled",
@@ -721,6 +802,33 @@ exports[`CycleEntry invariants exports a JSON Schema snapshot 1`] = `
     {
       "additionalProperties": false,
       "properties": {
+        "confusions": {
+          "additionalProperties": false,
+          "properties": {
+            "gatekeeper": {
+              "items": {
+                "minLength": 1,
+                "type": "string",
+              },
+              "type": "array",
+            },
+            "scout": {
+              "items": {
+                "minLength": 1,
+                "type": "string",
+              },
+              "type": "array",
+            },
+            "worker": {
+              "items": {
+                "minLength": 1,
+                "type": "string",
+              },
+              "type": "array",
+            },
+          },
+          "type": "object",
+        },
         "cycle": {
           "maximum": 9007199254740991,
           "minimum": 0,

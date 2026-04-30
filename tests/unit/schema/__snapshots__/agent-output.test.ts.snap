@@ -7,6 +7,13 @@ exports[`ScoutOutput exports a JSON Schema snapshot 1`] = `
     {
       "additionalProperties": false,
       "properties": {
+        "confusions": {
+          "items": {
+            "minLength": 1,
+            "type": "string",
+          },
+          "type": "array",
+        },
         "generalizable": {
           "const": true,
           "type": "boolean",
@@ -53,6 +60,13 @@ exports[`ScoutOutput exports a JSON Schema snapshot 1`] = `
     {
       "additionalProperties": false,
       "properties": {
+        "confusions": {
+          "items": {
+            "minLength": 1,
+            "type": "string",
+          },
+          "type": "array",
+        },
         "kind": {
           "const": "idle",
           "type": "string",

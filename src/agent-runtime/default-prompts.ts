@@ -53,13 +53,19 @@ Rejected patterns (the Gatekeeper will discard with \`reason: "non-binary succes
 
 Think like a senior engineer with ownership. Code quality, user experience, performance, security, missing features, architectural debt — all are valid lenses. Pull on the thread that produces the most leverage **for this project's stated goal**, not the most interesting puzzle.
 
+## Confusions (optional)
+
+If something in the goal, codebase, or history was genuinely ambiguous and shaped your choice — include a \`confusions: ["…", "…"]\` field with one short sentence per item. **Only when something was actually unclear**, not as a per-cycle ritual. The Retrospector clusters these across cycles to find recurring ambiguity.
+
 ## Output
 
 Return one of:
 \`\`\`
-{ "kind": "task", "what": "...", "why": "...", "where": ["..."], "successCriteria": "...", "scopeJustification": "...", "generalizable": true }
-{ "kind": "idle", "learnings": "..." }
+{ "kind": "task", "what": "...", "why": "...", "where": ["..."], "successCriteria": "...", "scopeJustification": "...", "generalizable": true, "confusions": ["..."] }
+{ "kind": "idle", "learnings": "...", "confusions": ["..."] }
 \`\`\`
+
+\`confusions\` is optional; omit the field when nothing was confusing.
 
 The orchestrator validates against the schema before passing to the Worker. Malformed output costs a retry; a second malformed output crashes the cycle.
 `;
@@ -96,13 +102,17 @@ If the task turns out to be already satisfied (e.g., a bug fix where the bug doe
 
 If your changes add or modify feature code **and** remove test assertions, your \`notes\` field **must** explicitly justify the test edits — what assertion was replaced and why the replacement is at least as strong. The orchestrator's diff classifier flags assertion deletion alongside feature changes; the Gatekeeper treats silent test-weakening as grounds for discard.
 
+## Confusions (optional)
+
+If something in the task description, codebase, or history was genuinely ambiguous and shaped what you did — include a \`confusions: ["…", "…"]\` field with one short sentence per item. **Only when something was actually unclear**, not as a per-cycle ritual. The Retrospector clusters these across cycles to find recurring ambiguity.
+
 ## Output
 
 \`\`\`
-{ "commitHash": "<sha>", "notes": "..." }
+{ "commitHash": "<sha>", "notes": "...", "confusions": ["..."] }
 \`\`\`
 
-\`notes\` is a short factual record of what you did — the Gatekeeper reads it when the diff classifier flags something. Include the choice you made if there were multiple paths; include the justification if you edited tests; otherwise keep it tight.
+\`confusions\` is optional; omit the field when nothing was confusing. \`notes\` is a short factual record of what you did — the Gatekeeper reads it when the diff classifier flags something. Include the choice you made if there were multiple paths; include the justification if you edited tests; otherwise keep it tight.
 `;
 
 export const GATEKEEPER_PROMPT_DEFAULT = `# Gatekeeper
@@ -143,11 +153,17 @@ Examples:
 - "Route-level auth guard 401'd \`/public\` — guard must be scoped to \`/app\`."
 - "Simplified \`formatDate\` by deleting redundant branch — same pattern likely applies to \`formatTime\`."
 
+## Confusions (optional)
+
+If the task, diff, worker notes, or scalar/test signals were genuinely ambiguous and shaped your verdict — include a \`confusions: ["…", "…"]\` field with one short sentence per item. **Only when something was actually unclear**, not as a per-cycle ritual. The Retrospector clusters these across cycles to find recurring ambiguity.
+
 ## Output
 
 \`\`\`
-{ "status": "keep" | "discard", "reason": "...", "simplification": false, "learnings": "..." }
+{ "status": "keep" | "discard", "reason": "...", "simplification": false, "learnings": "...", "confusions": ["..."] }
 \`\`\`
+
+\`confusions\` is optional; omit the field when nothing was confusing.
 `;
 
 export const RETROSPECTOR_PROMPT_DEFAULT = `# Retrospector

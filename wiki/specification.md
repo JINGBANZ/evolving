@@ -27,12 +27,16 @@ interface ScoutTaskOutput {
   generalizable: boolean   // anti-overfitting: "if this exact issue disappeared, would the fix still be worthwhile?"
                            // If the Scout would set this to false, it must return `kind: "idle"` instead —
                            // the orchestrator never receives `kind: "task"` with `generalizable: false`.
+  confusions?: string[]    // optional: short notes about genuinely ambiguous parts of the input
+                           // that shaped this proposal. Retrospector clusters across cycles.
+                           // Omit the field entirely when nothing was unclear.
 }
 
 interface ScoutIdleOutput {
   kind: "idle"
   learnings: string        // one sentence explaining why nothing surfaced this cycle, for the next Scout.
                            // Required — this is the learnings field on the resulting IdleEntry.
+  confusions?: string[]    // optional, same as the task variant.
 }
 
 // Worker
@@ -40,6 +44,8 @@ interface WorkerOutput {
   commitHash: string    // the git commit created
   notes: string         // short description of what was done; the Gatekeeper reads this
                         // when evaluating diff classifier signals (e.g., justifying test edits)
+  confusions?: string[] // optional: short notes about genuinely ambiguous parts of the task
+                        // that shaped what the Worker did. Omit when nothing was unclear.
 }
 
 // Gatekeeper
@@ -52,6 +58,9 @@ interface GatekeeperOutput {
                         // and what a different approach might look like. See
                         // decisions/003-unified-learnings-field.md — required on every outcome
                         // the Gatekeeper produces.
+  confusions?: string[] // optional: short notes about genuinely ambiguous signals (worker notes
+                        // not justifying a flagged diff edit, scalar metrics moving in surprising
+                        // directions, etc.) that shaped this verdict. Omit when nothing was unclear.
 }
 ```
 
@@ -243,6 +252,13 @@ interface CycleEntryBase {
   metrics?: ScalarStats        // configured scalar metrics captured at baseline and post-work.
                                // Omitted if no metrics are configured and LOC is unavailable.
                                // See decisions/005-scalar-metrics.md.
+  confusions?: {               // per-source ambiguity notes from the agents that ran this cycle.
+    scout?: string[]           // Each agent's `confusions` field verbatim. Buckets are individually
+    worker?: string[]          // optional (omitted when an agent didn't run or had nothing to flag);
+    gatekeeper?: string[]      // the field as a whole is omitted when every bucket is empty.
+  }                            // The Retrospector clusters these across cycles to find recurring
+                               // ambiguity by source — distinct from `learnings`, which is the
+                               // per-cycle directed lesson for the next Scout.
 }
 
 interface TestSnapshot {

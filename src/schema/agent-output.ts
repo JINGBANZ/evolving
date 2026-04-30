@@ -1,5 +1,19 @@
 import { z } from "zod";
 
+/**
+ * Optional notes from an agent about parts of its input/task that were
+ * genuinely ambiguous. Collected per-agent by the orchestrator and
+ * preserved on the cycle log entry so the Retrospector can cluster on
+ * recurring ambiguity (a Symphony "Workpad" lesson — confusion is
+ * useful signal that today gets thrown away).
+ *
+ * Each entry is one short sentence. Empty arrays and the field itself
+ * are interchangeable — agents that have nothing to flag should omit
+ * the field rather than emit `[]`. The orchestrator collapses both
+ * shapes when assembling the log entry.
+ */
+const confusions = z.array(z.string().min(1)).optional();
+
 const scoutTaskOutput = z.object({
   kind: z.literal("task"),
   what: z.string().min(1),
@@ -8,11 +22,13 @@ const scoutTaskOutput = z.object({
   successCriteria: z.string().min(1),
   scopeJustification: z.string().min(1),
   generalizable: z.literal(true),
+  confusions,
 });
 
 const scoutIdleOutput = z.object({
   kind: z.literal("idle"),
   learnings: z.string().min(1),
+  confusions,
 });
 
 export const scoutOutput = z.discriminatedUnion("kind", [scoutTaskOutput, scoutIdleOutput]);
@@ -23,6 +39,7 @@ export type ScoutIdleOutput = z.infer<typeof scoutIdleOutput>;
 export const workerOutput = z.object({
   commitHash: z.string().min(1),
   notes: z.string(),
+  confusions,
 });
 export type WorkerOutput = z.infer<typeof workerOutput>;
 
@@ -31,6 +48,7 @@ export const gatekeeperOutput = z.object({
   reason: z.string().min(1),
   simplification: z.boolean(),
   learnings: z.string().min(1),
+  confusions,
 });
 export type GatekeeperOutput = z.infer<typeof gatekeeperOutput>;
 

@@ -155,7 +155,14 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       );
     }
     if (scoutResult.output.kind === "idle") {
-      return idleEntryOf(deps, scoutResult.output.learnings, startedAt, tokenTotals, baselineSnap);
+      return idleEntryOf(
+        deps,
+        scoutResult.output.learnings,
+        startedAt,
+        tokenTotals,
+        baselineSnap,
+        scoutResult.output.confusions,
+      );
     }
     task = scoutResult.output.what;
     if (overTokenBudget(tokenTotals, deps.config)) {
@@ -279,6 +286,11 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     }
 
     // ----- Resolution -------------------------------------------------
+    const confusionsByPhase = {
+      scout: scoutResult.output.confusions,
+      worker: workerResult.output.confusions,
+      gatekeeper: gateResult.output.confusions,
+    };
     if (gateResult.output.status === "keep") {
       const finalCommit = await getCurrentCommitHash(deps.cwd);
       return keepEntryOf(deps, {
@@ -286,6 +298,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
         tokenTotals,
         baselineSnap,
         postWorkSnap,
+        confusionsByPhase,
         commit: finalCommit,
         task,
         description: workerNotes,
@@ -300,6 +313,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       tokenTotals,
       baselineSnap,
       postWorkSnap,
+      confusionsByPhase,
       task,
       reason: gateResult.output.reason,
       diffStats,
@@ -472,6 +486,18 @@ interface BaseEntryFields {
   tokenTotals: { scout: number; worker: number; gatekeeper: number };
   baselineSnap: TestSnapshot | undefined;
   postWorkSnap: TestSnapshot | undefined;
+  /**
+   * Per-source confusions collected from each agent that ran this cycle.
+   * Each bucket is the agent's `confusions` field verbatim — caller
+   * passes only what was actually emitted (omit empty buckets). When
+   * every bucket is omitted/empty, the field is dropped from the log
+   * entry rather than written as `confusions: {}`.
+   */
+  confusionsByPhase?: {
+    scout?: readonly string[];
+    worker?: readonly string[];
+    gatekeeper?: readonly string[];
+  };
 }
 
 function commonFields(
@@ -483,6 +509,7 @@ function commonFields(
   duration_s: number;
   tokens: { scout: number; worker: number; gatekeeper: number };
   tests?: { baseline?: TestSnapshot; postWork?: TestSnapshot };
+  confusions?: { scout?: string[]; worker?: string[]; gatekeeper?: string[] };
 } {
   const tests =
     fields.baselineSnap || fields.postWorkSnap
@@ -491,13 +518,31 @@ function commonFields(
           ...(fields.postWorkSnap ? { postWork: fields.postWorkSnap } : {}),
         }
       : undefined;
+  const confusions = packConfusions(fields.confusionsByPhase);
   return {
     cycle: deps.cycleNumber,
     timestamp: new Date().toISOString(),
     duration_s: (Date.now() - fields.startedAt) / 1000,
     tokens: fields.tokenTotals,
     ...(tests ? { tests } : {}),
+    ...(confusions ? { confusions } : {}),
   };
+}
+
+/**
+ * Strip empty buckets and drop the whole record when nothing remains.
+ * The schema accepts `{}` but writing it would just be noise on the
+ * cycle log — better to omit the field entirely.
+ */
+function packConfusions(
+  raw: BaseEntryFields["confusionsByPhase"],
+): { scout?: string[]; worker?: string[]; gatekeeper?: string[] } | undefined {
+  if (!raw) return undefined;
+  const out: { scout?: string[]; worker?: string[]; gatekeeper?: string[] } = {};
+  if (raw.scout && raw.scout.length > 0) out.scout = [...raw.scout];
+  if (raw.worker && raw.worker.length > 0) out.worker = [...raw.worker];
+  if (raw.gatekeeper && raw.gatekeeper.length > 0) out.gatekeeper = [...raw.gatekeeper];
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function keepEntryOf(
@@ -550,9 +595,16 @@ function idleEntryOf(
   startedAt: number,
   tokenTotals: { scout: number; worker: number; gatekeeper: number },
   baselineSnap: TestSnapshot | undefined,
+  scoutConfusions: readonly string[] | undefined,
 ): IdleEntry {
   return {
-    ...commonFields(deps, { startedAt, tokenTotals, baselineSnap, postWorkSnap: undefined }),
+    ...commonFields(deps, {
+      startedAt,
+      tokenTotals,
+      baselineSnap,
+      postWorkSnap: undefined,
+      confusionsByPhase: scoutConfusions ? { scout: scoutConfusions } : undefined,
+    }),
     status: "idle",
     learnings,
   };

@@ -14,8 +14,8 @@ Each item lists `file → spec section / ADR` so a fresh reader can verify by op
 
 - `src/schema/test-result.ts` → [spec §4](./specification.md#4-test-result-interface)
 - `src/schema/config.ts` → [spec §10](./specification.md#10-configuration-schema)
-- `src/schema/log-entry.ts` (`CycleEntry` discriminated union, `DiffStats`, `ScalarStats`, `TestSnapshot`, `CrashReason`) → [spec §5](./specification.md#5-log-entry-schema), [ADR 003](./decisions/003-unified-learnings-field.md), [ADR 005](./decisions/005-scalar-metrics.md), [ADR 014](./decisions/014-typed-crash-reason.md)
-- `src/schema/agent-output.ts` (`ScoutOutput` discriminated union, `WorkerOutput`, `GatekeeperOutput`, `RetrospectorOutput`) → [spec §1](./specification.md#1-agent-output-schemas)
+- `src/schema/log-entry.ts` (`CycleEntry` discriminated union, `DiffStats`, `ScalarStats`, `TestSnapshot`, `CrashReason`; optional per-source `confusions` bucket on every entry) → [spec §5](./specification.md#5-log-entry-schema), [ADR 003](./decisions/003-unified-learnings-field.md), [ADR 005](./decisions/005-scalar-metrics.md), [ADR 014](./decisions/014-typed-crash-reason.md)
+- `src/schema/agent-output.ts` (`ScoutOutput` discriminated union, `WorkerOutput`, `GatekeeperOutput`, `RetrospectorOutput`; optional `confusions: string[]` on Scout/Worker/Gatekeeper) → [spec §1](./specification.md#1-agent-output-schemas)
 - `src/schema/index.ts` (barrel re-exports)
 
 Every schema module exports the Zod schema, the inferred TS type, and a `*JsonSchema` produced by `z.toJSONSchema()` for prompt injection.

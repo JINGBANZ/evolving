@@ -35,6 +35,22 @@ const tokens = z.object({
   gatekeeper: z.number().int().nonnegative(),
 });
 
+/**
+ * Per-source confusion notes — one bucket per agent that ran in the
+ * cycle. Each agent's `confusions: string[]` is preserved verbatim so
+ * the Retrospector can cluster on recurring ambiguity by source. Buckets
+ * are optional individually (agents that didn't run, or had nothing to
+ * flag) and the field as a whole is omitted from the entry when every
+ * bucket would be empty.
+ */
+const confusionsByPhase = z
+  .object({
+    scout: z.array(z.string().min(1)).optional(),
+    worker: z.array(z.string().min(1)).optional(),
+    gatekeeper: z.array(z.string().min(1)).optional(),
+  })
+  .optional();
+
 const baseFields = {
   cycle: z.number().int().nonnegative(),
   timestamp: z.string().min(1),
@@ -48,6 +64,7 @@ const baseFields = {
     .optional(),
   learnings: z.string().min(1),
   metrics: scalarStats.optional(),
+  confusions: confusionsByPhase,
 };
 
 export const keepEntry = z

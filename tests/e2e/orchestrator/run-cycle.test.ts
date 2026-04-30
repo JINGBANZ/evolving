@@ -261,6 +261,28 @@ describe("runCycle — happy path", () => {
         expect(result.diffStats.codeFilesChanged).toEqual([]);
         expect(result.tests?.baseline).toBeDefined();
         expect(result.tests?.postWork).toBeDefined();
+        // No agent emitted a confusions field — the orchestrator omits the
+        // bucket entirely rather than writing `confusions: {}`.
+        expect(result.confusions).toBeUndefined();
+      }
+    });
+  });
+
+  test("orchestrator collects confusions per-source onto the keep entry", async () => {
+    await withCycleRepo({}, async (cwd) => {
+      const { runtime } = fakeRuntime([
+        ok("scout", { ...validScout(), confusions: ["goal phrase 'UX' was ambiguous"] }),
+        ok("worker", { ...validWorker, confusions: ["successCriteria target unclear"] }, 200),
+        ok("gatekeeper", validKeepGate, 80),
+      ]);
+      const result = await runCycle(baseDeps(cwd, runtime));
+
+      expect(result.status).toBe("keep");
+      if (result.status === "keep") {
+        expect(result.confusions?.scout).toEqual(["goal phrase 'UX' was ambiguous"]);
+        expect(result.confusions?.worker).toEqual(["successCriteria target unclear"]);
+        // Gatekeeper had nothing — the bucket should be omitted, not empty.
+        expect(result.confusions?.gatekeeper).toBeUndefined();
       }
     });
   });

@@ -190,6 +190,42 @@ describe("IdleEntry", () => {
   });
 });
 
+describe("Confusions field", () => {
+  test("accepts per-source buckets on a keep entry", () => {
+    const entry = {
+      ...baseCommon,
+      status: "keep" as const,
+      commit: "abc",
+      task: "T",
+      description: "did stuff",
+      diffStats: exampleDiffStats,
+      confusions: {
+        scout: ["goal said X but code said Y"],
+        gatekeeper: ["worker note didn't justify test edit"],
+      },
+    };
+    const parsed = cycleEntry.parse(entry);
+    if (parsed.status !== "keep") throw new Error("narrowing failed");
+    expect(parsed.confusions?.scout).toEqual(["goal said X but code said Y"]);
+    expect(parsed.confusions?.gatekeeper).toEqual(["worker note didn't justify test edit"]);
+    expect(parsed.confusions?.worker).toBeUndefined();
+  });
+
+  test("rejects empty strings inside a bucket", () => {
+    const bad = {
+      ...baseCommon,
+      status: "idle" as const,
+      confusions: { scout: [""] },
+    };
+    expect(cycleEntry.safeParse(bad).success).toBe(false);
+  });
+
+  test("optional — entry parses when confusions omitted", () => {
+    const ok = { ...baseCommon, status: "idle" as const };
+    expect(cycleEntry.safeParse(ok).success).toBe(true);
+  });
+});
+
 describe("CycleEntry invariants", () => {
   test("metrics optional (parses when omitted)", () => {
     const entry = {

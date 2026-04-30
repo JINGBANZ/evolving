@@ -49,6 +49,38 @@ describe("ScoutOutput", () => {
   test("exports a JSON Schema snapshot", () => {
     expect(scoutOutputJsonSchema).toMatchSnapshot();
   });
+
+  test("task variant accepts optional confusions", () => {
+    const valid = {
+      kind: "task" as const,
+      what: "x",
+      why: "y",
+      where: ["a"],
+      successCriteria: "criterion",
+      scopeJustification: "justification",
+      generalizable: true as const,
+      confusions: ["goal phrase 'UX' was ambiguous in this codebase"],
+    };
+    expect(scoutOutput.parse(valid).confusions).toEqual(valid.confusions);
+  });
+
+  test("idle variant accepts optional confusions", () => {
+    const ok = {
+      kind: "idle" as const,
+      learnings: "No actionable task surfaced.",
+      confusions: ["test runner version drifted between cycles"],
+    };
+    expect(scoutOutput.parse(ok).confusions).toEqual(ok.confusions);
+  });
+
+  test("confusions rejects empty strings inside the array", () => {
+    const bad = {
+      kind: "idle" as const,
+      learnings: "x",
+      confusions: ["", "valid note"],
+    };
+    expect(scoutOutput.safeParse(bad).success).toBe(false);
+  });
 });
 
 describe("WorkerOutput", () => {
@@ -60,6 +92,15 @@ describe("WorkerOutput", () => {
 
   test("rejects empty commitHash", () => {
     expect(workerOutput.safeParse({ commitHash: "", notes: "x" }).success).toBe(false);
+  });
+
+  test("accepts optional confusions", () => {
+    const w = {
+      commitHash: "deadbeef",
+      notes: "x",
+      confusions: ["successCriteria phrasing didn't match observable test output"],
+    };
+    expect(workerOutput.parse(w).confusions).toEqual(w.confusions);
   });
 });
 
@@ -100,6 +141,17 @@ describe("GatekeeperOutput", () => {
       learnings: "x",
     };
     expect(gatekeeperOutput.safeParse(bad).success).toBe(false);
+  });
+
+  test("accepts optional confusions", () => {
+    const g = {
+      status: "discard" as const,
+      reason: "scope creep",
+      simplification: false,
+      learnings: "x",
+      confusions: ["worker notes didn't justify the test edit, but classifier flagged it"],
+    };
+    expect(gatekeeperOutput.parse(g).confusions).toEqual(g.confusions);
   });
 });
 

@@ -92,6 +92,18 @@ describe("default prompts", () => {
     expect(p).toMatch(/cannot.*writeFile|never write/i);
   });
 
+  test("scout/worker/gatekeeper prompts invite optional confusions notes", () => {
+    for (const p of [SCOUT_PROMPT_DEFAULT, WORKER_PROMPT_DEFAULT, GATEKEEPER_PROMPT_DEFAULT]) {
+      // Heading + optionality + Retrospector framing — three load-bearing
+      // pieces that a well-meaning prompt edit might accidentally drop.
+      expect(p).toContain("Confusions (optional)");
+      expect(p).toMatch(/only when something was actually unclear/i);
+      expect(p).toMatch(/Retrospector clusters/i);
+      expect(p).toContain('"confusions": ["..."]');
+      expect(p).toMatch(/optional; omit the field when nothing was confusing/i);
+    }
+  });
+
   test("each prompt is non-trivial (>200 chars) and starts with a markdown heading", () => {
     for (const [name, content] of Object.entries(PROMPT_FILES)) {
       expect(content.length).toBeGreaterThan(200);
