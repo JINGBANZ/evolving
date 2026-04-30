@@ -259,6 +259,8 @@ interface CycleEntryBase {
   }                            // The Retrospector clusters these across cycles to find recurring
                                // ambiguity by source — distinct from `learnings`, which is the
                                // per-cycle directed lesson for the next Scout.
+  violations?: ViolationSummary // sandbox-layer denied-syscall summary for the cycle.
+                               // Omitted when no violations occurred.
 }
 
 interface TestSnapshot {
@@ -304,7 +306,7 @@ interface DiscardEntry extends CycleEntryBase {
 interface CrashEntry extends CycleEntryBase {
   status: "crash"
   task: string | null          // null if crash happened before Scout produced a task
-  phase: "baseline" | "scout" | "worker" | "test" | "diff-classifier" | "gatekeeper"
+  phase: "preflight" | "setup" | "baseline" | "scout" | "worker" | "test" | "diff-classifier" | "gatekeeper"
   crashReason: CrashReason     // machine-readable taxonomy — see decisions/014-typed-crash-reason.md
   error: string                // human-readable detail; useful for debugging, not for clustering
 }
@@ -336,6 +338,16 @@ interface DiffStats {
   assertionsAdded: number
   assertionsRemoved: number
   testsDeleted: number
+}
+
+// Top-5 ranked denied syscall paths captured by the sandbox layer during the cycle.
+interface ViolationSummary {
+  total: number                              // total violations across all syscalls
+  topDeniedPaths: Array<{
+    path: string
+    count: number                            // > 0
+    syscallCategory: "read" | "write" | "exec" | "network" | "other"
+  }>                                         // max 5 entries
 }
 
 type CycleEntry = KeepEntry | DiscardEntry | CrashEntry | IdleEntry
@@ -461,6 +473,8 @@ type CrashCause =
 ```
 
 Sentence shape per `(phase, cause.kind)`:
+- `runtime_error` on `preflight`: `"Cycle preflight rejected the worktree state: <message> — the previous cycle may have left a tampered symlink or planted git file; investigate or run \`evolving uninstall --run <random>\`."`
+- `runtime_error` on `setup`: `"Setup command failed: <message> — the next cycle's Scout should avoid changes to package metadata until the install path is healthy."`
 - `runtime_error` on `baseline` / `test`: `"Test runner crashed with <message> — the project's own test setup is broken; a human should fix before further cycles can be judged."`
 - `runtime_error` on `worker`: `"Worker phase crashed (<message>) — next Scout should narrow scope or try a different approach."` Tool rejections do not appear here — they surface to the agent as `{ isError: true }` tool results, not runtime exceptions, so the agent decides how to react. If a tool rejection ever becomes a hard crash, extend `CrashCause` with a typed `tool_violation` kind rather than re-introducing string sniffing.
 - `schema_invalid` on `scout`: `"Scout produced malformed output (<zodError>) — prompt may need a schema-reminder clause."`

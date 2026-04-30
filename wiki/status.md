@@ -14,7 +14,7 @@ Each item lists `file → spec section / ADR` so a fresh reader can verify by op
 
 - `src/schema/test-result.ts` → [spec §4](./specification.md#4-test-result-interface)
 - `src/schema/config.ts` → [spec §10](./specification.md#10-configuration-schema)
-- `src/schema/log-entry.ts` (`CycleEntry` discriminated union, `DiffStats`, `ScalarStats`, `TestSnapshot`, `CrashReason`; optional per-source `confusions` bucket on every entry) → [spec §5](./specification.md#5-log-entry-schema), [ADR 003](./decisions/003-unified-learnings-field.md), [ADR 005](./decisions/005-scalar-metrics.md), [ADR 014](./decisions/014-typed-crash-reason.md)
+- `src/schema/log-entry.ts` (`CycleEntry` discriminated union, `DiffStats`, `ScalarStats`, `TestSnapshot`, `CrashReason`, `ViolationSummary`; optional per-source `confusions` bucket on every entry; optional `violations` on every entry) → [spec §5](./specification.md#5-log-entry-schema), [ADR 003](./decisions/003-unified-learnings-field.md), [ADR 005](./decisions/005-scalar-metrics.md), [ADR 014](./decisions/014-typed-crash-reason.md)
 - `src/schema/agent-output.ts` (`ScoutOutput` discriminated union, `WorkerOutput`, `GatekeeperOutput`, `RetrospectorOutput`; optional `confusions: string[]` on Scout/Worker/Gatekeeper) → [spec §1](./specification.md#1-agent-output-schemas)
 - `src/schema/index.ts` (barrel re-exports)
 
@@ -66,7 +66,7 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 
 ### Crash-learnings synthesizer
 
-- `src/agent-runtime/crash-learnings.ts` (`synthesizeCrashLearnings(phase, cause) → { reason, learnings }`; `CrashCause` discriminated union) — pure, deterministic classifier per spec §6 + [ADR 014](./decisions/014-typed-crash-reason.md). Returns both the machine-readable `crashReason` enum and the one-sentence `learnings` for the next Scout. Dispatch is keyed strictly on `(phase, cause.kind)` — no string sniffing anywhere. The orchestrator constructs a `CrashCause` at every throw site and writes both fields onto the crash log entry — agents can't, since the agent didn't finish.
+- `src/agent-runtime/crash-learnings.ts` (`synthesizeCrashLearnings(phase, cause) → { reason, learnings }`; `CrashCause` discriminated union) — pure, deterministic classifier per spec §6 + [ADR 014](./decisions/014-typed-crash-reason.md). Returns both the machine-readable `crashReason` enum and the one-sentence `learnings` for the next Scout. Templates cover all 8 phases (`preflight`, `setup`, `baseline`, `scout`, `worker`, `test`, `diff-classifier`, `gatekeeper`). Dispatch is keyed strictly on `(phase, cause.kind)` — no string sniffing anywhere. The orchestrator constructs a `CrashCause` at every throw site and writes both fields onto the crash log entry — agents can't, since the agent didn't finish.
 
 ### Lockfile primitives
 
@@ -157,4 +157,4 @@ _(nothing currently tracked — every spec'd surface has a working implementatio
 
 If anything in the wiki currently disagrees with `src/`, list it here so a future chunk can reconcile rather than discovering it by accident. Empty is the goal state.
 
-_(none — last reconciliation 2026-04-26.)_
+- `wiki/specification.md` §10 does not yet document the optional `setup`, `runtime.network`, `runtime.env`, and `diff` Config fields, nor the `getTestFilePatterns` resolution helper. The schema accepts them today (`src/schema/config.ts`), but consumer behaviour (defaults, network policy enforcement, sandbox env passthrough) lands in Section 5+. To be reconciled in the wiki sweep that closes the section which wires the new fields end-to-end.
