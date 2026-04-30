@@ -24,6 +24,7 @@
  */
 
 import type { z } from "zod";
+import type { SandboxManager } from "../sandbox/manager.js";
 import {
   type GatekeeperOutput,
   gatekeeperOutput,
@@ -65,6 +66,13 @@ export interface RunAgentBase {
   toolsetPaths: ToolsetPaths;
   workingDir: string;
   preamble: PreambleContext;
+  /**
+   * Sandbox the Worker's `runCommand` routes through. Threaded through to
+   * `buildToolset` for the worker role. Optional during the strangler
+   * migration (Tasks 18–20); the legacy validate-command path inside
+   * `runCommand` covers test call sites that haven't migrated yet.
+   */
+  sandbox?: SandboxManager;
 }
 
 export interface RunAgentParams<TOutput> extends RunAgentBase {
@@ -158,7 +166,7 @@ export function runRetrospector(
 export async function runAgent<TOutput>(
   params: RunAgentParams<TOutput>,
 ): Promise<RunAgentResult<TOutput>> {
-  const tools = buildToolset(params.role, params.config, params.toolsetPaths);
+  const tools = buildToolset(params.role, params.config, params.toolsetPaths, params.sandbox);
   const systemPrompt = assembleSystemPrompt(params);
   const timeoutMs = phaseTimeoutMs(params.role, params.config);
 

@@ -29,6 +29,7 @@
  * `phase` set to whichever phase just put it over the line.
  */
 
+import { homedir } from "node:os";
 import { type CrashCause, synthesizeCrashLearnings } from "../agent-runtime/crash-learnings.js";
 import { summarizeHistory } from "../agent-runtime/history.js";
 import {
@@ -43,6 +44,8 @@ import { classifyDiff } from "../diff-classifier/index.js";
 import { getCurrentCommitHash, resetToCommit } from "../git/checkpoint.js";
 import { getGitDiffSummary } from "../git/diff-summary.js";
 import { runGit } from "../git/run-git.js";
+import { createSandboxManager, type SandboxManager } from "../sandbox/manager.js";
+import { buildSandboxProfile } from "../sandbox/profile.js";
 import type { Config } from "../schema/config.js";
 import type {
   CrashEntry,
@@ -449,7 +452,35 @@ function baseRunDeps(deps: CycleDeps): RunAgentBase {
       cycleNumber: deps.cycleNumber,
       historySummary: summarizeHistory(deps.history),
     },
+    sandbox: buildCycleSandbox(deps),
   };
+}
+
+/**
+ * Construct the per-cycle sandbox the Worker's `runCommand` routes through.
+ * Strangler-transitional: until the worktree-sandbox plan finishes Section 4,
+ * `cwd` doubles as both the user-repo root and the worktree root — there is
+ * no separate worktree on disk yet. The sandbox profile's `userRepoRoot ===
+ * worktreeRoot` codepath is benign: writes to cwd are allowed, and the
+ * per-worktree git plumbing paths under `userGit/worktrees/<runId>/` simply
+ * don't exist yet (the deny rules pointing at them are no-ops). Tasks 23–27
+ * tighten this once `runCycle` receives a real `RunPaths`.
+ *
+ * `runId` is derived from `cycleNumber` for stable per-cycle scoping; ASRT
+ * never persists this value, it only flows into deny-list path construction.
+ */
+function buildCycleSandbox(deps: CycleDeps): SandboxManager {
+  const network = deps.config.runtime.network ?? "allow";
+  const envPassthrough = deps.config.runtime.env?.passthrough ?? [];
+  const profile = buildSandboxProfile({
+    userRepoRoot: deps.cwd,
+    worktreeRoot: deps.cwd,
+    runId: `cycle-${deps.cycleNumber}`,
+    network,
+    envPassthrough,
+    homePath: homedir(),
+  });
+  return createSandboxManager({ profile });
 }
 
 function toSnapshot(r: TestResult): TestSnapshot {

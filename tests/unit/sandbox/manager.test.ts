@@ -1,5 +1,9 @@
 import { describe, expect, mock, test } from "bun:test";
-import type { SandboxRuntimeConfig, SandboxViolationStore } from "@anthropic-ai/sandbox-runtime";
+import type {
+  SandboxAskCallback,
+  SandboxRuntimeConfig,
+  SandboxViolationStore,
+} from "@anthropic-ai/sandbox-runtime";
 import { SandboxRuntimeConfigSchema } from "@anthropic-ai/sandbox-runtime";
 import type { AsrtAdapter, SpawnFn } from "../../../src/sandbox/manager.js";
 import { createSandboxManager } from "../../../src/sandbox/manager.js";
@@ -21,6 +25,7 @@ function makeStore(): SandboxViolationStore {
 
 interface Captured {
   initCalls: SandboxRuntimeConfig[];
+  initAskCallbacks: Array<SandboxAskCallback | undefined>;
   wrapCalls: Array<{
     command: string;
     binShell?: string;
@@ -39,11 +44,17 @@ function makeAdapter(opts?: {
     abortSignal?: AbortSignal,
   ) => Promise<string>;
 }): { adapter: AsrtAdapter; captured: Captured; store: SandboxViolationStore } {
-  const captured: Captured = { initCalls: [], wrapCalls: [], spawnCalls: [] };
+  const captured: Captured = {
+    initCalls: [],
+    initAskCallbacks: [],
+    wrapCalls: [],
+    spawnCalls: [],
+  };
   const store = opts?.store ?? makeStore();
   const adapter: AsrtAdapter = {
-    initialize: async (c) => {
+    initialize: async (c, askCallback) => {
       captured.initCalls.push(c);
+      captured.initAskCallbacks.push(askCallback);
     },
     wrapWithSandbox: opts?.wrapImpl
       ? async (cmd, binShell, customConfig, abortSignal) => {
@@ -113,9 +124,42 @@ describe("createSandboxManager", () => {
     // ASRT's domainPatternSchema rejects bare "*" / "*.com"-style globs, and
     // the matcher offers no schema-valid wildcard for "allow all" — so both
     // modes serialize as empty arrays. Runtime "allow" semantics are achieved
-    // by passing a SandboxAskCallback at initialize time (deferred).
+    // by passing a SandboxAskCallback at initialize time (asserted below).
     expect(captured.initCalls[0]?.network.allowedDomains).toEqual([]);
     expect(captured.initCalls[0]?.network.deniedDomains).toEqual([]);
+  });
+
+  test("spawn: network=allow wires an always-allow SandboxAskCallback at initialize", async () => {
+    const { adapter, captured } = makeAdapter();
+    const profile = buildSandboxProfile({ ...baseInputs, network: "allow" });
+    const mgr = createSandboxManager({
+      profile,
+      asrt: adapter,
+      spawn: makeSpawn(undefined, captured),
+      platform: "linux",
+    });
+    await mgr.spawn({ command: "echo", cwd: "/work", timeoutMs: 1000 });
+    const cb = captured.initAskCallbacks[0];
+    expect(cb).toBeDefined();
+    if (!cb) return;
+    // The callback's contract: any host pattern should resolve to true so the
+    // empty static allow-list (which would otherwise block every domain)
+    // gets unblocked at runtime.
+    // biome-ignore lint/suspicious/noExplicitAny: NetworkHostPattern shape is opaque to this test.
+    await expect(cb({} as any)).resolves.toBe(true);
+  });
+
+  test("spawn: network=deny does NOT pass an ask callback (empty allow-list does the blocking)", async () => {
+    const { adapter, captured } = makeAdapter();
+    const profile = buildSandboxProfile({ ...baseInputs, network: "deny" });
+    const mgr = createSandboxManager({
+      profile,
+      asrt: adapter,
+      spawn: makeSpawn(undefined, captured),
+      platform: "linux",
+    });
+    await mgr.spawn({ command: "echo", cwd: "/work", timeoutMs: 1000 });
+    expect(captured.initAskCallbacks[0]).toBeUndefined();
   });
 
   test("spawn: maps SandboxProfile to SandboxRuntimeConfig with network=deny", async () => {

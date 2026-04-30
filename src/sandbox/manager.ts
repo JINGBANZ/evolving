@@ -10,7 +10,11 @@
  * Scout → Worker → Gatekeeper pipeline.
  */
 
-import type { SandboxRuntimeConfig, SandboxViolationStore } from "@anthropic-ai/sandbox-runtime";
+import type {
+  SandboxAskCallback,
+  SandboxRuntimeConfig,
+  SandboxViolationStore,
+} from "@anthropic-ai/sandbox-runtime";
 import { SandboxManager as AsrtSandboxManager } from "@anthropic-ai/sandbox-runtime";
 import type { SandboxProfile } from "./profile.js";
 
@@ -35,7 +39,7 @@ export interface SandboxManager {
 }
 
 export interface AsrtAdapter {
-  initialize(config: SandboxRuntimeConfig): Promise<void>;
+  initialize(config: SandboxRuntimeConfig, askCallback?: SandboxAskCallback): Promise<void>;
   wrapWithSandbox(
     command: string,
     binShell?: string,
@@ -51,7 +55,7 @@ export type SpawnFn = (
 ) => Promise<{ stdout: string; stderr: string; exitCode: number | null }>;
 
 export const defaultAsrtAdapter: AsrtAdapter = {
-  initialize: (c) => AsrtSandboxManager.initialize(c),
+  initialize: (c, askCallback) => AsrtSandboxManager.initialize(c, askCallback),
   wrapWithSandbox: (cmd, binShell, customConfig, abortSignal) =>
     AsrtSandboxManager.wrapWithSandbox(cmd, binShell, customConfig, abortSignal),
   getSandboxViolationStore: () => AsrtSandboxManager.getSandboxViolationStore(),
@@ -79,10 +83,11 @@ function profileToAsrtConfig(p: SandboxProfile): SandboxRuntimeConfig {
   // "*.example.com" suffix patterns (sandbox-manager.js:43-58). There is no
   // schema-valid wildcard for "allow all". An empty allowedDomains array means
   // "block all" (sandbox-manager.js:495). Both modes therefore use empty
-  // arrays — schema-valid, and "deny" semantics are correct out of the box.
-  // Runtime "allow" semantics require passing a SandboxAskCallback to
-  // SandboxManager.initialize that returns true; that wiring is deferred to
-  // the integration layer (Task 8+) and not expressed in the static config.
+  // arrays here — schema-valid, and "deny" semantics are correct out of the box.
+  // Runtime "allow" semantics are realized by passing the always-allow
+  // SandboxAskCallback (see {@link allowAllAskCallback}) to ASRT's
+  // `initialize`; ASRT calls that callback for any domain not on the static
+  // allow list and routes the connection when it returns `true`.
   const network: SandboxRuntimeConfig["network"] = { allowedDomains: [], deniedDomains: [] };
   return {
     network,
@@ -94,6 +99,18 @@ function profileToAsrtConfig(p: SandboxProfile): SandboxRuntimeConfig {
     },
   };
 }
+
+/**
+ * `SandboxAskCallback` that unconditionally permits any host ASRT asks about.
+ * Used when the project's profile is `network: "allow"` — without it, the
+ * empty `allowedDomains` array silently functions as "block all", because
+ * ASRT's static config has no schema-valid "allow everything" wildcard.
+ *
+ * The "allow" mode is the relaxed/legacy posture; users who want isolation
+ * configure `network: "deny"`, in which case no ask callback is wired and
+ * the empty allow-list does its intended block-all work.
+ */
+const allowAllAskCallback: SandboxAskCallback = async () => true;
 
 /**
  * Build the spawned env using an allowlist-by-default approach. Note: the
@@ -138,7 +155,8 @@ export function createSandboxManager(opts: CreateSandboxManagerOpts): SandboxMan
   return {
     async spawn(spawnOpts) {
       if (!initialized) {
-        await asrt.initialize(profileToAsrtConfig(profile));
+        const askCallback = profile.network.mode === "allow" ? allowAllAskCallback : undefined;
+        await asrt.initialize(profileToAsrtConfig(profile), askCallback);
         initialized = true;
       }
       const ctrl = new AbortController();

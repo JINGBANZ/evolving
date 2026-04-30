@@ -30,6 +30,7 @@
  */
 
 import { DEFAULT_TAG } from "../persistence/tag-paths.js";
+import type { SandboxManager } from "../sandbox/manager.js";
 import type { Config } from "../schema/config.js";
 import { createDeleteFile } from "../tool/delete-file.js";
 import { listFiles } from "../tool/list-files.js";
@@ -74,6 +75,14 @@ export function buildToolset(
   role: AgentRole,
   config: Config,
   paths: ToolsetPaths,
+  /**
+   * Sandbox handle the Worker's `runCommand` routes through. Optional during
+   * the strangler migration (Tasks 18–20); becomes required in Task 21 once
+   * every production caller threads one in. When undefined, `runCommand`
+   * falls back to its legacy validate-command + child_process path so
+   * test-only call sites keep working without rewriting their fixtures.
+   */
+  sandbox?: SandboxManager,
   // biome-ignore lint/suspicious/noExplicitAny: Tool palette is heterogeneous; each tool has its own input shape.
 ): Tool<any>[] {
   switch (role) {
@@ -82,12 +91,15 @@ export function buildToolset(
       return [readFile, searchFiles, listFiles];
 
     case "worker": {
+      const runCommand = sandbox
+        ? createRunCommand({ sandbox })
+        : createRunCommand({ allowedCommands: workerAllowedCommands(config) });
       // biome-ignore lint/suspicious/noExplicitAny: heterogeneous palette
       const tools: Tool<any>[] = [
         readFile,
         searchFiles,
         listFiles,
-        createRunCommand({ allowedCommands: workerAllowedCommands(config) }),
+        runCommand,
         createWriteFile({
           protectedPaths: config.boundaries.protectedPaths,
           allowedFileExtensions: config.boundaries.allowedFileExtensions,

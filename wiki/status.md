@@ -52,7 +52,7 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 
 ### Per-role toolset assembly
 
-- `src/agent-runtime/toolset.ts` (`buildToolset(role, config, paths) → Tool[]`) returns the exact palette per role from spec §3 — Scout/Gatekeeper read-only; Worker adds `runCommand` + `writeFile` (+ `deleteFile` when `boundaries.allowDelete: true`); Retrospector gets `readLog` + a scoped `readFile` for `.evolving/prompts/*.md`. `aggregateAllowedCommands(config)` merges `boundaries.allowedCommands` + `[testing.command]` + `metrics[*].command` per spec §3 line 188 + §10 line 512. `defaultRetrospectorGlobs(tag?)` narrows to **just that tag's** prompts dir when called with a tag (cross-tag isolation); falls back to the union of layouts when called without one.
+- `src/agent-runtime/toolset.ts` (`buildToolset(role, config, paths, sandbox?) → Tool[]`) returns the exact palette per role from spec §3 — Scout/Gatekeeper read-only; Worker adds `runCommand` + `writeFile` (+ `deleteFile` when `boundaries.allowDelete: true`); Retrospector gets `readLog` + a scoped `readFile` for `.evolving/prompts/*.md`. When a `sandbox` is supplied the Worker's `runCommand` routes through `sandbox.spawn`; otherwise it falls back to the legacy `validateCommand` + child_process path (test-only call sites that haven't migrated). `workerAllowedCommands(config)` and `metricAllowedCommands(config)` are still exported — the former feeds the legacy `runCommand` fallback; the latter is consumed by the orchestrator's metric runner. `defaultRetrospectorGlobs(tag?)` narrows to **just that tag's** prompts dir when called with a tag (cross-tag isolation); falls back to the union of layouts when called without one.
 
 ### Persistence
 
@@ -88,7 +88,7 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 
 ### Cycle loop
 
-- `src/orchestrator/run-cycle.ts` (`runCycle(deps) → CycleEntry`) — wires every primitive per spec §6. Captures the git checkpoint, runs baseline tests + scalar metrics + built-in LOC, injects the coverage-gating constraint into the Scout's input when below threshold, runs Scout → Worker → post-work tests + metrics → diff classifier → Gatekeeper, and resolves into one of `keep`/`discard`/`crash`/`idle`. Discard and crash branches reset to the checkpoint via `git reset --hard` (untracked files survive — see `git/checkpoint.ts`). Cumulative `safety.maxTokensPerCycle` enforcement runs after each agent phase. The function is pure-ish: it returns the assembled `CycleEntry` and does no log-writing or signal handling — those are caller (CLI) concerns. Built-in LOC is packed into `metrics.loc` as an observational scalar (no direction); the entry is omitted entirely when neither tokei nor cloc is on PATH.
+- `src/orchestrator/run-cycle.ts` (`runCycle(deps) → CycleEntry`) — wires every primitive per spec §6. Captures the git checkpoint, runs baseline tests + scalar metrics + built-in LOC, injects the coverage-gating constraint into the Scout's input when below threshold, runs Scout → Worker → post-work tests + metrics → diff classifier → Gatekeeper, and resolves into one of `keep`/`discard`/`crash`/`idle`. Discard and crash branches reset to the checkpoint via `git reset --hard` (untracked files survive — see `git/checkpoint.ts`). Cumulative `safety.maxTokensPerCycle` enforcement runs after each agent phase. Constructs a per-cycle `SandboxManager` (via `buildSandboxProfile` + `createSandboxManager`) and threads it into `RunAgentBase.sandbox` so the Worker's `runCommand` spawns through the sandbox. The function is pure-ish: it returns the assembled `CycleEntry` and does no log-writing or signal handling — those are caller (CLI) concerns. Built-in LOC is packed into `metrics.loc` as an observational scalar (no direction); the entry is omitted entirely when neither tokei nor cloc is on PATH. **Strangler-transitional**: today `runCycle` uses `cwd` as both the user-repo root and the worktree root because Section 4 hasn't yet replaced `cwd` with a per-run `RunPaths`. `runTests` and `runMetrics` continue to use the legacy spawn path; they migrate in Tasks 19 + 20.
 
 ### CLI commands (`init`, `run`)
 
@@ -118,7 +118,7 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 ### Sandbox layer
 
 - `src/sandbox/profile.ts` (`buildSandboxProfile(inputs) → SandboxProfile`) — pure profile builder (deny / allow lists per [spec §10](./specification.md#10-configuration-schema), rev 5). No I/O, no platform branching.
-- `src/sandbox/manager.ts` (`createSandboxManager({ profile, asrt?, spawn?, platform? }) → SandboxManager`) — ASRT manager wrapper. Lazy-initializes the ASRT singleton on first spawn; macOS-only `TMPDIR` remap into the worktree; DI seams (`asrt`, `spawn`, `platform`) for unit tests.
+- `src/sandbox/manager.ts` (`createSandboxManager({ profile, asrt?, spawn?, platform? }) → SandboxManager`) — ASRT manager wrapper. Lazy-initializes the ASRT singleton on first spawn (passing an always-allow `SandboxAskCallback` when `profile.network.mode === "allow"` so the empty static allow-list doesn't silently block all domains; absent for `mode === "deny"` where the empty list does the intended block-all); macOS-only `TMPDIR` remap into the worktree; DI seams (`asrt`, `spawn`, `platform`) for unit tests.
 - `src/sandbox/preflight.ts` (`sandboxPreflight(deps?) → PreflightResult`) — platform preflight: `bwrap` on Linux, `sandbox-exec` on macOS, refuses Windows. Run before any spawn so a misconfigured host fails the run cleanly.
 - `src/sandbox/violations.ts` (`summarizeViolations(events, ctx) → ViolationSummary`) — credential-root collapse (`~/.ssh`, `~/.aws`, `~/.config/gh`, etc.) plus top-5 ranking that emits the [spec §5](./specification.md#5-log-entry-schema) `ViolationSummary` shape.
 
@@ -161,7 +161,7 @@ See [ADR 009](./decisions/009-quality-gates.md) for the toolchain rationale.
 
 Order is roughly the next chunks we'd take in, but not strict — pick what unblocks the most downstream work.
 
-- Orchestrator-side sandbox integration — `SandboxManager.spawn()` is not yet wired in place of raw spawning in `src/orchestrator/run-cycle.ts`; `ViolationSummary` is not yet threaded into `CycleEntry`. Deferred to Section 4 of the worktree-sandbox plan. → [spec §5](./specification.md#5-log-entry-schema), [spec §6](./specification.md#6-orchestrator-pseudocode)
+- Orchestrator-side sandbox integration (partial) — the Worker's `runCommand` now routes through `SandboxManager.spawn()` (Task 18). `runTests` and `runMetrics` still use the legacy spawn path; Tasks 19 + 20 migrate them. `ViolationSummary` is not yet threaded into `CycleEntry`. → [spec §5](./specification.md#5-log-entry-schema), [spec §6](./specification.md#6-orchestrator-pseudocode)
 
 ---
 
