@@ -161,7 +161,7 @@ const toolsets = {
 }
 ```
 
-The Worker's `runCommand` allowlist is `boundaries.allowedCommands ∪ {testing.command}`. Metric commands are deliberately not in it — they run only through the orchestrator's metric runner under spec §10's command-whitelist machinery, which has its own allowlist of just `metrics[*].command`.
+The Worker's `runCommand` spawns through the per-cycle [`SandboxManager`](./sandbox.md) — OS-level isolation (bwrap on Linux, sandbox-exec on macOS) is the sole process-isolation gate. Scout and Gatekeeper have no `runCommand`; they receive test results from the orchestrator as context. The orchestrator's `runTests` and `runMetrics` spawn through the same per-cycle sandbox.
 
 Permission control is "which tools you pass in." Protected paths from config are enforced at the tool level — `writeFile` rejects writes to protected paths before the agent sees the result.
 
@@ -178,7 +178,7 @@ Every tool follows the same contract, enforced by the runtime wrapper:
 | `readFile` | **Pagination.** | — (argument contract) | Takes `offset` + `limit` (lines). The agent iterates; nothing is ever cut in the middle. |
 | `searchFiles` | **Head-limit + `wasTruncated` flag.** | `src/tool/head-limit.ts` | Returns the first N matches with `{ items, wasTruncated, totalSeen }`. The agent refines the pattern when truncated. |
 | `listFiles` | **Head-limit + `wasTruncated` flag.** | `src/tool/head-limit.ts` | Same shape as `searchFiles`. |
-| `runCommand` | **Head + marker + spill.** | `src/tool/truncate-command-output.ts` | Returns the first N chars with `... [M lines truncated — full output at <path>] ...` appended. The full output is written to a temp file whose path is included in the marker, so the agent can `readFile` specific sections if the tail matters. |
+| `runCommand` | **Head + marker + spill.** | `src/tool/truncate-command-output.ts` | Returns the first N chars with `... [M lines truncated — full output at <path>] ...` appended. The full output is written to a temp file whose path is included in the marker, so the agent can `readFile` specific sections if the tail matters. Spawn goes through the per-cycle [sandbox](./sandbox.md). |
 | `readLog` | **Pagination (already).** | — (argument contract) | `limit` argument caps the window; further entries fetched by filtering or reducing the window. |
 
 - **Hard backstop.** Every tool declares a `maxResultSizeChars` (default 100,000). After the tool's own strategy runs, anything still exceeding this is hard-sliced as a last-resort safety net — never expected to fire in practice, but prevents a misconfigured tool from blowing the context window.
@@ -200,15 +200,6 @@ A dedicated tool rather than `readFile` on `evolving.log.jsonl`, so the window-s
 // convention, then a JSON-encoded array on the next line)
 CycleEntry[]       // most recent first, parsed from JSONL
 ```
-
-### `runCommand` Filtering (Worker only)
-
-- `allowedCommands` uses **exact match** against the full command string. `npm run lint` is allowed; `npm run lint && rm -rf /` is not.
-- Compound commands (containing `;`, `&&`, `||`, `|`, backticks, or `$()`) are **always rejected**, regardless of allowlist. This prevents injection via chaining.
-- The Worker can only run commands that appear verbatim in `allowedCommands`.
-- The test command from config is included in `allowedCommands` so the Worker can run tests during development as a feedback loop. The orchestrator's post-work test run is the authoritative result passed to the Gatekeeper.
-
-Scout and Gatekeeper have no `runCommand` — they receive test results from the orchestrator as context.
 
 ---
 
@@ -580,9 +571,9 @@ Each entry in `metrics` declares a named scalar — a command that prints a sing
 
 **Directional vs observational.** A metric with `direction` set is *directional* — the Gatekeeper weighs post-work regressions as suspicion against a keep. A metric with `direction` omitted is *observational* — captured and trend-rendered in `evolving history`, but not fed into Gatekeeper weighing. Use observational for volume metrics (LOC, bundle size, dep count) whose expected direction depends on the task; use directional for quality aggregates (coverage, lint count, type errors, Lighthouse, latency, benchmark ms) whose good direction is task-independent.
 
-Metric commands execute under the same command-whitelist machinery as `runCommand`: compound commands (containing `;`, `&&`, `||`, `|`, backticks, or `$()`) are rejected, and each `metrics[*].command` is implicitly added to the orchestrator's allowlist (an entry is allowlisted against itself). A metric command that exits non-zero, prints non-numeric output, fails compound rejection, or times out records `null` for that cycle; the cycle continues. **Pipelines must be wrapped in a script** (`node scripts/loc.mjs` instead of `tokei … | jq …`) — see [decisions/012](./decisions/012-no-compound-metric-commands.md).
+Metric commands spawn through the per-cycle [sandbox](./sandbox.md), the same isolation gate `runCommand` and `runTests` use. A metric command that exits non-zero, prints non-numeric output, or times out records `null` for that cycle; the cycle continues. **Pipelines must be wrapped in a script** (`node scripts/loc.mjs` instead of `tokei … | jq …`) — see [decisions/012](./decisions/012-no-compound-metric-commands.md).
 
-**Built-in, default-on, always attempted:** these are computed by the orchestrator directly, not through user-config `metrics[*]` entries — they bypass the compound-rejection gate because no user command is involved.
+**Built-in, default-on, always attempted:** these are computed by the orchestrator directly, not through user-config `metrics[*]` entries.
 
 - `loc` — computed via `tokei` (preferred) with `cloc` as fallback. If neither is on PATH, the orchestrator logs `"LOC metric unavailable — brew install tokei to enable"` once per run and omits the metric.
 - Coverage remains in the `tests.*.coverage` path of the log entry; `evolving history` renders it as one of the metric sparklines for uniform display.
@@ -599,19 +590,19 @@ Metric commands execute under the same command-whitelist machinery as `runComman
 | File extensions           | Orchestrator (tool)  | `writeFile` rejects writes to disallowed extensions (extensions gate writes only — `deleteFile` is unaffected) |
 | Timeout                   | Orchestrator         | Process-level kill after configured time          |
 | Coverage threshold        | Orchestrator         | Checks coverage, injects hard constraint into Scout prompt |
-| Test command              | Orchestrator         | Orchestrator runs authoritative tests; Worker may also run tests for self-correction |
-| Allowed commands          | Orchestrator (tool)  | `runCommand` rejects commands not in whitelist    |
+| Test command              | Orchestrator         | Orchestrator runs authoritative tests through the per-cycle sandbox; Worker may also run tests for self-correction (also sandbox-spawned) |
+| Process isolation         | Sandbox layer        | `runCommand`, `runTests`, and `runMetrics` all spawn through a per-cycle [`SandboxManager`](./sandbox.md) (bwrap on Linux, sandbox-exec on macOS); deny-list paths and network policy come from the sandbox profile |
 | File deletion             | Orchestrator (tool)  | `deleteFile` tool absent when `allowDelete: false` |
 | Token budget              | Orchestrator         | Kills cycle if token ceiling exceeded. Counts uncached input + cache-creation + cache-read + output — cache-read tokens are billed less than uncached input but still consume rate-limit volume against the user's subscription. |
 | No-progress limit         | Orchestrator         | Exits loop with warning if last N cycles produced no `keep` |
 | Branch safety             | Orchestrator         | Verifies `evolving/<tag>` branch before and after each phase |
 | Test-weakening guard      | Orchestrator (diff classifier) + Gatekeeper prompt | Classifier produces `DiffStats`; Gatekeeper treats `assertionsRemoved > 0` or `testsDeleted > 0` alongside added code as suspect. |
-| Scalar metric commands    | Orchestrator (tool)  | Metric commands run through the `runCommand` allowlist and compound-command rejection; failures record `null`, never crash the cycle. |
+| Scalar metric commands    | Orchestrator + sandbox | Metric commands spawn through the per-cycle sandbox; failures record `null`, never crash the cycle. |
 | Goal                      | Agent prompt         | Injected into Scout's system prompt               |
 
 ### `allowDelete` Enforcement
 
-When `false`, there is no `deleteFile` tool available. Since `runCommand` uses exact match against `allowedCommands`, deletion via shell commands (e.g., `rm`) is only possible if the user explicitly adds such a command to the allowlist.
+When `false`, there is no `deleteFile` tool available. Deletion via shell commands (e.g., `rm`) is constrained instead by the sandbox profile's write/delete deny lists — the sandbox blocks mutations outside the worktree regardless of what the Worker invokes.
 
 ### Tool Filter Precedence
 
@@ -619,10 +610,11 @@ Multiple layers can answer "is this tool call allowed?" The layers are always ap
 
 | Order | Layer | Source | Can be overridden? |
 |-------|-------|--------|-------|
-| 1 | Framework-disallowed | Hard-coded in the evolving codebase (e.g., `writeFile` refusing `.git/`, `runCommand` refusing compound commands) | **No.** Cannot be overridden by any config. |
+| 1 | Framework-disallowed | Hard-coded in the evolving codebase (e.g., `writeFile` refusing `.git/`, the cwd-scope check on every path-bearing tool) | **No.** Cannot be overridden by any config. |
 | 2 | Config denylist | `evolving.config.json` explicit blocks (protected paths, disallowed extensions) | By editing the config file. |
-| 3 | Config allowlist | `evolving.config.json` explicit permits (`allowedCommands`, `allowedFileExtensions`) | By editing the config file. |
+| 3 | Config allowlist | `evolving.config.json` explicit permits (`allowedFileExtensions`) | By editing the config file. |
 | 4 | Role preset | Agent's default toolset (see the `toolsets` map in §3) | By editing the toolset per role. |
+| 5 | Sandbox profile | Per-cycle [`SandboxManager`](./sandbox.md) — OS-level isolation for every spawned process (`runCommand`, `runTests`, `runMetrics`) | By editing the sandbox profile inputs. |
 
 Layer 1 is the last line of defense. Anything that could corrupt the repo or bypass the evolving safety model belongs here, never in the config. If a contributor finds themselves adding an option that would weaken layer 1, that is a signal the design is wrong.
 
