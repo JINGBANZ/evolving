@@ -30,6 +30,11 @@
 import { spawn } from "node:child_process";
 import type { TestResult } from "../schema/test-result.js";
 import { tokenizeCommand, validateCommand } from "../tool/validate-command.js";
+import { parseTestOutput } from "./parse-test-output.js";
+
+// Re-export for backward compatibility — callers that import
+// `parseTestOutput` from this module should keep working.
+export { parseTestOutput };
 
 export interface RunTestsOptions {
   cwd: string;
@@ -60,60 +65,8 @@ export async function runTests(opts: RunTestsOptions): Promise<TestResult> {
   return parseTestOutput(result.combined, success);
 }
 
-/**
- * Best-effort extraction of `{ passed, failed, skipped, coverage }` from a
- * test runner's combined stdout/stderr. Unmatched fields stay at 0; `raw`
- * always carries the full output so the Gatekeeper has the source.
- */
-export function parseTestOutput(raw: string, success: boolean): TestResult {
-  return {
-    passed: extractFirstNumber(raw, PASSED_PATTERNS),
-    failed: extractFirstNumber(raw, FAILED_PATTERNS),
-    skipped: extractFirstNumber(raw, SKIPPED_PATTERNS),
-    coverage: extractFirstNumber(raw, COVERAGE_PATTERNS, { max: 100 }),
-    raw,
-    success,
-  };
-}
-
 function failedResult(reason: string, success: boolean): TestResult {
   return { passed: 0, failed: 0, skipped: 0, coverage: 0, raw: reason, success };
-}
-
-const PASSED_PATTERNS = [
-  /(\d+)\s+pass(?:ed|ing)?\b/i, // bun: "304 pass", jest: "Tests: 12 passed"
-  /\bpassed:?\s*(\d+)/i,
-];
-
-const FAILED_PATTERNS = [/(\d+)\s+fail(?:ed|ing)?\b/i, /\bfailed:?\s*(\d+)/i];
-
-const SKIPPED_PATTERNS = [/(\d+)\s+skip(?:ped)?\b/i, /\bskipped:?\s*(\d+)/i];
-
-const COVERAGE_PATTERNS = [
-  // bun coverage table footer: "All files          | 99.75 |"
-  /\bAll\s+files\b[^\n]*?\|\s*(\d{1,3}(?:\.\d+)?)\s*\|/i,
-  // istanbul/jest "All files" line: "All files |   99.75 |   100 |"
-  /\bAll\s+files\b\s*\|?\s*(\d{1,3}(?:\.\d+)?)/i,
-  // generic "Coverage: 99.5%" / "coverage: 99.5". The `(?!\.\d)` lookahead
-  // rejects version strings like "coverage v1.2.3" — without it, the regex
-  // would happily extract `1` (or `1.2`) from the first version segment.
-  /\bcoverage[^\d\n]*?(\d{1,3}(?:\.\d+)?)(?!\.\d)/i,
-];
-
-function extractFirstNumber(
-  raw: string,
-  patterns: RegExp[],
-  bounds: { max?: number } = {},
-): number {
-  for (const re of patterns) {
-    const m = raw.match(re);
-    if (!m || !m[1]) continue;
-    const n = Number(m[1]);
-    if (!Number.isFinite(n)) continue;
-    if (bounds.max !== undefined && n > bounds.max) continue;
-    return n;
-  }
-  return 0;
 }
 
 interface SpawnResult {
