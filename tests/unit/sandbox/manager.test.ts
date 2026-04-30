@@ -469,24 +469,39 @@ describe("createSandboxManager", () => {
   });
 
   test("defaultAsrtAdapter delegates to the ASRT singleton", async () => {
-    const fakeStore = makeStore();
-    const initialize = mock(async (_c: SandboxRuntimeConfig) => {});
-    const wrapWithSandbox = mock(async (cmd: string) => `WRAPPED(${cmd})`);
-    const getSandboxViolationStore = mock(() => fakeStore);
-    mock.module("@anthropic-ai/sandbox-runtime", () => ({
-      SandboxManager: { initialize, wrapWithSandbox, getSandboxViolationStore },
-    }));
-    // Re-import after mocking so the adapter binds to the mocked singleton.
-    const mod = await import("../../../src/sandbox/manager.js");
-    const cfg: SandboxRuntimeConfig = {
-      network: { allowedDomains: ["*"], deniedDomains: [] },
-      filesystem: { allowRead: ["/"], denyRead: [], allowWrite: ["/x"], denyWrite: [] },
-    };
-    await mod.defaultAsrtAdapter.initialize(cfg);
-    expect(initialize).toHaveBeenCalledTimes(1);
-    const wrapped = await mod.defaultAsrtAdapter.wrapWithSandbox("ls", "/bin/sh");
-    expect(wrapped).toBe("WRAPPED(ls)");
-    expect(mod.defaultAsrtAdapter.getSandboxViolationStore()).toBe(fakeStore);
+    // bun's `mock.module` is process-global and `mock.restore()` does NOT
+    // restore module mocks. Snapshot the real ASRT singleton's bindings
+    // first, then re-mock with those bindings at the end so subsequent
+    // test files (e.g. the e2e cycle suite, which goes through the
+    // sandbox via runTests) don't inherit the WRAPPED(...) stub.
+    const realModule = await import("@anthropic-ai/sandbox-runtime");
+    const realSandboxManager = realModule.SandboxManager;
+    const realSchema = realModule.SandboxRuntimeConfigSchema;
+    try {
+      const fakeStore = makeStore();
+      const initialize = mock(async (_c: SandboxRuntimeConfig) => {});
+      const wrapWithSandbox = mock(async (cmd: string) => `WRAPPED(${cmd})`);
+      const getSandboxViolationStore = mock(() => fakeStore);
+      mock.module("@anthropic-ai/sandbox-runtime", () => ({
+        SandboxManager: { initialize, wrapWithSandbox, getSandboxViolationStore },
+      }));
+      // Re-import after mocking so the adapter binds to the mocked singleton.
+      const mod = await import("../../../src/sandbox/manager.js");
+      const cfg: SandboxRuntimeConfig = {
+        network: { allowedDomains: ["*"], deniedDomains: [] },
+        filesystem: { allowRead: ["/"], denyRead: [], allowWrite: ["/x"], denyWrite: [] },
+      };
+      await mod.defaultAsrtAdapter.initialize(cfg);
+      expect(initialize).toHaveBeenCalledTimes(1);
+      const wrapped = await mod.defaultAsrtAdapter.wrapWithSandbox("ls", "/bin/sh");
+      expect(wrapped).toBe("WRAPPED(ls)");
+      expect(mod.defaultAsrtAdapter.getSandboxViolationStore()).toBe(fakeStore);
+    } finally {
+      mock.module("@anthropic-ai/sandbox-runtime", () => ({
+        SandboxManager: realSandboxManager,
+        SandboxRuntimeConfigSchema: realSchema,
+      }));
+    }
   });
 
   test("defaultSpawnFn runs a real shell command via Bun.spawn", async () => {

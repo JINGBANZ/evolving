@@ -92,6 +92,10 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
   let task: string | null = null;
   let baselineSnap: TestSnapshot | undefined;
   let postWorkSnap: TestSnapshot | undefined;
+  // One sandbox per cycle — shared by `runTests` (baseline + post-work) and
+  // by the Worker's `runCommand` via `baseRunDeps`. ASRT initializes lazily
+  // on first `spawn`, so constructing it up-front is free.
+  const sandbox = buildCycleSandbox(deps);
 
   let checkpoint: string;
   try {
@@ -112,7 +116,11 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
 
   try {
     // ----- Baseline tests + metrics ------------------------------------
-    const baseline = await runTests({ cwd: deps.cwd, command: deps.config.testing.command });
+    const baseline = await runTests({
+      cwd: deps.cwd,
+      command: deps.config.testing.command,
+      sandbox,
+    });
     baselineSnap = toSnapshot(baseline);
     if (!baseline.success) {
       return crashEntry(
@@ -140,7 +148,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     const constraint = coverageMet
       ? null
       : `Coverage is ${baseline.coverage}% (threshold ${deps.config.testing.coverageThreshold}%). You MUST pick a task that adds tests.`;
-    const base = baseRunDeps(deps);
+    const base = baseRunDeps(deps, sandbox);
     const scoutInput = formatScoutInput(deps.config.goal, baseline, constraint);
     const scoutResult = await runScout(base, scoutInput);
     tokenTotals.scout = scoutResult.tokensUsed;
@@ -221,7 +229,11 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
 
     // ----- Post-work tests + metrics ----------------------------------
     phase = "test";
-    const postWork = await runTests({ cwd: deps.cwd, command: deps.config.testing.command });
+    const postWork = await runTests({
+      cwd: deps.cwd,
+      command: deps.config.testing.command,
+      sandbox,
+    });
     postWorkSnap = toSnapshot(postWork);
     const postWorkMetrics = await runMetrics({
       cwd: deps.cwd,
@@ -441,7 +453,7 @@ function snapshotLine(snap: TestSnapshot | undefined): string {
 // Result-shape helpers                                                  //
 // -------------------------------------------------------------------- //
 
-function baseRunDeps(deps: CycleDeps): RunAgentBase {
+function baseRunDeps(deps: CycleDeps, sandbox: SandboxManager): RunAgentBase {
   return {
     runtime: deps.runtime,
     config: deps.config,
@@ -452,7 +464,7 @@ function baseRunDeps(deps: CycleDeps): RunAgentBase {
       cycleNumber: deps.cycleNumber,
       historySummary: summarizeHistory(deps.history),
     },
-    sandbox: buildCycleSandbox(deps),
+    sandbox,
   };
 }
 
