@@ -1,178 +1,226 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import {
   type MetricResultEvent,
   mergeScalarStats,
   runMetrics,
 } from "../../../src/orchestrator/metrics-runner.js";
+import type {
+  SandboxedSpawnOpts,
+  SandboxedSpawnResult,
+  SandboxManager,
+} from "../../../src/sandbox/manager.js";
 import type { Config } from "../../../src/schema/config.js";
 
-function withTempDir(fn: (dir: string) => Promise<void> | void): Promise<void> {
-  return (async () => {
-    const dir = mkdtempSync(join(tmpdir(), "evolving-metrics-"));
-    try {
-      await fn(dir);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  })();
+interface MockOpts {
+  /** Per-command lookup keyed by `entry.command`. */
+  results?: Record<string, Partial<SandboxedSpawnResult>>;
+  /** Throws on any spawn — used to assert "no spawn happened". */
+  throwOnSpawn?: boolean;
+}
+
+interface MockSandbox extends SandboxManager {
+  calls: SandboxedSpawnOpts[];
+}
+
+function makeMockSandbox(opts: MockOpts = {}): MockSandbox {
+  const calls: SandboxedSpawnOpts[] = [];
+  const violations = { events: [] } as unknown as SandboxedSpawnResult["violations"];
+  const defaults: SandboxedSpawnResult = {
+    stdout: "",
+    stderr: "",
+    exitCode: 0,
+    timedOut: false,
+    violations,
+  };
+  return {
+    calls,
+    spawn: async (spawnOpts) => {
+      if (opts.throwOnSpawn) throw new Error("sandbox.spawn called unexpectedly");
+      calls.push(spawnOpts);
+      const override = opts.results?.[spawnOpts.command] ?? {};
+      return { ...defaults, ...override };
+    },
+    violations: () => violations,
+  };
 }
 
 function metrics(...entries: Array<[string, Config["metrics"][string]]>): Config["metrics"] {
   return Object.fromEntries(entries);
 }
 
-describe("runMetrics", () => {
+describe("runMetrics — sandbox.spawn integration", () => {
   test("captures the numeric stdout of each metric command", async () => {
-    await withTempDir(async (dir) => {
-      writeFileSync(join(dir, "loc.js"), "console.log(1234)");
-      writeFileSync(join(dir, "lh.js"), "console.log(87.5)");
-      const result = await runMetrics({
-        cwd: dir,
-        cycleNumber: 1,
-        metrics: metrics(
-          ["loc", { command: "node loc.js" }],
-          ["lighthouse", { command: "node lh.js", direction: "higher" }],
-        ),
-      });
-      expect(result.loc).toBe(1234);
-      expect(result.lighthouse).toBe(87.5);
+    const sandbox = makeMockSandbox({
+      results: {
+        "node loc.js": { stdout: "1234\n" },
+        "node lh.js": { stdout: "87.5\n" },
+      },
+    });
+    const result = await runMetrics({
+      cwd: "/tmp/work",
+      cycleNumber: 1,
+      metrics: metrics(
+        ["loc", { command: "node loc.js" }],
+        ["lighthouse", { command: "node lh.js", direction: "higher" }],
+      ),
+      sandbox,
+    });
+    expect(result.loc).toBe(1234);
+    expect(result.lighthouse).toBe(87.5);
+    expect(sandbox.calls).toHaveLength(2);
+    expect(sandbox.calls[0]).toEqual({
+      cwd: "/tmp/work",
+      command: "node loc.js",
+      timeoutMs: 60_000,
     });
   });
 
   test("records null when the command exits non-zero", async () => {
-    await withTempDir(async (dir) => {
-      writeFileSync(join(dir, "fail.js"), "process.exit(1)");
-      const result = await runMetrics({
-        cwd: dir,
-        cycleNumber: 1,
-        metrics: metrics(["x", { command: "node fail.js" }]),
-      });
-      expect(result.x).toBeNull();
+    const sandbox = makeMockSandbox({
+      results: { "node fail.js": { stdout: "12\n", exitCode: 1 } },
     });
+    const result = await runMetrics({
+      cwd: "/tmp/work",
+      cycleNumber: 1,
+      metrics: metrics(["x", { command: "node fail.js" }]),
+      sandbox,
+    });
+    expect(result.x).toBeNull();
   });
 
   test("records null when the command prints non-numeric output", async () => {
-    await withTempDir(async (dir) => {
-      writeFileSync(join(dir, "wat.js"), "console.log('seventeen')");
-      const result = await runMetrics({
-        cwd: dir,
-        cycleNumber: 1,
-        metrics: metrics(["x", { command: "node wat.js" }]),
-      });
-      expect(result.x).toBeNull();
+    const sandbox = makeMockSandbox({
+      results: { "node wat.js": { stdout: "seventeen\n" } },
     });
+    const result = await runMetrics({
+      cwd: "/tmp/work",
+      cycleNumber: 1,
+      metrics: metrics(["x", { command: "node wat.js" }]),
+      sandbox,
+    });
+    expect(result.x).toBeNull();
   });
 
   test("records null when the command produces no stdout", async () => {
-    await withTempDir(async (dir) => {
-      writeFileSync(join(dir, "silent.js"), "");
-      const result = await runMetrics({
-        cwd: dir,
-        cycleNumber: 1,
-        metrics: metrics(["x", { command: "node silent.js" }]),
-      });
-      expect(result.x).toBeNull();
+    const sandbox = makeMockSandbox({
+      results: { "node silent.js": { stdout: "" } },
     });
+    const result = await runMetrics({
+      cwd: "/tmp/work",
+      cycleNumber: 1,
+      metrics: metrics(["x", { command: "node silent.js" }]),
+      sandbox,
+    });
+    expect(result.x).toBeNull();
   });
 
-  test("rejects compound metric commands by recording null (no spawn)", async () => {
-    await withTempDir(async (dir) => {
-      const result = await runMetrics({
-        cwd: dir,
-        cycleNumber: 1,
-        metrics: metrics(["bad", { command: "echo ok && rm /" }]),
-      });
-      expect(result.bad).toBeNull();
+  test("honors sampleEveryNCycles — null between samples, no spawn issued", async () => {
+    const sandbox = makeMockSandbox({
+      results: { "node v.js": { stdout: "42\n" } },
     });
-  });
+    const cfg = metrics(["lh", { command: "node v.js", sampleEveryNCycles: 10 }]);
 
-  test("honors sampleEveryNCycles — null between samples", async () => {
-    await withTempDir(async (dir) => {
-      writeFileSync(join(dir, "v.js"), "console.log(42)");
-      const cfg = metrics(["lh", { command: "node v.js", sampleEveryNCycles: 10 }]);
+    const off = await runMetrics({ cwd: "/tmp/work", cycleNumber: 7, metrics: cfg, sandbox });
+    expect(off.lh).toBeNull();
+    expect(sandbox.calls).toHaveLength(0);
 
-      const off = await runMetrics({ cwd: dir, cycleNumber: 7, metrics: cfg });
-      expect(off.lh).toBeNull();
-
-      const on = await runMetrics({ cwd: dir, cycleNumber: 10, metrics: cfg });
-      expect(on.lh).toBe(42);
-    });
+    const on = await runMetrics({ cwd: "/tmp/work", cycleNumber: 10, metrics: cfg, sandbox });
+    expect(on.lh).toBe(42);
+    expect(sandbox.calls).toHaveLength(1);
   });
 
   test("times out a hanging command and records null", async () => {
-    await withTempDir(async (dir) => {
-      writeFileSync(join(dir, "hang.js"), "setInterval(() => {}, 1000)");
-      const result = await runMetrics({
-        cwd: dir,
-        cycleNumber: 1,
-        metrics: metrics(["slow", { command: "node hang.js" }]),
-        timeoutMs: 100,
-      });
-      expect(result.slow).toBeNull();
+    const sandbox = makeMockSandbox({
+      results: {
+        "node hang.js": { stdout: "", exitCode: null, timedOut: true },
+      },
     });
-  });
-
-  test("spawn error (program missing) yields null without crashing", async () => {
-    await withTempDir(async (dir) => {
-      const result = await runMetrics({
-        cwd: dir,
-        cycleNumber: 1,
-        metrics: metrics(["x", { command: "evolving-nonexistent-program-xyz" }]),
-      });
-      expect(result.x).toBeNull();
+    const result = await runMetrics({
+      cwd: "/tmp/work",
+      cycleNumber: 1,
+      metrics: metrics(["slow", { command: "node hang.js" }]),
+      sandbox,
+      timeoutMs: 100,
     });
+    expect(result.slow).toBeNull();
+    expect(sandbox.calls[0]?.timeoutMs).toBe(100);
   });
 
   test("onResult callback fires with reason `null` on success", async () => {
-    await withTempDir(async (dir) => {
-      writeFileSync(join(dir, "n.js"), "console.log(7)");
-      const events: MetricResultEvent[] = [];
-      await runMetrics({
-        cwd: dir,
-        cycleNumber: 1,
-        metrics: metrics(["loc", { command: "node n.js" }]),
-        onResult: (e) => events.push(e),
-      });
-      expect(events).toEqual([{ name: "loc", value: 7, reason: null }]);
+    const sandbox = makeMockSandbox({
+      results: { "node n.js": { stdout: "7\n" } },
     });
+    const events: MetricResultEvent[] = [];
+    await runMetrics({
+      cwd: "/tmp/work",
+      cycleNumber: 1,
+      metrics: metrics(["loc", { command: "node n.js" }]),
+      sandbox,
+      onResult: (e) => events.push(e),
+    });
+    expect(events).toEqual([{ name: "loc", value: 7, reason: null }]);
   });
 
   test("onResult reasons distinguish each failure cause", async () => {
-    await withTempDir(async (dir) => {
-      writeFileSync(join(dir, "fail.js"), "process.exit(1)");
-      writeFileSync(join(dir, "wat.js"), "console.log('seventeen')");
-      writeFileSync(join(dir, "silent.js"), "");
-      writeFileSync(join(dir, "hang.js"), "setInterval(() => {}, 1000)");
-
-      const events: MetricResultEvent[] = [];
-      await runMetrics({
-        cwd: dir,
-        cycleNumber: 5,
-        metrics: metrics(
-          ["compound", { command: "echo ok && rm /" }],
-          ["nonzero", { command: "node fail.js" }],
-          ["nonnumeric", { command: "node wat.js" }],
-          ["empty", { command: "node silent.js" }],
-          ["timeout", { command: "node hang.js" }],
-          ["spawn", { command: "evolving-nonexistent-program-xyz" }],
-          ["skipped", { command: "node wat.js", sampleEveryNCycles: 100 }],
-        ),
-        timeoutMs: 100,
-        onResult: (e) => events.push(e),
-      });
-
-      const byName = new Map(events.map((e) => [e.name, e.reason]));
-      expect(byName.get("compound")).toBe("compound-rejection");
-      expect(byName.get("nonzero")).toBe("non-zero-exit");
-      expect(byName.get("nonnumeric")).toBe("non-numeric-output");
-      expect(byName.get("empty")).toBe("empty-output");
-      expect(byName.get("timeout")).toBe("timeout");
-      expect(byName.get("spawn")).toBe("spawn-error");
-      expect(byName.get("skipped")).toBe("skipped");
+    const sandbox = makeMockSandbox({
+      results: {
+        "node fail.js": { stdout: "", exitCode: 1 },
+        "node wat.js": { stdout: "seventeen\n" },
+        "node silent.js": { stdout: "" },
+        "node hang.js": { stdout: "", exitCode: null, timedOut: true },
+      },
     });
+    const events: MetricResultEvent[] = [];
+    await runMetrics({
+      cwd: "/tmp/work",
+      cycleNumber: 5,
+      metrics: metrics(
+        ["nonzero", { command: "node fail.js" }],
+        ["nonnumeric", { command: "node wat.js" }],
+        ["empty", { command: "node silent.js" }],
+        ["timeout", { command: "node hang.js" }],
+        ["skipped", { command: "node wat.js", sampleEveryNCycles: 100 }],
+      ),
+      sandbox,
+      timeoutMs: 100,
+      onResult: (e) => events.push(e),
+    });
+
+    const byName = new Map(events.map((e) => [e.name, e.reason]));
+    expect(byName.get("nonzero")).toBe("non-zero-exit");
+    expect(byName.get("nonnumeric")).toBe("non-numeric-output");
+    expect(byName.get("empty")).toBe("empty-output");
+    expect(byName.get("timeout")).toBe("timeout");
+    expect(byName.get("skipped")).toBe("skipped");
+  });
+
+  test("onResult callback failures do not crash the cycle", async () => {
+    const sandbox = makeMockSandbox({
+      results: { "node n.js": { stdout: "7\n" } },
+    });
+    const result = await runMetrics({
+      cwd: "/tmp/work",
+      cycleNumber: 1,
+      metrics: metrics(["loc", { command: "node n.js" }]),
+      sandbox,
+      onResult: () => {
+        throw new Error("logger blew up");
+      },
+    });
+    // Value is still captured even though the logger threw.
+    expect(result.loc).toBe(7);
+  });
+
+  test("sandbox spawn exceptions bubble up to the caller", async () => {
+    const sandbox = makeMockSandbox({ throwOnSpawn: true });
+    await expect(
+      runMetrics({
+        cwd: "/tmp/work",
+        cycleNumber: 1,
+        metrics: metrics(["x", { command: "node n.js" }]),
+        sandbox,
+      }),
+    ).rejects.toThrow("sandbox.spawn called unexpectedly");
   });
 });
 

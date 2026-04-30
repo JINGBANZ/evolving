@@ -138,6 +138,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       cwd: deps.cwd,
       cycleNumber: deps.cycleNumber,
       metrics: deps.config.metrics,
+      sandbox,
       onResult: (event) => deps.onMetricResult?.("baseline", event),
     });
     const baselineLoc = await runBuiltinLoc({ cwd: deps.cwd });
@@ -239,6 +240,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       cwd: deps.cwd,
       cycleNumber: deps.cycleNumber,
       metrics: deps.config.metrics,
+      sandbox,
       onResult: (event) => deps.onMetricResult?.("postWork", event),
     });
     const postWorkLoc = await runBuiltinLoc({ cwd: deps.cwd });

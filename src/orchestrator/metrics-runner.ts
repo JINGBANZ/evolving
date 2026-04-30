@@ -7,27 +7,25 @@
  * Two responsibilities, kept separate so they can be tested in
  * isolation:
  *
- *   - `runMetrics(opts)` spawns each metric command and returns a
- *     `MetricSnapshot` (per-name `number | null`). Honors
- *     `sampleEveryNCycles` — between samples the entry is `null`,
- *     never a stale value.
+ *   - `runMetrics(opts)` spawns each metric command through the
+ *     per-cycle `SandboxManager` and returns a `MetricSnapshot`
+ *     (per-name `number | null`). Honors `sampleEveryNCycles` —
+ *     between samples the entry is `null`, never a stale value.
  *   - `mergeScalarStats(baseline, postWork, metrics)` packs the two
  *     snapshots plus the configured `direction` into the
  *     `ScalarStats` shape from `src/schema/log-entry.ts`, computing
  *     the `improved` flag (null when direction is missing or either
  *     endpoint is null).
  *
- * Spec §10 also says metric commands run "under the same
- * command-whitelist machinery as `runCommand`": `validateCommand` is
- * called with `[entry.command]` as the (single-entry) allowlist so
- * compound operators are still rejected. Each metric is implicitly
- * allowed against itself.
+ * Per ADR 012, the sandbox is the single command-execution gate.
+ * Compound operators, fs/network restrictions, and env scrubbing are
+ * all enforced by `sandbox.spawn` — there is no separate validate /
+ * allowlist layer here.
  */
 
-import { spawn } from "node:child_process";
+import type { SandboxManager } from "../sandbox/manager.js";
 import type { Config, MetricEntry } from "../schema/config.js";
 import type { ScalarStats } from "../schema/log-entry.js";
-import { tokenizeCommand, validateCommand } from "../tool/validate-command.js";
 
 export type MetricSnapshot = Record<string, number | null>;
 
@@ -39,8 +37,6 @@ export type MetricSnapshot = Record<string, number | null>;
  */
 export type MetricFailureReason =
   | "skipped"
-  | "compound-rejection"
-  | "spawn-error"
   | "timeout"
   | "non-zero-exit"
   | "empty-output"
@@ -57,6 +53,8 @@ export interface RunMetricsOptions {
   cwd: string;
   cycleNumber: number;
   metrics: Config["metrics"];
+  /** Per-cycle sandbox; each metric command runs through `sandbox.spawn`. */
+  sandbox: SandboxManager;
   /** Per-command wall-clock cap. Defaults to 60s. */
   timeoutMs?: number;
   /**
@@ -70,7 +68,7 @@ export interface RunMetricsOptions {
 const DEFAULT_TIMEOUT_MS = 60_000;
 
 export async function runMetrics(opts: RunMetricsOptions): Promise<MetricSnapshot> {
-  const { cwd, cycleNumber, metrics, timeoutMs = DEFAULT_TIMEOUT_MS, onResult } = opts;
+  const { cwd, cycleNumber, metrics, sandbox, timeoutMs = DEFAULT_TIMEOUT_MS, onResult } = opts;
   const out: MetricSnapshot = {};
   for (const [name, entry] of Object.entries(metrics)) {
     if (entry.sampleEveryNCycles && cycleNumber % entry.sampleEveryNCycles !== 0) {
@@ -78,7 +76,7 @@ export async function runMetrics(opts: RunMetricsOptions): Promise<MetricSnapsho
       emit(onResult, { name, value: null, reason: "skipped" });
       continue;
     }
-    const result = await runOne(entry, cwd, timeoutMs);
+    const result = await runOne(entry, cwd, sandbox, timeoutMs);
     out[name] = result.value;
     emit(onResult, { name, ...result });
   }
@@ -108,65 +106,24 @@ interface RunOneResult {
   reason: MetricFailureReason | null;
 }
 
-async function runOne(entry: MetricEntry, cwd: string, timeoutMs: number): Promise<RunOneResult> {
-  // Compound rejection via the same gate runCommand uses; a metric
-  // command is implicitly allow-listed against itself.
-  const validation = validateCommand(entry.command, [entry.command]);
-  if (!validation.ok) return { value: null, reason: "compound-rejection" };
+async function runOne(
+  entry: MetricEntry,
+  cwd: string,
+  sandbox: SandboxManager,
+  timeoutMs: number,
+): Promise<RunOneResult> {
+  // Sandbox failures (initialization, wrap, spawn) surface as exceptions —
+  // the orchestrator catches them at the phase boundary and records a crash.
+  // Here we only branch on the structured spawn result.
+  const r = await sandbox.spawn({ command: entry.command, cwd, timeoutMs });
+  if (r.timedOut) return { value: null, reason: "timeout" };
+  if (r.exitCode !== 0) return { value: null, reason: "non-zero-exit" };
 
-  const tokens = tokenizeCommand(entry.command);
-  const [program, ...args] = tokens;
-  if (!program) return { value: null, reason: "compound-rejection" };
-
-  const result = await runOnce(program, args, cwd, timeoutMs);
-  if (result.exitCode === null) {
-    // `null` exit code means either spawn-error or SIGKILL-on-timeout.
-    return { value: null, reason: result.timedOut ? "timeout" : "spawn-error" };
-  }
-  if (result.exitCode !== 0) return { value: null, reason: "non-zero-exit" };
-
-  const trimmed = result.stdout.trim();
+  const trimmed = r.stdout.trim();
   if (!trimmed) return { value: null, reason: "empty-output" };
   const n = Number(trimmed);
   if (!Number.isFinite(n)) return { value: null, reason: "non-numeric-output" };
   return { value: n, reason: null };
-}
-
-interface SpawnResult {
-  stdout: string;
-  exitCode: number | null;
-  timedOut: boolean;
-}
-
-function runOnce(
-  program: string,
-  args: string[],
-  cwd: string,
-  timeoutMs: number,
-): Promise<SpawnResult> {
-  return new Promise((resolve) => {
-    const child = spawn(program, args, { cwd, shell: false });
-    let stdout = "";
-    let killed = false;
-    const timer = setTimeout(() => {
-      killed = true;
-      child.kill("SIGKILL");
-    }, timeoutMs);
-
-    child.stdout.on("data", (d: Buffer) => {
-      stdout += d.toString();
-    });
-    // stderr is intentionally discarded — metrics return numbers; noise on
-    // stderr should not pollute the parsed value.
-    child.on("error", () => {
-      clearTimeout(timer);
-      resolve({ stdout: "", exitCode: null, timedOut: false });
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      resolve({ stdout, exitCode: killed ? null : code, timedOut: killed });
-    });
-  });
 }
 
 export function mergeScalarStats(
