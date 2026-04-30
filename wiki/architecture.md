@@ -168,7 +168,7 @@ All safety boundaries are programmatic. The orchestrator enforces them at the to
 
 - **Protected paths** — tool-level write rejection
 - **File extension whitelist** — tool-level write rejection
-- **Command whitelist** — exact match only, compound commands always rejected
+- **Process isolation** — every spawn flows through the per-cycle `SandboxManager` (bwrap on Linux/WSL2, sandbox-exec on macOS); filesystem and network boundaries enforced at the OS level. See [`sandbox.md`](./sandbox.md).
 - **Timeout** — process-level kill
 - **File deletion control** — `deleteFile` tool only exists when explicitly enabled in config
 - **Token budget** — per-cycle ceiling kills the cycle; cumulative lifetime cap stops the entire run

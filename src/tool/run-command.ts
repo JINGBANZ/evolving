@@ -54,7 +54,7 @@ export function createRunCommand(options: RunCommandOptions): Tool<RunCommandInp
   return {
     name: "runCommand",
     description:
-      "Run a single command from the project's allowlist. The command string must match an allowlist entry byte-for-byte, including any quote characters. Compound commands (with ;, &&, ||, |, backticks, or $()) are always rejected. Output is merged stdout+stderr; if too long, the head is shown with a marker pointing at a temp file containing the full output. The exit code is in the result header — callers reading exit semantics should parse `data` rather than relying on `isError`, which is a coarse 'something went wrong' signal.",
+      "Run a shell command in the per-cycle sandbox. The sandbox enforces filesystem and network boundaries at the OS level — your worktree is writable, paths outside it are not, credentials are unreadable. Output is merged stdout+stderr; if too long, the head is shown with a marker pointing at a temp file containing the full output. The exit code is in the result header — callers reading exit semantics should parse `data` rather than relying on `isError`, which is a coarse 'something went wrong' signal.",
     inputSchema,
     async execute(input, ctx): Promise<ToolResult> {
       const spawnCwd = factoryCwd ?? ctx.cwd;

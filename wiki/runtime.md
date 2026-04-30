@@ -53,7 +53,7 @@ V1 does not consume intermediate streaming events; the runtime drains the messag
 
 ### In-process MCP server
 
-Tools live under `src/tool/*.ts`. Each module exports a `Tool<TInput>`: `{ name, description, inputSchema, execute, maxResultSizeChars? }` producing a `ToolResult` per the Tool Layer Contract ([specification.md §3](./specification.md#tool-layer-contract)). A tool may be a static export (`readFile`, `listFiles`, `searchFiles`) or a factory product — `createRunCommand({ allowedCommands, … })` returns a closure-bound `Tool` so config stays out of `ToolContext`. The runtime treats both shapes identically.
+Tools live under `src/tool/*.ts`. Each module exports a `Tool<TInput>`: `{ name, description, inputSchema, execute, maxResultSizeChars? }` producing a `ToolResult` per the Tool Layer Contract ([specification.md §3](./specification.md#tool-layer-contract)). A tool may be a static export (`readFile`, `listFiles`, `searchFiles`) or a factory product — `createRunCommand({ sandbox, … })` returns a closure-bound `Tool` so the per-cycle sandbox stays out of `ToolContext`. The runtime treats both shapes identically.
 
 `src/agent-runtime/mcp-server.ts` wraps these into an SDK MCP server via `createSdkMcpServer({ name: "evolving", tools })`. Each tool's Zod object schema becomes the MCP tool's input schema; the structured `ToolResult { data, isError }` becomes a `CallToolResult` with one text-content block; the per-tool `maxResultSizeChars` hard backstop runs *after* the tool's own size strategy. The MCP name prefix is `mcp__evolving__<tool>`; the role-specific `allowedTools` value is built from this prefix plus the tool names for that role.
 
