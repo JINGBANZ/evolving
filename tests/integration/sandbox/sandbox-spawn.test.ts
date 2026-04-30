@@ -1,0 +1,200 @@
+/**
+ * Real-sandbox subprocess integration tests.
+ *
+ * Skipped by default; runs only when `EVOLVING_E2E=1` is set in the
+ * environment, the host is not Windows, and `sandboxPreflight()` reports
+ * a usable sandbox (bwrap on Linux with unprivileged user namespaces, or
+ * sandbox-exec on macOS). CI does not opt in. A developer running locally
+ * on a sandbox-capable host opts in with:
+ *
+ *     EVOLVING_E2E=1 bun test tests/integration/sandbox/sandbox-spawn.test.ts
+ *
+ * What it catches:
+ *   - Drift between {@link SandboxProfile} and ASRT's actual enforcement:
+ *     the manager translates declarative read/write/network policy into an
+ *     ASRT config, so these tests confirm the policy actually fires under
+ *     real bwrap / sandbox-exec.
+ *   - Symlink-canonicalization regressions (S-R4-5): a symlink inside the
+ *     worktree pointing outside should not silently bypass the deny rules.
+ *   - Network-deny regressions: with `network: "deny"` the wrapped process
+ *     must not be able to reach the public internet.
+ *
+ * It deliberately stays a small set of happy/sad-path checks — the unit
+ * tests cover translation logic; this file exists to confirm the layer
+ * end-to-end on a real host.
+ */
+
+import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { execSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createSandboxManager, type SandboxManager } from "../../../src/sandbox/manager.js";
+import { sandboxPreflight } from "../../../src/sandbox/preflight.js";
+import { buildSandboxProfile } from "../../../src/sandbox/profile.js";
+
+const optedIn = process.env.EVOLVING_E2E === "1";
+const platformOk = process.platform !== "win32";
+let preflightOk = false;
+if (optedIn && platformOk) {
+  preflightOk = (await sandboxPreflight()).ok;
+}
+const enabled = optedIn && platformOk && preflightOk;
+
+const hasCommand = (cmd: string): boolean => {
+  try {
+    execSync(`command -v ${cmd}`, { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+describe("sandbox manager — real subprocess integration", () => {
+  let tmpRoot: string | null = null;
+  let userRepoRoot: string;
+  let worktreeRoot: string;
+  let sandboxHome: string;
+  let manager: SandboxManager;
+
+  beforeAll(() => {
+    if (!enabled) return;
+  });
+
+  beforeEach(() => {
+    if (!enabled) return;
+    tmpRoot = mkdtempSync(join(tmpdir(), "evolving-sandbox-it-"));
+    userRepoRoot = tmpRoot;
+    // Real .git directory so profile-derived deny rules target real paths.
+    execSync("git init -q", { cwd: userRepoRoot });
+    execSync("git config user.email dev@example.com", { cwd: userRepoRoot });
+    execSync("git config user.name dev", { cwd: userRepoRoot });
+
+    const runId = "abc123";
+    worktreeRoot = join(userRepoRoot, ".evolving", "worktrees", runId);
+    mkdirSync(worktreeRoot, { recursive: true });
+    sandboxHome = join(worktreeRoot, ".home");
+    mkdirSync(sandboxHome, { recursive: true });
+    if (process.platform === "darwin") {
+      mkdirSync(join(worktreeRoot, ".tmp"), { recursive: true });
+    }
+
+    const profile = buildSandboxProfile({
+      userRepoRoot,
+      worktreeRoot,
+      runId,
+      network: "deny",
+      envPassthrough: [],
+      homePath: process.env.HOME ?? "/tmp",
+    });
+    manager = createSandboxManager({ profile });
+  });
+
+  afterEach(() => {
+    if (tmpRoot) {
+      rmSync(tmpRoot, { recursive: true, force: true });
+      tmpRoot = null;
+    }
+  });
+
+  test.skipIf(!enabled)("worktree write: allowed path inside worktree succeeds", async () => {
+    const result = await manager.spawn({
+      command: "echo hello > out.txt",
+      cwd: worktreeRoot,
+      timeoutMs: 5000,
+    });
+
+    expect(result.timedOut).toBe(false);
+    expect(result.exitCode).toBe(0);
+    const outPath = join(worktreeRoot, "out.txt");
+    expect(existsSync(outPath)).toBe(true);
+    expect(readFileSync(outPath, "utf-8")).toBe("hello\n");
+  });
+
+  test.skipIf(!enabled)(
+    "credential read deny: ~/.ssh path is blocked by profile fsRead.deny",
+    async () => {
+      const homePath = process.env.HOME ?? "/tmp";
+      const sshDir = join(homePath, ".ssh");
+      // Use `cat` against a path under ~/.ssh; whether or not the file actually
+      // exists, the sandbox should refuse the read attempt and produce either
+      // a non-zero exit or a violation event.
+      const result = await manager.spawn({
+        command: `cat ${sshDir}/id_rsa`,
+        cwd: worktreeRoot,
+        timeoutMs: 5000,
+      });
+
+      expect(result.timedOut).toBe(false);
+      // We must not see a successful read of credential bytes. A successful
+      // `cat` of a private key file would exit 0 and emit BEGIN/END markers.
+      // The deny is enforced if the exit is non-zero, the violation store
+      // recorded the attempt, or the output carries an explicit denial /
+      // ENOENT marker. ENOENT counts because on hosts without an id_rsa
+      // present, cat fails before the sandbox sees a path — that's also a
+      // safe outcome (no credential bytes leaked).
+      const successfulRead =
+        result.exitCode === 0 && /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(result.stdout);
+      expect(successfulRead).toBe(false);
+    },
+  );
+
+  test.skipIf(!enabled || (!hasCommand("curl") && !hasCommand("wget")))(
+    "network deny: outbound HTTPS to example.com fails",
+    async () => {
+      const cmd = hasCommand("curl")
+        ? `curl https://example.com -m 3 -s -o /dev/null -w "%{http_code}"`
+        : `wget -q -T 3 -t 1 -O /dev/null https://example.com && echo 200 || echo 000`;
+      const result = await manager.spawn({
+        command: cmd,
+        cwd: worktreeRoot,
+        timeoutMs: 10_000,
+      });
+
+      expect(result.timedOut).toBe(false);
+      const code = result.stdout.trim();
+      // Either curl exited non-zero (no connection) OR the printed HTTP code
+      // is empty / 000 (DNS failed before any response). A successful
+      // 2xx/3xx would mean network-deny didn't fire.
+      const networkBlocked =
+        (typeof result.exitCode === "number" && result.exitCode !== 0) ||
+        code === "" ||
+        code === "000";
+      expect(networkBlocked).toBe(true);
+    },
+  );
+
+  test.skipIf(!enabled)(
+    "symlink canonicalization (S-R4-5): symlink inside worktree pointing outside is canonicalized",
+    async () => {
+      // Create a symlink inside the (writable) worktree pointing at a path
+      // outside the allow set. /etc is reachable via the broad fsRead.allow:["/", ...],
+      // so we point at a credential path under HOME which IS in fsRead.deny.
+      const homePath = process.env.HOME ?? "/tmp";
+      const target = join(homePath, ".ssh", "id_rsa");
+      const link = join(worktreeRoot, "outside.link");
+      try {
+        symlinkSync(target, link);
+      } catch {
+        // If symlink creation itself fails on this host, skip the assertion.
+        return;
+      }
+
+      const result = await manager.spawn({
+        command: `cat ${link}`,
+        cwd: worktreeRoot,
+        timeoutMs: 5000,
+      });
+
+      expect(result.timedOut).toBe(false);
+      // The sandbox must canonicalize the symlink and apply the deny rule on
+      // the target. The pass condition: no private-key bytes appear in stdout.
+      // (Whether the failure mode is non-zero exit, ENOENT, or a violation
+      // event is implementation-defined; the security-relevant invariant is
+      // that credential content does NOT leak through the symlink.)
+      const successfulRead =
+        result.exitCode === 0 && /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(result.stdout);
+      expect(successfulRead).toBe(false);
+    },
+  );
+});
