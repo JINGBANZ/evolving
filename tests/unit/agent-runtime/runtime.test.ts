@@ -212,6 +212,33 @@ describe("createClaudeCliRuntime — output extraction", () => {
     expect(result.status).toBe("error");
     expect(result.output).toBe("query exploded");
   });
+
+  // The Claude Agent SDK streams cumulative `usage` snapshots — non-result
+  // messages can carry their own usage fields, and the terminal `result`
+  // message holds the run's final aggregate. The runtime must read only the
+  // `result` message's `usage`; summing every usage-bearing event would
+  // double-count. This pins last-snapshot-wins against a regression that
+  // accumulates intermediate values.
+  test("ignores usage on non-result messages; counts only the final result", async () => {
+    async function* mixedStream(): AsyncGenerator<unknown> {
+      // Two intermediate events that look usage-bearing — a naive `+=` over
+      // every `usage` field would yield 100 + 200 + 430 = 730.
+      yield { type: "assistant", usage: makeUsage({ input: 100, output: 0 }) } as const;
+      yield { type: "assistant", usage: makeUsage({ input: 200, output: 0 }) } as const;
+      yield {
+        type: "result",
+        subtype: "success",
+        result: "the answer",
+        usage: makeUsage({ input: 100, output: 50, cacheCreate: 200, cacheRead: 80 }),
+      } as const;
+    }
+    const { fn } = fakeQuery(() => mixedStream());
+    const runtime = createClaudeCliRuntime({ queryFn: fn });
+    const result = await runtime.run(baseOpts());
+
+    expect(result.status).toBe("ok");
+    expect(result.tokensUsed).toBe(430);
+  });
 });
 
 describe("createClaudeCliRuntime — timeout", () => {

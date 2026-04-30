@@ -161,6 +161,30 @@ describe("createAiSdkRuntime — output extraction", () => {
     expect(result.tokensUsed).toBe(0);
   });
 
+  // AI SDK's `result.totalUsage` is the run's final aggregate across every
+  // step the inner tool loop took — `result.usage` is only the *last* step's
+  // usage. Reading `usage` instead would under-count multi-step runs; reading
+  // both would double-count the last step. Pin that the runtime sources from
+  // `totalUsage`.
+  test("counts result.totalUsage, not the per-last-step result.usage", async () => {
+    const { fn } = fakeGenerate(() => ({
+      text: "the answer",
+      finishReason: "stop",
+      totalUsage: makeUsage({ input: 100, output: 50 }),
+      // Last-step-only usage; a regression that read this field would record
+      // 4 instead of the run's 150-token total.
+      usage: makeUsage({ input: 3, output: 1 }),
+    }));
+    const runtime = createAiSdkRuntime({
+      model: "deepseek/deepseek-v4",
+      generateTextFn: fn,
+    });
+    const result = await runtime.run(baseOpts());
+
+    expect(result.status).toBe("ok");
+    expect(result.tokensUsed).toBe(150);
+  });
+
   test("missing usage fields default to zero rather than NaN", async () => {
     const { fn } = fakeGenerate(() =>
       buildResult({
