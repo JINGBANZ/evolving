@@ -158,7 +158,7 @@ See [ADR 009](./decisions/009-quality-gates.md) for the toolchain rationale.
 
 Order is roughly the next chunks we'd take in, but not strict — pick what unblocks the most downstream work.
 
-_(nothing currently tracked — every spec'd surface has a working implementation.)_
+- Orchestrator-side sandbox integration — `SandboxManager.spawn()` is not yet wired in place of raw spawning in `src/orchestrator/run-cycle.ts`; `ViolationSummary` is not yet threaded into `CycleEntry`. Deferred to Section 4 of the worktree-sandbox plan. → [spec §5](./specification.md#5-log-entry-schema), [spec §6](./specification.md#6-orchestrator-pseudocode)
 
 ---
 
