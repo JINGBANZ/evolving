@@ -112,6 +112,15 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 - `src/agent-runtime/default-prompts.ts` — exports the four role prompts (`SCOUT_PROMPT_DEFAULT`, `WORKER_PROMPT_DEFAULT`, `GATEKEEPER_PROMPT_DEFAULT`, `RETROSPECTOR_PROMPT_DEFAULT`) plus a `PROMPT_FILES` map keyed by filename. Each prompt contains every clause spec §14 marks as required (binary success criteria, scope discipline, three-stage Gatekeeper evaluation, etc.). The orchestrator prepends the shared preamble (goal, history, autonomy framing, JSON Schema) at runtime; these files contain only role-specific guidance.
 - `src/persistence/scaffold-prompts.ts` (`scaffoldPrompts(promptsDir) → { written, kept }`) — `mkdir -p` the dir, write each missing file, **never** overwrite existing files (humans evolve these). Used by `evolving init` and idempotent on re-run.
 
+### Sandbox layer
+
+- `src/sandbox/profile.ts` (`buildSandboxProfile(inputs) → SandboxProfile`) — pure profile builder (deny / allow lists per [spec §10](./specification.md#10-configuration-schema), rev 5). No I/O, no platform branching.
+- `src/sandbox/manager.ts` (`createSandboxManager({ profile, asrt?, spawn?, platform? }) → SandboxManager`) — ASRT manager wrapper. Lazy-initializes the ASRT singleton on first spawn; macOS-only `TMPDIR` remap into the worktree; DI seams (`asrt`, `spawn`, `platform`) for unit tests.
+- `src/sandbox/preflight.ts` (`sandboxPreflight(deps?) → PreflightResult`) — platform preflight: `bwrap` on Linux, `sandbox-exec` on macOS, refuses Windows. Run before any spawn so a misconfigured host fails the run cleanly.
+- `src/sandbox/violations.ts` (`summarizeViolations(events, ctx) → ViolationSummary`) — credential-root collapse (`~/.ssh`, `~/.aws`, `~/.config/gh`, etc.) plus top-5 ranking that emits the [spec §5](./specification.md#5-log-entry-schema) `ViolationSummary` shape.
+
+See [sandbox.md](./sandbox.md) for the two-layer model and the enforcement principle.
+
 ### Agent runtime
 
 - `src/agent-runtime/loop-detector.ts` (loop-detector primitive) → [ADR 007](./decisions/007-defer-streaming-and-loop-detector.md)
@@ -158,3 +167,12 @@ _(nothing currently tracked — every spec'd surface has a working implementatio
 If anything in the wiki currently disagrees with `src/`, list it here so a future chunk can reconcile rather than discovering it by accident. Empty is the goal state.
 
 - `wiki/specification.md` §10 does not yet document the optional `setup`, `runtime.network`, `runtime.env`, and `diff` Config fields, nor the `getTestFilePatterns` resolution helper. The schema accepts them today (`src/schema/config.ts`), but consumer behaviour (defaults, network policy enforcement, sandbox env passthrough) lands in Section 5+. To be reconciled in the wiki sweep that closes the section which wires the new fields end-to-end.
+- Sandbox layer (macOS): `sandbox-exec` does not enforce `fsRead.deny` on credential roots
+  (`~/.ssh`, `~/.aws`, `~/.config/gh`) — reads of `~/.ssh/id_rsa` from inside the sandbox
+  return the file content. Symlink canonicalization (S-R4-5) is also unenforced — a symlink
+  inside the worktree pointing at a deny-listed target leaks the target. Tripwire tests at
+  `tests/integration/sandbox/sandbox-spawn.test.ts` fail under `EVOLVING_E2E=1` on macOS;
+  they are the signal-bearer for when this gets fixed. Likely root cause: profile-to-ASRT
+  translation in `src/sandbox/manager.ts`'s `profileToAsrtConfig` may need adjustment for
+  macOS-specific deny semantics, or ASRT's macOS sandbox-profile generation has a gap.
+  Must be reconciled before Section 4 wires the sandbox into the orchestrator.
