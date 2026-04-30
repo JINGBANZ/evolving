@@ -15,6 +15,7 @@
 
 import { spawn } from "node:child_process";
 import { z } from "zod";
+import type { SandboxManager } from "../sandbox/manager.js";
 import { truncateCommandOutput } from "./truncate-command-output.js";
 import { applyHardBackstop, type Tool, type ToolResult } from "./types.js";
 import { tokenizeCommand, validateCommand } from "./validate-command.js";
@@ -26,7 +27,22 @@ const inputSchema = z.object({
 type RunCommandInput = z.infer<typeof inputSchema>;
 
 export interface RunCommandOptions {
-  allowedCommands: readonly string[];
+  /**
+   * Optional sandbox. When present, commands are routed through
+   * `sandbox.spawn` instead of the legacy validate-command + child_process
+   * path. Strangler: callers are migrated one-by-one (Tasks 18–20); the
+   * legacy fallback is removed in Task 21 once every caller passes a
+   * sandbox.
+   */
+  sandbox?: SandboxManager;
+  /**
+   * Working directory for the spawned command. Required when `sandbox` is
+   * provided (sandbox.spawn needs an explicit cwd). Ignored on the legacy
+   * path, which uses `ctx.cwd` from the agent runtime.
+   */
+  cwd?: string;
+  /** Legacy allowlist. Required for the non-sandbox path; ignored when `sandbox` is set. */
+  allowedCommands?: readonly string[];
   /** Wall-clock cap per command. Defaults to 5 minutes. */
   timeoutMs?: number;
   /** Head-truncation point for combined stdout+stderr. Defaults to 16k chars. */
@@ -38,6 +54,8 @@ const DEFAULT_MAX_OUTPUT_CHARS = 16_000;
 
 export function createRunCommand(options: RunCommandOptions): Tool<RunCommandInput> {
   const {
+    sandbox,
+    cwd: factoryCwd,
     allowedCommands,
     timeoutMs = DEFAULT_TIMEOUT_MS,
     maxOutputChars = DEFAULT_MAX_OUTPUT_CHARS,
@@ -49,7 +67,31 @@ export function createRunCommand(options: RunCommandOptions): Tool<RunCommandInp
       "Run a single command from the project's allowlist. The command string must match an allowlist entry byte-for-byte, including any quote characters. Compound commands (with ;, &&, ||, |, backticks, or $()) are always rejected. Output is merged stdout+stderr; if too long, the head is shown with a marker pointing at a temp file containing the full output. The exit code is in the result header — callers reading exit semantics should parse `data` rather than relying on `isError`, which is a coarse 'something went wrong' signal.",
     inputSchema,
     async execute(input, ctx): Promise<ToolResult> {
-      const validation = validateCommand(input.command, allowedCommands);
+      if (sandbox) {
+        const spawnCwd = factoryCwd ?? ctx.cwd;
+        const r = await sandbox.spawn({
+          command: input.command,
+          cwd: spawnCwd,
+          timeoutMs,
+        });
+        if (r.timedOut) {
+          return {
+            data: `runCommand timeout after ${timeoutMs}ms: ${input.command}`,
+            isError: true,
+          };
+        }
+        const merged = `${r.stdout}${r.stderr ? `\n--- stderr ---\n${r.stderr}` : ""}`;
+        const truncated = truncateCommandOutput(merged, maxOutputChars);
+        const body = applyHardBackstop(truncated.output);
+        if (r.exitCode !== 0) {
+          return { data: `[exit ${r.exitCode}]\n${body}`, isError: true };
+        }
+        return { data: body, isError: false };
+      }
+
+      // Legacy path: kept until every caller threads a sandbox through
+      // (Task 21 deletes this branch + validate-command.ts).
+      const validation = validateCommand(input.command, allowedCommands ?? []);
       if (!validation.ok) {
         return { data: validation.reason, isError: true };
       }
