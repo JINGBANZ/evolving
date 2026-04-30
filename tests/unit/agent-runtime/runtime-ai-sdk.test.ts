@@ -41,17 +41,18 @@ function makeUsage(t: { input?: number; output?: number } = {}): LanguageModelUs
 interface BuildResultOpts {
   text?: string;
   finishReason?: GenerateTextResult<ToolSet, never>["finishReason"];
-  usage?: LanguageModelUsage;
+  totalUsage?: LanguageModelUsage;
 }
 
+// `totalUsage` is the run's full aggregate — what the runtime reads. `usage`
+// (last-step only) is held distinct here so a regression that read it would
+// surface as a wrong tokensUsed in any test calling buildResult.
 function buildResult(opts: BuildResultOpts = {}): GenerateTextResult<ToolSet, never> {
-  // Only the four fields runtime.ts reads need to be real — the rest are
-  // padded so the cast typechecks.
   return {
     text: opts.text ?? "the answer",
     finishReason: opts.finishReason ?? "stop",
-    totalUsage: opts.usage ?? makeUsage({ input: 5, output: 7 }),
-    usage: opts.usage ?? makeUsage({ input: 5, output: 7 }),
+    totalUsage: opts.totalUsage ?? makeUsage({ input: 5, output: 7 }),
+    usage: makeUsage({ input: 1, output: 1 }),
   } as unknown as GenerateTextResult<ToolSet, never>;
 }
 
@@ -116,7 +117,7 @@ describe("createAiSdkRuntime — call assembly", () => {
 describe("createAiSdkRuntime — output extraction", () => {
   test("ok status returns the result text + summed token usage", async () => {
     const { fn } = fakeGenerate(() =>
-      buildResult({ text: "the answer", usage: makeUsage({ input: 100, output: 50 }) }),
+      buildResult({ text: "the answer", totalUsage: makeUsage({ input: 100, output: 50 }) }),
     );
     const runtime = createAiSdkRuntime({
       model: "deepseek/deepseek-v4",
@@ -188,7 +189,7 @@ describe("createAiSdkRuntime — output extraction", () => {
   test("missing usage fields default to zero rather than NaN", async () => {
     const { fn } = fakeGenerate(() =>
       buildResult({
-        usage: {
+        totalUsage: {
           inputTokens: undefined,
           outputTokens: undefined,
           totalTokens: undefined,
