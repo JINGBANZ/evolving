@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { config, configJsonSchema } from "../../../src/schema/config.js";
+import {
+  config,
+  configJsonSchema,
+  getTestFilePatterns,
+  LEGACY_TEST_FILE_PATTERNS,
+} from "../../../src/schema/config.js";
 
 const valid = {
   version: 1 as const,
@@ -123,5 +128,184 @@ describe("config schema", () => {
 
   test("exports a JSON Schema snapshot", () => {
     expect(configJsonSchema).toMatchSnapshot();
+  });
+
+  test("rev 5: setup field is optional and accepted", () => {
+    const ok = structuredClone(valid) as unknown as Record<string, unknown>;
+    ok.setup = {
+      command: "bun install",
+      markerFile: "bun.lockb",
+      installedSentinel: "node_modules",
+    };
+    const result = config.safeParse(ok);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.setup).toEqual({
+        command: "bun install",
+        markerFile: "bun.lockb",
+        installedSentinel: "node_modules",
+      });
+    }
+  });
+
+  test("rev 5: setup is omitted from parsed output when absent in input", () => {
+    // Strangler invariant: legacy config files have no `setup` field, and the
+    // parsed output reflects that. Behavioural defaults are applied later by
+    // consumer-time helpers, not the schema (so existing `Config` literal
+    // builders keep compiling without touching them).
+    const result = config.safeParse(valid);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.setup).toBeUndefined();
+    }
+  });
+
+  test("rev 5: setup individual fields default to '' inside the object", () => {
+    const ok = structuredClone(valid) as unknown as Record<string, unknown>;
+    ok.setup = {};
+    const result = config.safeParse(ok);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.setup).toEqual({
+        command: "",
+        markerFile: "",
+        installedSentinel: "",
+      });
+    }
+  });
+
+  test("rev 5: runtime.network is optional and absent when omitted", () => {
+    const result = config.safeParse(valid);
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.runtime.network).toBeUndefined();
+  });
+
+  test("rev 5: runtime.network accepts 'allow'", () => {
+    const ok = structuredClone(valid) as unknown as Record<string, unknown>;
+    ok.runtime = {
+      backend: "claude-cli" as const,
+      timeoutMinutes: 15,
+      timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
+      network: "allow",
+    };
+    const result = config.safeParse(ok);
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.runtime.network).toBe("allow");
+  });
+
+  test("rev 5: runtime.network accepts 'deny'", () => {
+    const ok = structuredClone(valid) as unknown as Record<string, unknown>;
+    ok.runtime = {
+      backend: "claude-cli" as const,
+      timeoutMinutes: 15,
+      timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
+      network: "deny",
+    };
+    const result = config.safeParse(ok);
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.runtime.network).toBe("deny");
+  });
+
+  test("rev 5: runtime.network rejects unknown values", () => {
+    const bad = structuredClone(valid) as unknown as Record<string, unknown>;
+    bad.runtime = {
+      backend: "claude-cli" as const,
+      timeoutMinutes: 15,
+      timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
+      network: "maybe",
+    };
+    expect(config.safeParse(bad).success).toBe(false);
+  });
+
+  test("rev 5: runtime.env is optional and absent when omitted", () => {
+    const result = config.safeParse(valid);
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.runtime.env).toBeUndefined();
+  });
+
+  test("rev 5: runtime.env.passthrough defaults to [] when env is supplied empty", () => {
+    const ok = structuredClone(valid) as unknown as Record<string, unknown>;
+    ok.runtime = {
+      backend: "ai-sdk" as const,
+      model: "openai/gpt-5",
+      timeoutMinutes: 15,
+      timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
+      env: {},
+    };
+    const result = config.safeParse(ok);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.runtime.env).toEqual({ passthrough: [] });
+    }
+  });
+
+  test("rev 5: runtime.env.passthrough accepts a list", () => {
+    const ok = structuredClone(valid) as unknown as Record<string, unknown>;
+    ok.runtime = {
+      backend: "ai-sdk" as const,
+      model: "openai/gpt-5",
+      timeoutMinutes: 15,
+      timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
+      env: { passthrough: ["FOO", "BAR"] },
+    };
+    const result = config.safeParse(ok);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.runtime.env?.passthrough).toEqual(["FOO", "BAR"]);
+    }
+  });
+
+  test("rev 5: diff is optional and absent when omitted", () => {
+    const result = config.safeParse(valid);
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.diff).toBeUndefined();
+  });
+
+  test("rev 5: diff.testFilePatterns defaults to the legacy list when diff is supplied empty", () => {
+    const ok = structuredClone(valid) as unknown as Record<string, unknown>;
+    ok.diff = {};
+    const result = config.safeParse(ok);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.diff?.testFilePatterns).toEqual([...LEGACY_TEST_FILE_PATTERNS]);
+    }
+  });
+
+  test("rev 5: diff.testFilePatterns can be overridden", () => {
+    const ok = structuredClone(valid) as unknown as Record<string, unknown>;
+    ok.diff = { testFilePatterns: ["**/*.spec.ts"] };
+    const result = config.safeParse(ok);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.diff?.testFilePatterns).toEqual(["**/*.spec.ts"]);
+    }
+  });
+
+  test("legacy shape with boundaries.testFilePatterns still parses", () => {
+    // Existing canonical config (no setup, no diff, no runtime.network/env).
+    const result = config.safeParse(valid);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.boundaries.testFilePatterns).toEqual(["**/*.test.ts"]);
+    }
+  });
+
+  test("getTestFilePatterns: returns diff.testFilePatterns when present", () => {
+    const parsed = config.parse({
+      ...valid,
+      diff: { testFilePatterns: ["**/*.spec.ts"] },
+    });
+    expect(getTestFilePatterns(parsed)).toEqual(["**/*.spec.ts"]);
+  });
+
+  test("getTestFilePatterns: falls back to boundaries.testFilePatterns when diff is absent", () => {
+    const parsed = config.parse(valid);
+    expect(getTestFilePatterns(parsed)).toEqual(["**/*.test.ts"]);
+  });
+
+  test("getTestFilePatterns: falls back to LEGACY_TEST_FILE_PATTERNS when both diff and boundaries patterns absent", () => {
+    expect(getTestFilePatterns({ diff: undefined, boundaries: undefined })).toEqual([
+      ...LEGACY_TEST_FILE_PATTERNS,
+    ]);
   });
 });

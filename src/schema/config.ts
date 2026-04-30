@@ -17,10 +17,61 @@ const timeBudget = z.object({
   gatekeeper: z.number().positive(),
 });
 
+/**
+ * The legacy default list of test-file glob patterns. Lifted from
+ * `src/cli/init.ts`'s `BOUNDARIES_PRESET.testFilePatterns` so both the new
+ * `diff.testFilePatterns` schema field and downstream consumers can default
+ * to the same value. Cleanup task in a later section will dedupe `init.ts`.
+ */
+export const LEGACY_TEST_FILE_PATTERNS: string[] = [
+  "**/*.test.ts",
+  "**/*.test.tsx",
+  "**/*.spec.ts",
+  "**/*.test.js",
+  "**/*.test.jsx",
+  "**/*.spec.js",
+  "**/*_test.py",
+  "**/test_*.py",
+  "**/tests/**",
+  "**/test/**",
+  "**/__tests__/**",
+];
+
+/**
+ * Optional setup hook describing how the project installs dependencies and
+ * how the runtime can detect a cached install. Empty defaults mean "no setup
+ * action required" — preserves the legacy shape where setup didn't exist.
+ */
+export const SetupSchema = z.object({
+  command: z.string().default(""),
+  markerFile: z.string().default(""),
+  installedSentinel: z.string().default(""),
+});
+
+/** Sandbox network policy: `allow` keeps current behavior; `deny` isolates. */
+export const RuntimeNetworkSchema = z.enum(["allow", "deny"]);
+
+/**
+ * Environment variables to forward into the sandbox by name. The inner
+ * `passthrough` defaults to `[]` when the object is supplied without it.
+ */
+export const RuntimeEnvSchema = z.object({
+  passthrough: z.array(z.string()).default([]),
+});
+
+// `network` and `env` are `.optional()` (not `.default()`) so the inferred
+// output type stays `T | undefined`. That preserves the strangler invariant
+// from Section 9: existing test fixtures and `init.ts` build `Config["runtime"]`
+// literals without these fields and must keep compiling in this commit.
+// Behavioural defaults (network="allow", env.passthrough=[]) will be applied
+// at consumer-time in Section 5+ via small `?? "allow"` helpers, mirroring
+// how `getTestFilePatterns` resolves the diff/boundaries fallback below.
 const claudeCliRuntime = z.object({
   backend: z.literal("claude-cli"),
   timeoutMinutes: z.number().positive(),
   timeBudget,
+  network: RuntimeNetworkSchema.optional(),
+  env: RuntimeEnvSchema.optional(),
 });
 
 const aiSdkRuntime = z.object({
@@ -38,6 +89,8 @@ const aiSdkRuntime = z.object({
   maxSteps: z.number().int().positive().optional(),
   timeoutMinutes: z.number().positive(),
   timeBudget,
+  network: RuntimeNetworkSchema.optional(),
+  env: RuntimeEnvSchema.optional(),
 });
 
 export const config = z.object({
@@ -55,6 +108,16 @@ export const config = z.object({
     coverageThreshold: z.number().min(0).max(100),
   }),
   runtime: z.discriminatedUnion("backend", [claudeCliRuntime, aiSdkRuntime]),
+  // `setup` and `diff` are `.optional()` (no default) so the inferred output
+  // type leaves them undefined when omitted — the strangler invariant
+  // requires existing `Config` literal consumers to keep compiling. Behavioural
+  // defaults are applied at consumer-time via helpers (see `getTestFilePatterns`).
+  setup: SetupSchema.optional(),
+  diff: z
+    .object({
+      testFilePatterns: z.array(z.string()).default([...LEGACY_TEST_FILE_PATTERNS]),
+    })
+    .optional(),
   safety: z.object({
     maxCyclesWithoutProgress: z.number().int().positive(),
     maxTokensPerCycle: z.number().int().positive(),
@@ -81,3 +144,20 @@ export const BACKEND_NAMES = config.shape.runtime.options.map(
 ) as readonly BackendName[];
 
 export const configJsonSchema = z.toJSONSchema(config);
+
+/**
+ * Resolve the test-file glob list for a config, preferring the new
+ * `diff.testFilePatterns` field, falling back to the legacy
+ * `boundaries.testFilePatterns`, then to {@link LEGACY_TEST_FILE_PATTERNS}.
+ *
+ * Used by Section 5+ consumers; exported now so future migrations can
+ * adopt the helper without re-touching the schema.
+ */
+export function getTestFilePatterns(c: {
+  diff?: { testFilePatterns?: string[] } | undefined;
+  boundaries?: { testFilePatterns?: string[] } | undefined;
+}): string[] {
+  return (
+    c.diff?.testFilePatterns ?? c.boundaries?.testFilePatterns ?? [...LEGACY_TEST_FILE_PATTERNS]
+  );
+}

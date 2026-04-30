@@ -46,6 +46,34 @@ exports[`config schema exports a JSON Schema snapshot 1`] = `
       ],
       "type": "object",
     },
+    "diff": {
+      "additionalProperties": false,
+      "properties": {
+        "testFilePatterns": {
+          "default": [
+            "**/*.test.ts",
+            "**/*.test.tsx",
+            "**/*.spec.ts",
+            "**/*.test.js",
+            "**/*.test.jsx",
+            "**/*.spec.js",
+            "**/*_test.py",
+            "**/test_*.py",
+            "**/tests/**",
+            "**/test/**",
+            "**/__tests__/**",
+          ],
+          "items": {
+            "type": "string",
+          },
+          "type": "array",
+        },
+      },
+      "required": [
+        "testFilePatterns",
+      ],
+      "type": "object",
+    },
     "goal": {
       "minLength": 1,
       "type": "string",
@@ -104,6 +132,29 @@ exports[`config schema exports a JSON Schema snapshot 1`] = `
               "const": "claude-cli",
               "type": "string",
             },
+            "env": {
+              "additionalProperties": false,
+              "properties": {
+                "passthrough": {
+                  "default": [],
+                  "items": {
+                    "type": "string",
+                  },
+                  "type": "array",
+                },
+              },
+              "required": [
+                "passthrough",
+              ],
+              "type": "object",
+            },
+            "network": {
+              "enum": [
+                "allow",
+                "deny",
+              ],
+              "type": "string",
+            },
             "timeBudget": {
               "additionalProperties": false,
               "properties": {
@@ -146,6 +197,22 @@ exports[`config schema exports a JSON Schema snapshot 1`] = `
               "const": "ai-sdk",
               "type": "string",
             },
+            "env": {
+              "additionalProperties": false,
+              "properties": {
+                "passthrough": {
+                  "default": [],
+                  "items": {
+                    "type": "string",
+                  },
+                  "type": "array",
+                },
+              },
+              "required": [
+                "passthrough",
+              ],
+              "type": "object",
+            },
             "maxSteps": {
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991,
@@ -153,6 +220,13 @@ exports[`config schema exports a JSON Schema snapshot 1`] = `
             },
             "model": {
               "minLength": 1,
+              "type": "string",
+            },
+            "network": {
+              "enum": [
+                "allow",
+                "deny",
+              ],
               "type": "string",
             },
             "timeBudget": {
@@ -216,6 +290,29 @@ exports[`config schema exports a JSON Schema snapshot 1`] = `
         "maxCyclesWithoutProgress",
         "maxTokensPerCycle",
         "maxTotalTokens",
+      ],
+      "type": "object",
+    },
+    "setup": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "default": "",
+          "type": "string",
+        },
+        "installedSentinel": {
+          "default": "",
+          "type": "string",
+        },
+        "markerFile": {
+          "default": "",
+          "type": "string",
+        },
+      },
+      "required": [
+        "command",
+        "markerFile",
+        "installedSentinel",
       ],
       "type": "object",
     },
