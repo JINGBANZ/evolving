@@ -117,4 +117,29 @@ describe("default prompts", () => {
       expect(content).not.toContain(`${name} must include`);
     }
   });
+
+  // The default prompts ship as static text (escaped backticks for code
+  // samples; no orchestrator-side `${var}` substitution today). This pins
+  // that invariant: if anyone introduces sloppy ad-hoc interpolation later
+  // — leaving an unresolved literal `${something}` in the file, or a stray
+  // `undefined` from a missing variable — this test fails before the
+  // corrupted prompt ever ships to a model. See spec §14: substitution
+  // happens through typed code in run-agent.ts, never through string-keyed
+  // bag interpolation in the prompt files themselves.
+  test("default prompt bodies contain no unresolved ${...} placeholders or stray 'undefined'", () => {
+    const placeholderRe = /\$\{[A-Za-z_][A-Za-z0-9_.]*\}/;
+    for (const [name, content] of Object.entries(PROMPT_FILES)) {
+      const m = content.match(placeholderRe);
+      if (m) {
+        throw new Error(
+          `${name} contains an unresolved \${...} placeholder: '${m[0]}' — ` +
+            "default prompts must be fully-rendered static text. If template " +
+            "substitution is genuinely needed, route it through a typed helper " +
+            "that throws on missing keys (see CLAUDE.md / wiki/specification.md §14).",
+        );
+      }
+      expect(content).not.toContain("undefined");
+      expect(content).not.toContain("[object Object]");
+    }
+  });
 });

@@ -169,6 +169,112 @@ describe("runAgent — system-prompt assembly", () => {
   });
 });
 
+// The shared preamble + role prompt are concatenated by `assembleSystemPrompt`
+// in run-agent.ts. There is no `${var}`-style template substitution from a
+// string-keyed bag — every preamble field is a typed property the type system
+// already requires. These tests pin that invariant: if anyone later introduces
+// ad-hoc interpolation that silently renders `undefined` (or a literal
+// `${var}`) when a key is missing, the assembled system prompt will leak the
+// failure here before it ever ships to a model.
+describe("runAgent — assembled prompt has no undefined / unresolved placeholders", () => {
+  const placeholderRe = /\$\{[A-Za-z_][A-Za-z0-9_.]*\}/;
+
+  function assertNoSubstitutionLeaks(s: string, label: string): void {
+    expect(s, `${label} contains literal 'undefined'`).not.toContain("undefined");
+    expect(s, `${label} contains '[object Object]'`).not.toContain("[object Object]");
+    const m = s.match(placeholderRe);
+    if (m) {
+      throw new Error(
+        `${label} contains unresolved placeholder '${m[0]}'. ` +
+          "Prompt assembly must never emit raw template syntax — if substitution " +
+          "is needed, route it through a typed helper that throws on missing keys.",
+      );
+    }
+  }
+
+  test("each role's assembled systemPrompt is leak-free across realistic preamble inputs", async () => {
+    // Cover a spread of realistic preamble shapes: empty-history first cycle,
+    // multi-line history with markdown, special characters in the goal, a
+    // very-long history summary. Each is a plausible production input that a
+    // sloppy interpolation would mishandle differently.
+    const cases: Array<{ goal: string; cycleNumber: number; historySummary: string }> = [
+      { goal: "Improve UX of the app", cycleNumber: 1, historySummary: "" },
+      {
+        goal: "Reduce p95 latency by 30%",
+        cycleNumber: 42,
+        historySummary: "- cycle 40: keep — added cache layer\n- cycle 41: discard — scope creep",
+      },
+      {
+        goal: 'Goal with ${tricky} ${chars} and `backticks` and "quotes"',
+        cycleNumber: 7,
+        historySummary: "(no prior cycles)",
+      },
+      {
+        goal: "X",
+        cycleNumber: 999,
+        historySummary: "line\n".repeat(100), // long but well-formed
+      },
+    ];
+
+    const validRetro = JSON.stringify({ windowSize: 20, patterns: [], suggestions: [] });
+    const validWorker = JSON.stringify({ commitHash: "abc", notes: "n" });
+    const validGate = JSON.stringify({
+      status: "keep",
+      reason: "ok",
+      simplification: false,
+      learnings: "x",
+    });
+
+    for (const c of cases) {
+      const { runtime, calls } = fakeRuntime({
+        responses: [
+          { output: validScoutTaskJson, tokensUsed: 0, durationMs: 0, status: "ok" },
+          { output: validWorker, tokensUsed: 0, durationMs: 0, status: "ok" },
+          { output: validGate, tokensUsed: 0, durationMs: 0, status: "ok" },
+          { output: validRetro, tokensUsed: 0, durationMs: 0, status: "ok" },
+        ],
+      });
+      const deps = {
+        runtime,
+        config: makeConfig({ goal: c.goal }),
+        rolePrompts,
+        toolsetPaths,
+        workingDir: "/tmp/work",
+        preamble: { cycleNumber: c.cycleNumber, historySummary: c.historySummary },
+      };
+      await runScout(deps, "scout input");
+      await runWorker(deps, "worker input");
+      await runGatekeeper(deps, "gatekeeper input");
+      await runRetrospector(deps, "retrospector input");
+
+      expect(calls).toHaveLength(4);
+      for (const call of calls) {
+        // The user-supplied goal contains literal `${tricky}` text on
+        // purpose — that's content, not a substitution failure. Strip the
+        // exact goal string before scanning for unresolved placeholders.
+        const sanitized = call.systemPrompt.split(c.goal).join("<<GOAL>>");
+        assertNoSubstitutionLeaks(sanitized, `cycle ${c.cycleNumber} systemPrompt`);
+        // Sanity: the typed preamble fields were rendered, not their names.
+        expect(call.systemPrompt).toContain(`Current cycle: ${c.cycleNumber}`);
+      }
+    }
+  });
+
+  test("empty history summary renders the explicit fallback, never 'undefined'", async () => {
+    const { runtime, calls } = fakeRuntime({
+      responses: [{ output: validScoutTaskJson, tokensUsed: 0, durationMs: 0, status: "ok" }],
+    });
+    const deps = {
+      ...baseDeps(runtime),
+      preamble: { cycleNumber: 1, historySummary: "" },
+    };
+    await runScout(deps, "x");
+    const sp = calls[0]?.systemPrompt ?? "";
+    expect(sp).toContain("(no prior cycles)");
+    expect(sp).not.toContain("undefined");
+  });
+});
+
 describe("runAgent — schema validation + retry", () => {
   test("ok path returns parsed structured output", async () => {
     const { runtime } = fakeRuntime({
