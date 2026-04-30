@@ -462,7 +462,7 @@ type CrashCause =
 
 Sentence shape per `(phase, cause.kind)`:
 - `runtime_error` on `baseline` / `test`: `"Test runner crashed with <message> — the project's own test setup is broken; a human should fix before further cycles can be judged."`
-- `runtime_error` on `worker`: tool-rejection messages (matched by regex against the message) produce `"writeFile rejected '<path>' as <reason> — respect boundaries.protectedPaths when proposing edits."`; everything else falls back to `"Worker phase crashed (<message>) — next Scout should narrow scope or try a different approach."`
+- `runtime_error` on `worker`: `"Worker phase crashed (<message>) — next Scout should narrow scope or try a different approach."` Tool rejections do not appear here — they surface to the agent as `{ isError: true }` tool results, not runtime exceptions, so the agent decides how to react. If a tool rejection ever becomes a hard crash, extend `CrashCause` with a typed `tool_violation` kind rather than re-introducing string sniffing.
 - `schema_invalid` on `scout`: `"Scout produced malformed output (<zodError>) — prompt may need a schema-reminder clause."`
 - `schema_invalid` on `gatekeeper`: `"Gatekeeper produced malformed output (<zodError>) — prompt may need tightening around GatekeeperOutput schema."`
 - `stalled` on `worker`: `"Worker phase stalled — no agent events for the inactivity threshold; the runtime aborted. Likely a stuck inference or tool-loop; next Scout should narrow scope or try a different angle."`
@@ -678,7 +678,7 @@ Cycle  Status   Duration  Tokens  Coverage  Task
 -----  -------  --------  ------  --------  --------------------------------------------
   41   keep      6m 12s    48k    78 → 79   Add regression test for empty-input parser
   42   discard   4m 33s    32k    79 → 79   Refactor auth middleware for clarity
-  43   crash     1m 02s     5k    —         (worker phase: writeFile rejected path)
+  43   crash     1m 02s     5k    —         (worker phase: agent runtime error: ECONNRESET)
   44   idle      0m 08s      3k   79        —
 ```
 

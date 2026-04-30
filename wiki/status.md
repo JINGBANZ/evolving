@@ -66,7 +66,7 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 
 ### Crash-learnings synthesizer
 
-- `src/agent-runtime/crash-learnings.ts` (`synthesizeCrashLearnings(phase, cause) → { reason, learnings }`; `CrashCause` discriminated union) — pure, deterministic classifier per spec §6 + [ADR 014](./decisions/014-typed-crash-reason.md). Returns both the machine-readable `crashReason` enum and the one-sentence `learnings` for the next Scout. Dispatch is keyed on `(phase, cause.kind)`; no string sniffing in the classifier path except as a pragmatic fallback for tool-rejection messages riding in via `runtime_error.message`. The orchestrator constructs a `CrashCause` at every throw site and writes both fields onto the crash log entry — agents can't, since the agent didn't finish.
+- `src/agent-runtime/crash-learnings.ts` (`synthesizeCrashLearnings(phase, cause) → { reason, learnings }`; `CrashCause` discriminated union) — pure, deterministic classifier per spec §6 + [ADR 014](./decisions/014-typed-crash-reason.md). Returns both the machine-readable `crashReason` enum and the one-sentence `learnings` for the next Scout. Dispatch is keyed strictly on `(phase, cause.kind)` — no string sniffing anywhere. The orchestrator constructs a `CrashCause` at every throw site and writes both fields onto the crash log entry — agents can't, since the agent didn't finish.
 
 ### Lockfile primitives
 

@@ -125,9 +125,6 @@ function schemaInvalidLearnings(phase: CrashPhase, zodError: string): string {
   }
 }
 
-const TOOL_REJECTION_RE =
-  /(writeFile|deleteFile|runCommand)\s+rejected\s+['"]?([^'"\s]+)['"]?(?:\s+as\s+(?:an?\s+)?(.+?))?(?:\s+—|\s*$)/i;
-
 function runtimeErrorLearnings(phase: CrashPhase, message: string): string {
   switch (phase) {
     case "baseline":
@@ -136,28 +133,17 @@ function runtimeErrorLearnings(phase: CrashPhase, message: string): string {
     case "scout":
       return `Scout phase failed at runtime (${summarize(message)}) — likely a transient runtime/SDK issue; expect retry on next cycle.`;
     case "worker":
-      return workerRuntimeErrorLearnings(message);
+      // Tool rejections never reach this branch — they surface to the agent
+      // as `{ isError: true }` tool results, not runtime exceptions, so the
+      // agent decides how to react. If that contract changes (a tool
+      // rejection becoming a hard crash), extend `CrashCause` with a typed
+      // `tool_violation` kind rather than re-introducing string sniffing.
+      return `Worker phase crashed (${summarize(message)}) — next Scout should narrow scope or try a different approach.`;
     case "diff-classifier":
       return `Diff classifier failed to parse the unified diff (${summarize(message)}) — likely a novel file-type; testFilePatterns or the parser needs an update.`;
     case "gatekeeper":
       return `Gatekeeper phase failed at runtime (${summarize(message)}) — likely a transient runtime/SDK issue; expect retry on next cycle.`;
   }
-}
-
-function workerRuntimeErrorLearnings(message: string): string {
-  // Tool-rejection messages can ride in via runtime errors when a tool
-  // failure cascades into a non-recoverable runtime exception. Surface
-  // the more specific learnings sentence for that shape; fall back to a
-  // generic worker-crash sentence otherwise.
-  const m = TOOL_REJECTION_RE.exec(message);
-  if (m) {
-    const [, tool, path, reason] = m;
-    if (reason) {
-      return `${tool} rejected '${path}' as ${reason} — respect boundaries.protectedPaths when proposing edits.`;
-    }
-    return `${tool} rejected '${path}' — review the tool-layer boundary that triggered the rejection before retrying.`;
-  }
-  return `Worker phase crashed (${summarize(message)}) — next Scout should narrow scope or try a different approach.`;
 }
 
 function summarize(message: string, max = 120): string {

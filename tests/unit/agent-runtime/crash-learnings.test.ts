@@ -97,31 +97,20 @@ describe("synthesizeCrashLearnings", () => {
       expect(out.learnings).toContain("Gatekeeper phase failed at runtime");
     });
 
-    test("worker tool-rejection (writeFile + protected path)", () => {
+    test("worker runtime error → generic crash sentence (no tool-rejection sniffing)", () => {
+      // Tool rejections surface as `{ isError: true }` tool results, not
+      // runtime exceptions, so this path receives only generic SDK / fs / OS
+      // errors. Even a message that *looks* like a tool rejection passes
+      // straight through — no regex extracts tool/path/reason.
       const out = synthesizeCrashLearnings("worker", {
         kind: "runtime_error",
-        message: "writeFile rejected 'src/auth/login.ts' as a protected path — respect bounds",
+        message: "writeFile rejected 'src/auth/login.ts' as a protected path",
       });
-      expect(out.learnings).toContain("writeFile rejected 'src/auth/login.ts'");
-      expect(out.learnings).toContain("as protected path —");
-      expect(out.learnings).toContain("respect boundaries.protectedPaths");
-    });
-
-    test("worker tool-rejection captures multi-word layer-1 reason", () => {
-      const out = synthesizeCrashLearnings("worker", {
-        kind: "runtime_error",
-        message: "writeFile rejected 'src/foo/.git/HEAD' as a layer-1 framework-disallowed path",
-      });
-      expect(out.learnings).toContain("as layer-1 framework-disallowed path");
-    });
-
-    test("worker tool-rejection without reason clause", () => {
-      const out = synthesizeCrashLearnings("worker", {
-        kind: "runtime_error",
-        message: "deleteFile rejected '.git/HEAD'",
-      });
-      expect(out.learnings).toContain("deleteFile rejected '.git/HEAD'");
-      expect(out.learnings).toContain("review the tool-layer boundary");
+      expect(out.reason).toBe("runtime_error");
+      expect(out.learnings).toContain("Worker phase crashed");
+      expect(out.learnings).toContain("narrow scope");
+      // The message is summarized in but no tool-specific learning is synthesized.
+      expect(out.learnings).not.toContain("respect boundaries.protectedPaths");
     });
 
     test("worker generic crash: fallback sentence with truncation", () => {

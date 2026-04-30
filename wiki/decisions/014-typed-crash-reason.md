@@ -32,7 +32,7 @@ Two problems with strings only:
 | `error`       | human — debugging        | no — message bytes |
 | `learnings`   | next Scout               | no — sentence    |
 
-The orchestrator constructs a `CrashCause` discriminated union at each throw site and passes it to `synthesizeCrashLearnings(phase, cause)`, which returns `{ reason, learnings }` together. No string sniffing in the classifier path — sniffing only survives as a pragmatic fallback for tool-rejection messages that ride in via `runtime_error.message`, since the tool layer doesn't currently surface those as a distinct cause kind.
+The orchestrator constructs a `CrashCause` discriminated union at each throw site and passes it to `synthesizeCrashLearnings(phase, cause)`, which returns `{ reason, learnings }` together. No string sniffing anywhere in the classifier path — dispatch is keyed strictly on `(phase, cause.kind)`. If a future producer (e.g. a tool rejection promoted to a hard crash) needs a more specific learning sentence, it gets a typed `CrashCause` kind, not a regex on `runtime_error.message`.
 
 ## Alternatives considered
 
