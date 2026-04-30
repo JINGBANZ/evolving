@@ -255,7 +255,9 @@ describe("runAgent — assembled prompt has no undefined / unresolved placeholde
         const sanitized = call.systemPrompt.split(c.goal).join("<<GOAL>>");
         assertNoSubstitutionLeaks(sanitized, `cycle ${c.cycleNumber} systemPrompt`);
         // Sanity: the typed preamble fields were rendered, not their names.
-        expect(call.systemPrompt).toContain(`Current cycle: ${c.cycleNumber}`);
+        // Check on `sanitized` so a goal that happens to contain the cycle
+        // digits can't make this pass vacuously.
+        expect(sanitized).toContain(`Current cycle: ${c.cycleNumber}`);
       }
     }
   });
