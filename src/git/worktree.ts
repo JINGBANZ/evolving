@@ -62,6 +62,7 @@ const BARE_REPO_PLANT_NAMES = new Set([
   "objects",
   "refs",
   "packed-refs",
+  "index",
   "config",
   "description",
   "info",

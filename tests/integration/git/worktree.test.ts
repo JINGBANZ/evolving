@@ -207,6 +207,20 @@ describe("scrubBareRepoPlants", () => {
     });
   });
 
+  test("throws BareRepoPlantError on a planted index file at worktree root", async () => {
+    await withTempGitRepo(commitInitial, async (repo) => {
+      const { worktreeRoot } = await addWorktree({
+        repoRoot: repo,
+        runId: "plant2b",
+        baseBranch: "main",
+      });
+      writeFileSync(join(worktreeRoot, "index"), "DIRC\x00\x00\x00\x02");
+      await expect(scrubBareRepoPlants(worktreeRoot, "plant2b")).rejects.toBeInstanceOf(
+        BareRepoPlantError,
+      );
+    });
+  });
+
   test("throws BareRepoPlantError on a top-level symlink pointing outside the worktree", async () => {
     await withTempGitRepo(commitInitial, async (repo) => {
       const { worktreeRoot } = await addWorktree({
