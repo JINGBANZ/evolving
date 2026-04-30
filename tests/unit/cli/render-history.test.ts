@@ -98,6 +98,7 @@ function crash(args: {
     tokens: tokens(args.tokens ?? 1000),
     task: args.task ?? null,
     phase: args.phase,
+    crashReason: "runtime_error",
     error: args.error,
     learnings: "",
     tests: args.baselineCov !== undefined ? { baseline: snap(args.baselineCov) } : undefined,

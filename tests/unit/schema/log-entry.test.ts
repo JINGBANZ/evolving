@@ -102,6 +102,7 @@ describe("CrashEntry", () => {
       status: "crash" as const,
       task: null,
       phase,
+      crashReason: "runtime_error" as const,
       error: "boom",
     };
     expect(cycleEntry.safeParse(entry).success).toBe(true);
@@ -113,6 +114,48 @@ describe("CrashEntry", () => {
       status: "crash" as const,
       task: null,
       phase: "teardown",
+      crashReason: "runtime_error" as const,
+      error: "boom",
+    };
+    expect(cycleEntry.safeParse(entry).success).toBe(false);
+  });
+
+  test.each([
+    "stalled",
+    "timed_out",
+    "token_budget_exhausted",
+    "schema_invalid",
+    "runtime_error",
+  ] as const)("accepts crashReason=%s", (crashReason) => {
+    const entry = {
+      ...baseCommon,
+      status: "crash" as const,
+      task: null,
+      phase: "worker" as const,
+      crashReason,
+      error: "boom",
+    };
+    expect(cycleEntry.safeParse(entry).success).toBe(true);
+  });
+
+  test("rejects unknown crashReason", () => {
+    const entry = {
+      ...baseCommon,
+      status: "crash" as const,
+      task: null,
+      phase: "worker" as const,
+      crashReason: "made-up",
+      error: "boom",
+    };
+    expect(cycleEntry.safeParse(entry).success).toBe(false);
+  });
+
+  test("requires crashReason field", () => {
+    const entry = {
+      ...baseCommon,
+      status: "crash" as const,
+      task: null,
+      phase: "worker" as const,
       error: "boom",
     };
     expect(cycleEntry.safeParse(entry).success).toBe(false);
@@ -124,6 +167,7 @@ describe("CrashEntry", () => {
       status: "crash" as const,
       task: null,
       phase: "scout" as const,
+      crashReason: "schema_invalid" as const,
       error: "schema fail",
     };
     expect(cycleEntry.safeParse(entry).success).toBe(true);

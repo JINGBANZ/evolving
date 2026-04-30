@@ -58,6 +58,7 @@ function crash(cycle: number, error: string, learnings: string): CycleEntry {
     timestamp: ts(cycle),
     task: null,
     phase: "worker",
+    crashReason: "runtime_error",
     error,
     learnings,
   };
@@ -187,6 +188,7 @@ describe("summarizeHistory", () => {
         timestamp: ts(1),
         task: null,
         phase: "scout",
+        crashReason: "schema_invalid",
         error: "schema mismatch",
         learnings: "next time validate input",
       },

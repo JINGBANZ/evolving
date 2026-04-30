@@ -89,7 +89,7 @@ export type RunAgentResult<TOutput> =
   | {
       kind: "runtime-failed";
       rawOutput: string;
-      runtimeStatus: "timeout" | "error";
+      runtimeStatus: "stalled" | "timeout" | "error";
       tokensUsed: number;
       durationMs: number;
       /**
@@ -203,7 +203,7 @@ export async function runAgent<TOutput>(
     return {
       kind: "runtime-failed",
       rawOutput: retry.output,
-      runtimeStatus: retry.status === "timeout" ? "timeout" : "error",
+      runtimeStatus: mapRuntimeStatus(retry.status),
       tokensUsed: totalTokens,
       durationMs: totalDuration,
       previousSchemaError: firstParse.error,
@@ -332,8 +332,16 @@ function runtimeFailed<TOutput>(r: RuntimeResult): RunAgentResult<TOutput> {
   return {
     kind: "runtime-failed",
     rawOutput: r.output,
-    runtimeStatus: r.status === "timeout" ? "timeout" : "error",
+    runtimeStatus: mapRuntimeStatus(r.status),
     tokensUsed: r.tokensUsed,
     durationMs: r.durationMs,
   };
+}
+
+function mapRuntimeStatus(
+  status: "ok" | "stalled" | "timeout" | "error",
+): "stalled" | "timeout" | "error" {
+  if (status === "stalled") return "stalled";
+  if (status === "timeout") return "timeout";
+  return "error";
 }

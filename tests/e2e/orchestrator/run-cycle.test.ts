@@ -373,6 +373,7 @@ exit 2
         expect(result.status).toBe("crash");
         if (result.status === "crash") {
           expect(result.phase).toBe("baseline");
+          expect(result.crashReason).toBe("runtime_error");
           expect(result.error).toContain("test runner exploded");
           expect(result.learnings).toContain("test setup is broken");
         }
@@ -388,6 +389,7 @@ exit 2
       expect(result.status).toBe("crash");
       if (result.status === "crash") {
         expect(result.phase).toBe("scout");
+        expect(result.crashReason).toBe("timed_out");
         expect(result.error).toContain("timed out");
       }
     });
@@ -443,6 +445,7 @@ exit 2
       expect(after).toBe(before);
       if (result.status === "crash") {
         expect(result.phase).toBe("worker");
+        expect(result.crashReason).toBe("schema_invalid");
         expect(result.error).toContain("schema validation");
         expect(result.error).toContain("not valid"); // raw-output excerpt
       }
@@ -497,6 +500,7 @@ exit 2
       expect(after).toBe(before); // orphan Worker commit must be gone
       if (result.status === "crash") {
         expect(result.phase).toBe("worker");
+        expect(result.crashReason).toBe("token_budget_exhausted");
         expect(result.error).toContain("token budget");
       }
     });
@@ -547,6 +551,61 @@ exit 2
       expect(after).toBe(before);
       if (result.status === "crash") {
         expect(result.phase).toBe("gatekeeper");
+        expect(result.crashReason).toBe("timed_out");
+      }
+    });
+  });
+
+  test("Scout runtime status:stalled → crashReason: stalled", async () => {
+    await withCycleRepo({}, async (cwd) => {
+      const runtime: AgentRuntime = {
+        async run() {
+          return { output: "", tokensUsed: 0, durationMs: 25, status: "stalled" };
+        },
+      };
+      const result = await runCycle(baseDeps(cwd, runtime));
+      expect(result.status).toBe("crash");
+      if (result.status === "crash") {
+        expect(result.phase).toBe("scout");
+        expect(result.crashReason).toBe("stalled");
+        expect(result.error).toContain("stalled");
+        expect(result.learnings).toContain("Scout phase stalled");
+      }
+    });
+  });
+
+  test("Scout runtime status:error → crashReason: runtime_error", async () => {
+    await withCycleRepo({}, async (cwd) => {
+      const runtime: AgentRuntime = {
+        async run() {
+          return { output: "boom", tokensUsed: 0, durationMs: 25, status: "error" };
+        },
+      };
+      const result = await runCycle(baseDeps(cwd, runtime));
+      expect(result.status).toBe("crash");
+      if (result.status === "crash") {
+        expect(result.phase).toBe("scout");
+        expect(result.crashReason).toBe("runtime_error");
+        expect(result.error).toContain("agent runtime error");
+      }
+    });
+  });
+
+  test("Catch-all: runtime that throws unexpectedly → crashReason: runtime_error", async () => {
+    await withCycleRepo({}, async (cwd) => {
+      const runtime: AgentRuntime = {
+        async run() {
+          throw new Error("unexpected runtime explosion");
+        },
+      };
+      const result = await runCycle(baseDeps(cwd, runtime));
+      expect(result.status).toBe("crash");
+      if (result.status === "crash") {
+        // First runtime call is Scout; the throw propagates through runAgent
+        // and lands in runCycle's outer catch.
+        expect(result.phase).toBe("scout");
+        expect(result.crashReason).toBe("runtime_error");
+        expect(result.error).toContain("unexpected runtime explosion");
       }
     });
   });
@@ -578,6 +637,7 @@ describe("runCycle — token budget", () => {
       expect(result.status).toBe("crash");
       if (result.status === "crash") {
         expect(result.phase).toBe("scout");
+        expect(result.crashReason).toBe("token_budget_exhausted");
         expect(result.error).toContain("token budget");
       }
     });

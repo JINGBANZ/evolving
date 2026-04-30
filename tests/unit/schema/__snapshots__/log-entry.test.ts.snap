@@ -508,6 +508,16 @@ exports[`CycleEntry invariants exports a JSON Schema snapshot 1`] = `
     {
       "additionalProperties": false,
       "properties": {
+        "crashReason": {
+          "enum": [
+            "stalled",
+            "timed_out",
+            "token_budget_exhausted",
+            "schema_invalid",
+            "runtime_error",
+          ],
+          "type": "string",
+        },
         "cycle": {
           "maximum": 9007199254740991,
           "minimum": 0,
@@ -703,6 +713,7 @@ exports[`CycleEntry invariants exports a JSON Schema snapshot 1`] = `
         "status",
         "task",
         "phase",
+        "crashReason",
         "error",
       ],
       "type": "object",

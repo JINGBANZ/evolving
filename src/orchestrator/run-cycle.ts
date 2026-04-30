@@ -29,7 +29,7 @@
  * `phase` set to whichever phase just put it over the line.
  */
 
-import { synthesizeCrashLearnings } from "../agent-runtime/crash-learnings.js";
+import { type CrashCause, synthesizeCrashLearnings } from "../agent-runtime/crash-learnings.js";
 import { summarizeHistory } from "../agent-runtime/history.js";
 import {
   type RunAgentBase,
@@ -95,7 +95,16 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     checkpoint = await getCurrentCommitHash(deps.cwd);
   } catch (err) {
     // Pre-checkpoint failure — nothing to reset, no tests captured.
-    return crashEntry(deps, phase, err, startedAt, tokenTotals, null, undefined, undefined);
+    return crashEntryFromException(
+      deps,
+      phase,
+      err,
+      startedAt,
+      tokenTotals,
+      null,
+      undefined,
+      undefined,
+    );
   }
 
   try {
@@ -106,7 +115,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       return crashEntry(
         deps,
         "baseline",
-        new Error(summarize(baseline.raw)),
+        { kind: "runtime_error", message: summarize(baseline.raw) },
         startedAt,
         tokenTotals,
         null,
@@ -153,7 +162,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       return crashEntry(
         deps,
         "scout",
-        new Error("token budget exceeded after Scout phase"),
+        { kind: "token_budget_exhausted" },
         startedAt,
         tokenTotals,
         task,
@@ -191,7 +200,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       return crashEntry(
         deps,
         "worker",
-        new Error("token budget exceeded after Worker phase"),
+        { kind: "token_budget_exhausted" },
         startedAt,
         tokenTotals,
         task,
@@ -260,7 +269,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       return crashEntry(
         deps,
         "gatekeeper",
-        new Error("token budget exceeded after Gatekeeper phase"),
+        { kind: "token_budget_exhausted" },
         startedAt,
         tokenTotals,
         task,
@@ -301,7 +310,16 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     // Catch-all: any unexpected exception during the loop. Reset so the
     // working tree is clean before the next cycle, then log the crash.
     await safeReset(deps.cwd, checkpoint);
-    return crashEntry(deps, phase, err, startedAt, tokenTotals, task, baselineSnap, postWorkSnap);
+    return crashEntryFromException(
+      deps,
+      phase,
+      err,
+      startedAt,
+      tokenTotals,
+      task,
+      baselineSnap,
+      postWorkSnap,
+    );
   }
 }
 
@@ -543,6 +561,33 @@ function idleEntryOf(
 function crashEntry(
   deps: CycleDeps,
   phase: CrashEntry["phase"],
+  cause: CrashCause,
+  startedAt: number,
+  tokenTotals: { scout: number; worker: number; gatekeeper: number },
+  task: string | null,
+  baselineSnap: TestSnapshot | undefined,
+  postWorkSnap: TestSnapshot | undefined,
+): CrashEntry {
+  const { reason, learnings } = synthesizeCrashLearnings(phase, cause);
+  return {
+    ...commonFields(deps, { startedAt, tokenTotals, baselineSnap, postWorkSnap }),
+    status: "crash",
+    task,
+    phase,
+    crashReason: reason,
+    error: causeToErrorMessage(cause, phase),
+    learnings,
+  };
+}
+
+/**
+ * Wraps a raw thrown exception into a `runtime_error` cause and builds a
+ * crash entry. Used at the two `catch` sites that bubble up unstructured
+ * `unknown` values; structured throw points use {@link crashEntry} directly.
+ */
+function crashEntryFromException(
+  deps: CycleDeps,
+  phase: CrashEntry["phase"],
   err: unknown,
   startedAt: number,
   tokenTotals: { scout: number; worker: number; gatekeeper: number },
@@ -551,14 +596,8 @@ function crashEntry(
   postWorkSnap: TestSnapshot | undefined,
 ): CrashEntry {
   const message = err instanceof Error ? err.message : String(err);
-  return {
-    ...commonFields(deps, { startedAt, tokenTotals, baselineSnap, postWorkSnap }),
-    status: "crash",
-    task,
-    phase,
-    error: message || `crashed in ${phase}`,
-    learnings: synthesizeCrashLearnings(phase, message),
-  };
+  const cause: CrashCause = { kind: "runtime_error", message };
+  return crashEntry(deps, phase, cause, startedAt, tokenTotals, task, baselineSnap, postWorkSnap);
 }
 
 /**
@@ -574,7 +613,7 @@ async function crashFromAgent(
     | {
         kind: "runtime-failed";
         rawOutput: string;
-        runtimeStatus: "timeout" | "error";
+        runtimeStatus: "stalled" | "timeout" | "error";
         previousSchemaError?: string;
       },
   startedAt: number,
@@ -585,29 +624,60 @@ async function crashFromAgent(
   cleanup?: () => Promise<void>,
 ): Promise<CrashEntry> {
   if (cleanup) await safeRun(cleanup);
-  let errorMessage: string;
+  const cause: CrashCause = agentResultToCause(result);
+  return crashEntry(deps, phase, cause, startedAt, tokenTotals, task, baselineSnap, postWorkSnap);
+}
+
+function agentResultToCause(
+  result:
+    | { kind: "schema-failed"; rawOutput: string; zodError: string }
+    | {
+        kind: "runtime-failed";
+        rawOutput: string;
+        runtimeStatus: "stalled" | "timeout" | "error";
+        previousSchemaError?: string;
+      },
+): CrashCause {
   if (result.kind === "schema-failed") {
-    // Surface a short excerpt of the bad output so the Retrospector can
-    // cluster on actual bytes, not just the abstract Zod error string.
-    errorMessage = `agent output failed schema validation: ${result.zodError} | output excerpt: ${summarize(result.rawOutput, 200)}`;
-  } else if (result.runtimeStatus === "timeout") {
-    errorMessage = "agent runtime timed out";
-  } else {
-    const prefix = result.previousSchemaError
-      ? `prior schema error: ${result.previousSchemaError}; then runtime error: `
-      : "agent runtime error: ";
-    errorMessage = `${prefix}${result.rawOutput || "(no diagnostic)"}`;
+    return {
+      kind: "schema_invalid",
+      rawOutput: result.rawOutput,
+      zodError: result.zodError,
+    };
   }
-  return crashEntry(
-    deps,
-    phase,
-    new Error(errorMessage),
-    startedAt,
-    tokenTotals,
-    task,
-    baselineSnap,
-    postWorkSnap,
-  );
+  if (result.runtimeStatus === "stalled") {
+    return { kind: "stalled" };
+  }
+  if (result.runtimeStatus === "timeout") {
+    return { kind: "timed_out" };
+  }
+  // The "agent runtime error: " prefix is a stable contract — readers
+  // (e.g. the Retrospector when it skims `error` strings) should not try
+  // to cluster on this prefix; cluster on `crashReason` instead.
+  const prefix = result.previousSchemaError
+    ? `prior schema error: ${result.previousSchemaError}; then runtime error: `
+    : "agent runtime error: ";
+  return {
+    kind: "runtime_error",
+    message: `${prefix}${result.rawOutput || "(no diagnostic)"}`,
+  };
+}
+
+function causeToErrorMessage(cause: CrashCause, phase: CrashEntry["phase"]): string {
+  switch (cause.kind) {
+    case "stalled":
+      return "agent runtime stalled (event-stream inactivity)";
+    case "timed_out":
+      return "agent runtime timed out";
+    case "token_budget_exhausted":
+      return `token budget exceeded after ${phase} phase`;
+    case "schema_invalid":
+      // Surface a short excerpt of the bad output so the Retrospector can
+      // cluster on actual bytes, not just the abstract Zod error string.
+      return `agent output failed schema validation: ${cause.zodError} | output excerpt: ${summarize(cause.rawOutput, 200)}`;
+    case "runtime_error":
+      return cause.message || `crashed in ${phase}`;
+  }
 }
 
 async function safeReset(cwd: string, checkpoint: string): Promise<void> {

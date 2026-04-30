@@ -47,8 +47,29 @@ export interface AgentResult {
   tokensUsed: number;
   /** Wall-clock duration of the run, in milliseconds. */
   durationMs: number;
-  status: "ok" | "timeout" | "error";
+  /**
+   * - `ok` — the agent produced a structured result.
+   * - `stalled` — the runtime detected event-stream inactivity past
+   *   {@link STALL_TIMEOUT_MS} and aborted. Currently produced by the
+   *   `claude-cli` backend only; `ai-sdk` calls `generateText` which has
+   *   no intermediate event channel. Distinct from `timeout` so the
+   *   orchestrator can distinguish "agent stopped emitting events" from
+   *   "wall-clock budget elapsed regardless of activity."
+   * - `timeout` — the wall-clock budget timer fired.
+   * - `error` — anything else (SDK error, non-stop finishReason, etc.).
+   */
+  status: "ok" | "stalled" | "timeout" | "error";
 }
+
+/**
+ * Default event-stream inactivity threshold for stall detection. Two
+ * minutes is short enough to catch real stalls before a 9-minute Worker
+ * wall-clock budget burns out, and long enough that a slow tool call
+ * (e.g. a project test suite spinning up) does not trip a false alarm.
+ * The `claude-cli` backend tracks the timestamp of every message in the
+ * SDK's stream and aborts if the gap exceeds this value.
+ */
+export const STALL_TIMEOUT_MS = 120_000;
 
 export interface AgentRunOptions {
   systemPrompt: string;
@@ -73,30 +94,57 @@ export type QueryFn = (params: { prompt: string; options?: Options }) => Query;
 export interface ClaudeCliRuntimeOptions {
   /** Override the SDK's `query()` for tests. */
   queryFn?: QueryFn;
+  /**
+   * Override the event-stream inactivity threshold for stall detection.
+   * Defaults to {@link STALL_TIMEOUT_MS}. Tests pass small values to
+   * exercise the stall path without waiting two real minutes.
+   */
+  stallTimeoutMs?: number;
 }
 
 export function createClaudeCliRuntime(opts: ClaudeCliRuntimeOptions = {}): AgentRuntime {
   const queryFn = opts.queryFn ?? sdkQuery;
-  return { run: (run) => runOnce(queryFn, run) };
+  const stallTimeoutMs = opts.stallTimeoutMs ?? STALL_TIMEOUT_MS;
+  return { run: (run) => runOnce(queryFn, stallTimeoutMs, run) };
 }
 
-async function runOnce(queryFn: QueryFn, run: AgentRunOptions): Promise<AgentResult> {
+async function runOnce(
+  queryFn: QueryFn,
+  stallTimeoutMs: number,
+  run: AgentRunOptions,
+): Promise<AgentResult> {
   const ctx: ToolContext = { cwd: run.workingDir };
   const mcpServer = buildEvolvingMcpServer(run.tools, ctx);
   const allowedTools = run.tools.map((t) => mcpToolName(t.name));
 
   const abortController = new AbortController();
   const startedAt = Date.now();
-  // `completed` short-circuits the timer callback so a queued-but-not-yet-fired
-  // timer cannot clobber a successful run after the for-await loop returned.
-  // `timedOut` is set only when the timer actually fires before completion.
+  // `completed` short-circuits both timers so a queued-but-not-yet-fired
+  // callback cannot clobber a successful run after the for-await loop
+  // returned. `timedOut` and `stalled` are set only when the matching
+  // tripwire fires before completion.
   let completed = false;
   let timedOut = false;
+  let stalled = false;
+  let lastEventAt = Date.now();
   const timer = setTimeout(() => {
     if (completed) return;
     timedOut = true;
     abortController.abort();
   }, run.timeoutMs);
+  // Stall detection: poll at half the inactivity threshold so a real
+  // stall is caught within `stallTimeoutMs * 1.5` worst-case. Resets
+  // implicitly on every message in the for-await loop below.
+  const stallChecker = setInterval(
+    () => {
+      if (completed) return;
+      if (Date.now() - lastEventAt > stallTimeoutMs) {
+        stalled = true;
+        abortController.abort();
+      }
+    },
+    Math.max(1, Math.floor(stallTimeoutMs / 2)),
+  );
 
   const options: Options = {
     abortController,
@@ -112,6 +160,7 @@ async function runOnce(queryFn: QueryFn, run: AgentRunOptions): Promise<AgentRes
   try {
     const stream = queryFn({ prompt: run.input, options });
     for await (const message of stream) {
+      lastEventAt = Date.now();
       if (isResultMessage(message)) result = message;
     }
   } catch (err) {
@@ -119,7 +168,17 @@ async function runOnce(queryFn: QueryFn, run: AgentRunOptions): Promise<AgentRes
   }
   completed = true;
   clearTimeout(timer);
+  clearInterval(stallChecker);
 
+  // Stall is checked before timeout: both flags can be set in a tight
+  // race, but stall is the more specific signal — "agent stopped emitting
+  // events" is more actionable than "wall-clock elapsed." In real cycles
+  // the wall-clock budget (`run.timeoutMs`) is always larger than
+  // `stallTimeoutMs * 1.5`, so the race only surfaces in tests that pass
+  // small overrides.
+  if (stalled) {
+    return { output: "", tokensUsed: 0, durationMs: Date.now() - startedAt, status: "stalled" };
+  }
   if (timedOut) {
     return { output: "", tokensUsed: 0, durationMs: Date.now() - startedAt, status: "timeout" };
   }

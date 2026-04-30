@@ -131,6 +131,7 @@ describe("appendCycleEntry", () => {
         timestamp: new Date(2026, 0, 1).toISOString(),
         task: null,
         phase: "worker",
+        crashReason: "runtime_error",
         error: "boom",
       };
       await appendCycleEntry(logPath, crash);

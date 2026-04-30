@@ -65,3 +65,4 @@ When a decision is reversed, write a new ADR that supersedes the old one. Update
 - [011 — `.git/` mutation block matches any path segment, not just the top level](./011-git-segment-rejection-at-any-depth.md)
 - [012 — Metric commands cannot be shell pipelines; user-config `loc` is not a thing](./012-no-compound-metric-commands.md)
 - [013 — The `ai-sdk` runtime backend uses Vercel AI SDK in-process, not a subagent CLI](./013-ai-sdk-runtime.md)
+- [014 — Typed `crashReason` taxonomy alongside human `error` and `learnings`](./014-typed-crash-reason.md)

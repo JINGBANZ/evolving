@@ -59,13 +59,14 @@ Tools live under `src/tool/*.ts`. Each module exports a `Tool<TInput>`: `{ name,
 
 ### Tripwires
 
-Three mechanisms can terminate a phase:
+Four mechanisms can terminate a phase:
 
-- **Per-phase wall-clock budget** — `runtime.timeBudget.<phase>` from config (see [specification.md §7](./specification.md#7-time-budget-allocation-defaults)). The runtime owns this — it sets a `setTimeout` that aborts the `AbortController` passed to `query()`, the SDK tears down the subprocess, and the runtime returns `status: "timeout"`. The orchestrator translates that into a `crash` cycle with `phase: <name>`.
-- **Cumulative token cap** — `safety.maxTokensPerCycle`. Evaluated after each phase returns. If the running total exceeds the cap, the cycle resolves as `crash`.
+- **Per-phase wall-clock budget** — `runtime.timeBudget.<phase>` from config (see [specification.md §7](./specification.md#7-time-budget-allocation-defaults)). The runtime owns this — it sets a `setTimeout` that aborts the `AbortController` passed to `query()`, the SDK tears down the subprocess, and the runtime returns `status: "timeout"`. The orchestrator translates that into a `crash` cycle with `phase: <name>` and `crashReason: timed_out`.
+- **Event-stream stall detection** — the runtime tracks the timestamp of the last message it observed in the SDK's stream and aborts when the gap exceeds `STALL_TIMEOUT_MS` (default 120s, defined in `src/agent-runtime/runtime.ts`). Distinct from the wall-clock budget: stall fires when the agent stops emitting *any* events (a hung inference, a stuck tool call, a gateway-side hang); wall-clock fires when the budget elapses regardless of activity. Returns `status: "stalled"`, surfaced as `crashReason: stalled`. A constructor-time override (`stallTimeoutMs`) exists for tests; live config does not currently expose it.
+- **Cumulative token cap** — `safety.maxTokensPerCycle`. Evaluated after each phase returns. If the running total exceeds the cap, the cycle resolves as `crash` with `crashReason: token_budget_exhausted`.
 - **Whole-cycle timeout** — `runtime.timeoutMinutes`. The outer cap; kills anything still running when the cycle exceeds it.
 
-V1 does not inspect streaming tool-call events and does not run a per-turn loop detector. A Worker stuck in a tight loop burns its full wall-clock budget before the orchestrator notices. See [decisions/007](./decisions/007-defer-streaming-and-loop-detector.md) for the reasoning and the revival criterion.
+V1 does not inspect streaming tool-call events for content (only their arrival timestamps for stall detection) and does not run a per-turn loop detector. A Worker stuck in a tight loop will trip the stall tripwire only if the loop also stops emitting events; an active loop emitting messages every few seconds burns its wall-clock budget instead. See [decisions/007](./decisions/007-defer-streaming-and-loop-detector.md) for the deeper streaming/loop-detector deferral.
 
 ## Backend: `ai-sdk`
 
@@ -103,6 +104,8 @@ Tools are the same `Tool<T>` instances the `claude-cli` backend uses. `buildAiSd
 - Any other `finishReason` (`tool-calls` from step-cap exhaustion, `length` from truncated output, `error`, etc.) → `status: "error"` with `output: "agent ended with finishReason=<reason>: <text>"`. The diagnostic shape parallels the `claude-cli` backend's `errorOutputOf` so crash-learnings consumes a uniform format.
 - `abortSignal` aborted by the timeout timer → `status: "timeout"`.
 - `generateText` itself throwing (auth, network) → `status: "error"` with the error message as output.
+
+Stall detection is **not** implemented for this backend. AI SDK's `generateText` is a single Promise resolution with no intermediate event channel; mid-call inactivity is not observable without switching to `streamText`. A hung provider request thus surfaces as a wall-clock `timeout` rather than a `stalled` signal. If stall granularity becomes important here, the path is `generateText` → `streamText` plus a chunk-arrival timestamp — same shape as the `claude-cli` backend tracks today.
 
 ### Token accounting
 

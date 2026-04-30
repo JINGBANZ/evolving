@@ -73,12 +73,22 @@ export const discardEntry = z
   .strict();
 export type DiscardEntry = z.infer<typeof discardEntry>;
 
+export const crashReason = z.enum([
+  "stalled",
+  "timed_out",
+  "token_budget_exhausted",
+  "schema_invalid",
+  "runtime_error",
+]);
+export type CrashReason = z.infer<typeof crashReason>;
+
 export const crashEntry = z
   .object({
     ...baseFields,
     status: z.literal("crash"),
     task: z.string().min(1).nullable(),
     phase: z.enum(["baseline", "scout", "worker", "test", "diff-classifier", "gatekeeper"]),
+    crashReason,
     error: z.string().min(1),
   })
   .strict();

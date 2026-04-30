@@ -269,3 +269,55 @@ describe("createClaudeCliRuntime — timeout", () => {
     expect(captured.controller?.signal.aborted).toBe(true);
   });
 });
+
+describe("createClaudeCliRuntime — stall detection", () => {
+  test("event-stream inactivity past stallTimeoutMs maps to status: stalled", async () => {
+    const captured: { controller: AbortController | null } = { controller: null };
+    const fn: QueryFn = ((params: {
+      prompt: string;
+      options?: { abortController?: AbortController };
+    }) => {
+      captured.controller = params.options?.abortController ?? null;
+      const ctrl = captured.controller;
+      if (!ctrl) throw new Error("expected AbortController in options");
+      return hangingStream(ctrl) as never;
+      // biome-ignore lint/suspicious/noExplicitAny: test seam
+    }) as any;
+    // stallTimeoutMs=40 < timeoutMs=2000 — the stall checker should fire
+    // first and we want `status: "stalled"`, not `timeout`.
+    const runtime = createClaudeCliRuntime({ queryFn: fn, stallTimeoutMs: 40 });
+    const start = Date.now();
+    const result = await runtime.run(baseOpts({ timeoutMs: 2_000 }));
+    const elapsed = Date.now() - start;
+
+    expect(result.status).toBe("stalled");
+    expect(result.output).toBe("");
+    expect(result.tokensUsed).toBe(0);
+    // Caught well before the wall-clock timer would have fired.
+    expect(elapsed).toBeLessThan(1_000);
+    expect(captured.controller?.signal.aborted).toBe(true);
+  });
+
+  test("a stream that keeps emitting messages does not trip the stall checker", async () => {
+    // Stream emits one non-result every 15ms across 90ms total, then a result.
+    // With stallTimeoutMs=50, no inactivity gap exceeds the threshold.
+    async function* heartbeatStream(): AsyncGenerator<unknown> {
+      for (let i = 0; i < 6; i++) {
+        await new Promise((r) => setTimeout(r, 15));
+        yield { type: "system" } as const;
+      }
+      yield {
+        type: "result",
+        subtype: "success",
+        result: "answer",
+        usage: makeUsage({ input: 1, output: 1 }),
+      } as const;
+    }
+    const { fn } = fakeQuery(() => heartbeatStream());
+    const runtime = createClaudeCliRuntime({ queryFn: fn, stallTimeoutMs: 50 });
+    const result = await runtime.run(baseOpts({ timeoutMs: 2_000 }));
+
+    expect(result.status).toBe("ok");
+    expect(result.output).toBe("answer");
+  });
+});

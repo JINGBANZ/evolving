@@ -120,7 +120,10 @@ interface AgentResult {
   output: string
   tokensUsed: number
   durationMs: number
-  status: "ok" | "timeout" | "error"
+  status: "ok" | "stalled" | "timeout" | "error"
+  // stalled: runtime detected event-stream inactivity past its threshold and aborted.
+  //          Distinct from timeout: stall = "agent stopped emitting events";
+  //          timeout = "wall-clock budget elapsed regardless of activity."
 }
 ```
 
@@ -286,8 +289,20 @@ interface CrashEntry extends CycleEntryBase {
   status: "crash"
   task: string | null          // null if crash happened before Scout produced a task
   phase: "baseline" | "scout" | "worker" | "test" | "diff-classifier" | "gatekeeper"
-  error: string
+  crashReason: CrashReason     // machine-readable taxonomy — see decisions/014-typed-crash-reason.md
+  error: string                // human-readable detail; useful for debugging, not for clustering
 }
+
+// Distinct terminal reasons matter for the Retrospector — clustering by
+// `crashReason` separates "agent prompts are confusing" (schema_invalid)
+// from "the gateway flaked again" (runtime_error) without re-parsing
+// `error` strings.
+type CrashReason =
+  | "stalled"                 // runtime detected event-stream inactivity past its threshold; aborted
+  | "timed_out"               // runtime fired its abort timer (wall-clock budget elapsed)
+  | "token_budget_exhausted"  // safety.maxTokensPerCycle crossed after a phase returned
+  | "schema_invalid"          // agent's structured output failed Zod validation even after retry
+  | "runtime_error"           // anything else: SDK error, baseline-test exit non-zero, gateway flake, unexpected exception
 
 interface IdleEntry extends CycleEntryBase {
   status: "idle"
@@ -416,14 +431,28 @@ async function runCycle(config: Config, history: CycleEntry[]): Promise<void> {
 
 **`gitResetTo(checkpoint)` scope.** Implemented as `git reset --hard <checkpoint>` — restores all tracked files to the checkpoint state. It **must not** call `git clean -fd` or any variant that removes untracked files. Rationale: the user's own uncommitted work (editor tabs, scratch notes, local configs) lives outside evolving's tracked paths; a cycle's failure must not destroy it. Tracked-file reversion is sufficient because the Worker's writes are all to tracked paths (enforced by `writeFile` + the path-scoped commit above). The lockfile, log, and anything under `.evolving/` that's gitignored also survives unchanged.
 
-**`synthesizeCrashLearnings(phase, error)`.** Deterministic sentence generator keyed on `phase` and error shape. One sentence, short, specific, actionable. See [decisions/003](./decisions/003-unified-learnings-field.md).
+**`synthesizeCrashLearnings(phase, cause)`.** Deterministic classifier keyed on `phase` and a structured `CrashCause` discriminated union. Returns both the machine-readable `reason: CrashReason` and a one-sentence human `learnings` string. See [decisions/003](./decisions/003-unified-learnings-field.md) for the learnings field, [decisions/014](./decisions/014-typed-crash-reason.md) for the reason taxonomy.
 
-Shape per phase:
-- `baseline` / `test`: `"Test runner crashed with <error summary> — the project's own test setup is broken; a human should fix before further cycles can be judged."`
-- `scout`: `"Scout produced malformed output (<error>) — prompt may need a schema-reminder clause."`
-- `worker`: `"Worker phase <timed out | exceeded token budget> — task was likely too large or stuck; next Scout should narrow scope."` Or for tool-layer rejections: `"writeFile rejected '<path>' as a protected path — respect boundaries.protectedPaths when proposing edits."`
-- `diff-classifier`: `"Diff classifier failed to parse the unified diff (<error>) — likely a novel file-type; testFilePatterns or the parser needs an update."`
-- `gatekeeper`: `"Gatekeeper produced malformed output (<error>) — prompt may need tightening around GatekeeperOutput schema."`
+`CrashCause` shape (constructed at every orchestrator throw site):
+
+```typescript
+type CrashCause =
+  | { kind: "stalled" }
+  | { kind: "timed_out" }
+  | { kind: "token_budget_exhausted" }
+  | { kind: "schema_invalid"; rawOutput: string; zodError: string }
+  | { kind: "runtime_error"; message: string }
+```
+
+Sentence shape per `(phase, cause.kind)`:
+- `runtime_error` on `baseline` / `test`: `"Test runner crashed with <message> — the project's own test setup is broken; a human should fix before further cycles can be judged."`
+- `runtime_error` on `worker`: tool-rejection messages (matched by regex against the message) produce `"writeFile rejected '<path>' as <reason> — respect boundaries.protectedPaths when proposing edits."`; everything else falls back to `"Worker phase crashed (<message>) — next Scout should narrow scope or try a different approach."`
+- `schema_invalid` on `scout`: `"Scout produced malformed output (<zodError>) — prompt may need a schema-reminder clause."`
+- `schema_invalid` on `gatekeeper`: `"Gatekeeper produced malformed output (<zodError>) — prompt may need tightening around GatekeeperOutput schema."`
+- `stalled` on `worker`: `"Worker phase stalled — no agent events for the inactivity threshold; the runtime aborted. Likely a stuck inference or tool-loop; next Scout should narrow scope or try a different angle."`
+- `timed_out` on `worker`: `"Worker phase timed out — task was likely too large or stuck; next Scout should narrow scope."`
+- `token_budget_exhausted` on `worker`: `"Worker phase exceeded token budget — task was likely too large or stuck; next Scout should narrow scope."`
+- `runtime_error` on `diff-classifier`: `"Diff classifier failed to parse the unified diff (<message>) — likely a novel file-type; testFilePatterns or the parser needs an update."`
 
 ---
 
