@@ -80,9 +80,9 @@ The orchestrator is plain TypeScript code (not an agent). It owns the pipeline, 
 - **Runs authoritative tests:** The orchestrator runs tests at two fixed points — baseline (start of cycle) and post-work (after Worker). These are the results the Gatekeeper sees. The Worker may also run tests during its phase for its own feedback loop, but those results are not passed to the Gatekeeper.
 - **Captures scalar metrics:** Runs each configured metric command at baseline and post-work, passes baseline/post-work values and deltas to the Gatekeeper as supporting evidence. Metric failures are recorded as null, never crash the cycle. See [decisions/005](./decisions/005-scalar-metrics.md).
 - **Classifies the diff:** After the Worker phase, runs the deterministic [diff classifier](./decisions/002-diff-classifier.md) to produce code-vs-test line counts, assertion deltas, and test-deletion counts. Passes these stats to the Gatekeeper alongside the diff.
-- **Enforces boundaries:** Protected paths, file extensions, allowed commands, timeouts, token budgets — all enforced programmatically at the tool level, not by prompting agents to behave.
+- **Enforces isolation:** Every cycle runs inside a per-run worktree at `.evolving/worktrees/<runId>/`; every spawned subprocess flows through ASRT (bwrap on Linux/WSL2, `sandbox-exec` on macOS). Filesystem and network policy is enforced at the OS level — the agent cannot escape its worktree even from a `runCommand` child. See [`sandbox.md`](./sandbox.md) and [decisions/015](./decisions/015-worktree-sandbox-architecture.md).
 - **Enforces coverage gating:** If coverage is below the configured threshold, the orchestrator injects a hard constraint forcing the Scout to pick test tasks. This is how the guardrail bootstraps itself.
-- **Manages git safety:** Creates a checkpoint at the start of each cycle. On discard or crash, resets to checkpoint. Only operates on the configured `evolving/<tag>` branch (default `evolving/main`). Never force-pushes, rebases, or touches the user's main branch.
+- **Manages git safety:** Creates a checkpoint at the start of each cycle. On discard or crash, resets to checkpoint inside the worktree. Only operates on the run's `evolving/<runId>` branch. Never force-pushes, rebases, or touches the user's main branch.
 - **Manages history:** Summarizes cycle history before passing to the Scout. Prevents context bloat. See [specification.md](./specification.md) §8 for the summarization strategy.
 - **Validates structured output:** Each agent must return output matching an expected schema. Malformed output = crash.
 - **Synthesizes `learnings` for crashes:** Every cycle log entry carries a `learnings` field (see [decisions/003](./decisions/003-unified-learnings-field.md)). Agents produce it for their own outcomes; the orchestrator produces it for crashes from the captured error and phase.
@@ -156,13 +156,17 @@ This is orchestrator-enforced, not a suggestion. The guardrail is organic — no
 
 **What lives on disk:**
 
-| File                     | Purpose                                                      | Git tracked?    |
-| ------------------------ | ------------------------------------------------------------ | --------------- |
-| `evolving.config.json`   | Goal, boundaries, safety settings — enforced by orchestrator | Yes             |
-| `.evolving/prompts/*.md` | System prompts per agent — human-editable "DNA". Under `.evolving/<tag>/prompts/` for non-default tags. | Yes             |
-| `evolving.log.jsonl`     | Append-only cycle history — one file per tag. Under `.evolving/<tag>/` for non-default tags. | No (gitignored) |
-| `.evolving/lock`         | Runtime lockfile, keyed per tag                              | No (gitignored) |
-| `.evolving/retrospectives/*.md` | Retrospector output — suggested prompt edits for human review | No (gitignored) |
+| File                                 | Purpose                                                      | Git tracked?    |
+| ------------------------------------ | ------------------------------------------------------------ | --------------- |
+| `evolving.config.json`               | Goal, runtime, testing, setup, safety settings               | Yes             |
+| `.evolving/prompts/*.md`             | System prompts per agent — human-editable "DNA". Shared across runs. | Yes      |
+| `.evolving/worktrees/<runId>/`       | Per-run git worktree on `evolving/<runId>`                   | No (gitignored) |
+| `.evolving/runs/<runId>/log.jsonl`   | Append-only cycle history for the run                        | No (gitignored) |
+| `.evolving/runs/<runId>/lock`        | Per-run PID-keyed lockfile                                   | No (gitignored) |
+| `.evolving/runs/<runId>/label`       | Optional human-readable run alias (single line)              | No (gitignored) |
+| `.evolving/runs/<runId>/last-install` | SHA-256 stamp of the marker file at last successful install | No (gitignored) |
+| `.evolving/runs/<runId>/violations/<cycle>.jsonl` | Per-cycle ASRT violation log                   | No (gitignored) |
+| `.evolving/retrospectives/*.md`      | Retrospector output — suggested prompt edits for human review (filename includes runId) | No (gitignored) |
 
 **What is NOT persisted:** Codebase analysis, agent conversation history, task backlogs, any derived state. If it's derivable, don't persist it.
 
@@ -176,14 +180,12 @@ This is orchestrator-enforced, not a suggestion. The guardrail is organic — no
 
 All safety boundaries are programmatic. The orchestrator enforces them at the tool level — agents cannot bypass them even if they try.
 
-- **Protected paths** — tool-level write rejection
-- **File extension whitelist** — tool-level write rejection
-- **Process isolation** — every spawn flows through the per-cycle `SandboxManager` (bwrap on Linux/WSL2, sandbox-exec on macOS); filesystem and network boundaries enforced at the OS level. See [`sandbox.md`](./sandbox.md).
-- **Timeout** — process-level kill
-- **File deletion control** — `deleteFile` tool only exists when explicitly enabled in config
-- **Token budget** — per-cycle ceiling kills the cycle; cumulative lifetime cap stops the entire run
-- **Branch safety** — only operates on the `evolving/<tag>` branch for the active tag; never touches the user's main branch
-- **No-progress limit** — if last N cycles produced no `keep`, the loop exits with a warning log
+- **Worktree partition** — the agent's `cwd` is `.evolving/worktrees/<runId>/`, a real `git worktree` separate from the user's main checkout. Cycle reset is `git reset --hard <checkpoint>` + `git clean -fd .` inside the worktree.
+- **Process sandbox** — every spawn flows through ASRT (bwrap on Linux/WSL2, `sandbox-exec` on macOS); filesystem and network policy enforced at the OS level. See [`sandbox.md`](./sandbox.md) and [decisions/015](./decisions/015-worktree-sandbox-architecture.md).
+- **Timeout** — process-level kill (per-phase wall-clock budget).
+- **Token budget** — per-cycle ceiling kills the cycle; cumulative lifetime cap stops the entire run.
+- **Branch safety** — only operates on the run's `evolving/<runId>` branch; never touches the user's main branch.
+- **No-progress limit** — if last N cycles produced no `keep`, the loop exits with a warning log.
 
 ### Crash Recovery
 
@@ -256,7 +258,7 @@ The agent runtime is the pluggable boundary that drives each pipeline phase as a
 - **Auto-deployment** — evolving never pushes to remote or triggers deploys.
 - **Cloud service / hosted mode** — v1 is a local CLI tool only.
 - **Autonomous prompt editing** — the Retrospector only *suggests* prompt edits; humans apply them. Automating this would collapse the human/agent separation of concerns that principle #4 relies on.
-- **`evolving finalize` (v2 candidate, not built).** Post-process a long `evolving/<tag>` branch into a set of file-disjoint "clean" branches built from the merge-base, one per logical group — so `evolving merge` has reviewable PR-shaped units instead of dozens of tiny cycle commits. Named here so the idea isn't lost; design deferred.
+- **`evolving finalize` (v2 candidate, not built).** Post-process a long `evolving/<runId>` branch into a set of file-disjoint "clean" branches built from the merge-base, one per logical group — so `evolving merge` has reviewable PR-shaped units instead of dozens of tiny cycle commits. Named here so the idea isn't lost; design deferred.
 
 ---
 

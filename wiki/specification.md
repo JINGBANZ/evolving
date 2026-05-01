@@ -529,11 +529,11 @@ The Scout never reads the raw log file directly. The orchestrator always mediate
 
 ## 9. Concurrency & Locking
 
-Only one evolving process can run **per tag** per repository at a time. Different tags can run in parallel (see [decisions/004](./decisions/004-tagged-branches-for-parallel-runs.md)).
+Only one evolving process can run **per run** at a time. Different runs can run in parallel — each run lives on its own `evolving/<runId>` branch in its own worktree. See [decisions/016](./decisions/016-random-suffixed-runs.md).
 
-- On startup, the orchestrator creates the lockfile at `.evolving/lock` (for the default `main` tag) or `.evolving/<tag>/lock` (for non-default tags), containing `{ pid, startedAt, tag }`.
+- On startup, the orchestrator creates the lockfile at `.evolving/runs/<runId>/lock`, containing `{ pid, startedAt, tag }` (the `tag` field is an internal payload string that carries the runId).
 - On exit (clean or crash), the lock is removed. The orchestrator registers `SIGINT` and `SIGTERM` handlers that: (1) reset git to the current cycle's checkpoint if a Worker phase is in progress, (2) remove the lock file, (3) exit cleanly.
-- If a lock exists at startup: check if the PID is still alive. If yes, refuse to start with that tag. If the process is dead (stale lock), remove it and proceed with a warning.
+- If a lock exists at startup: check if the PID is still alive. If yes, refuse to start that run. If the process is dead (stale lock), remove it and proceed with a warning.
 
 ---
 
@@ -543,18 +543,6 @@ Only one evolving process can run **per tag** per repository at a time. Differen
 {
   "version": 1,
   "goal": "Help this app attract more users by improving UX, performance, and reliability",
-  "boundaries": {
-    "protectedPaths": ["database/migrations/", "src/auth/", "src/api/contracts/"],
-    "allowedFileExtensions": [".ts", ".tsx", ".js", ".jsx", ".json", ".css"],
-    "allowDelete": false,
-    "allowedCommands": ["npm run lint", "npm run build"],
-    "testFilePatterns": [
-      "**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts",
-      "**/*.test.js", "**/*.test.jsx", "**/*.spec.js",
-      "**/*_test.py", "**/test_*.py",
-      "**/tests/**", "**/test/**", "**/__tests__/**"
-    ]
-  },
   "testing": {
     "command": "npm test -- --coverage",
     "coverageThreshold": 80
@@ -581,7 +569,7 @@ Only one evolving process can run **per tag** per repository at a time. Differen
     "markerFile": "bun.lock",      // Re-run setup when this file's hash changes.
     "installedSentinel": "node_modules"  // Re-run setup when this path is missing.
   },
-  "diff": {                        // Optional. Falls back to boundaries.testFilePatterns then a built-in default.
+  "diff": {                        // Optional. Falls back to a built-in default when omitted.
     "testFilePatterns": ["**/*.test.ts", "**/*.spec.ts", "**/tests/**"]
   },
   "safety": {
@@ -613,7 +601,7 @@ Metric commands spawn through the per-cycle [sandbox](./sandbox.md), the same is
 - `loc` — computed via `tokei` (preferred) with `cloc` as fallback. If neither is on PATH, the orchestrator logs `"LOC metric unavailable — brew install tokei to enable"` once per run and omits the metric.
 - Coverage remains in the `tests.*.coverage` path of the log entry; `evolving history` renders it as one of the metric sparklines for uniform display.
 
-Test-file globs are consumed by the [diff classifier](./decisions/002-diff-classifier.md) to separate code changes from test changes. Consumers resolve them via the `getTestFilePatterns(config)` helper, which prefers `diff.testFilePatterns`, falls back to `boundaries.testFilePatterns`, and finally to a built-in default. Language-specific assertion regexes are built in per detected language and not configurable from this file.
+Test-file globs are consumed by the [diff classifier](./decisions/002-diff-classifier.md) to separate code changes from test changes. Consumers resolve them via the `getTestFilePatterns(config)` helper, which prefers `diff.testFilePatterns` and otherwise returns a built-in default. Language-specific assertion regexes are built in per detected language and not configurable from this file.
 
 ### Enforcement Model
 
@@ -627,7 +615,7 @@ Test-file globs are consumed by the [diff classifier](./decisions/002-diff-class
 | Process isolation         | Sandbox layer        | `runCommand`, `runTests`, and `runMetrics` all spawn through a per-cycle [`SandboxManager`](./sandbox.md) (bwrap on Linux, sandbox-exec on macOS); deny-list paths and network policy come from the sandbox profile |
 | Token budget              | Orchestrator         | Kills cycle if token ceiling exceeded. Counts uncached input + cache-creation + cache-read + output — cache-read tokens are billed less than uncached input but still consume rate-limit volume against the user's subscription. |
 | No-progress limit         | Orchestrator         | Exits loop with warning if last N cycles produced no `keep` |
-| Branch safety             | Orchestrator         | Verifies `evolving/<tag>` branch before and after each phase |
+| Branch safety             | Orchestrator         | Verifies the run's `evolving/<runId>` branch before and after each phase |
 | Test-weakening guard      | Orchestrator (diff classifier) + Gatekeeper prompt | Classifier produces `DiffStats`; Gatekeeper treats `assertionsRemoved > 0` or `testsDeleted > 0` alongside added code as suspect. |
 | Scalar metric commands    | Orchestrator + sandbox | Metric commands spawn through the per-cycle sandbox; failures record `null`, never crash the cycle. |
 | Goal                      | Agent prompt         | Injected into Scout's system prompt               |
