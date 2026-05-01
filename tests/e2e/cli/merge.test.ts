@@ -28,22 +28,32 @@ const yes = () => Promise.resolve(true);
 const no = () => Promise.resolve(false);
 
 /**
- * Shared scaffolding: seed `main`, branch off `evolving/main`, add a commit
- * on `evolving/main`, then return to caller on `evolving/main`. Mirrors the
- * shape an `evolving init` + at least one keep cycle would leave.
+ * Default runId the legacy-style tests below resolve against. A
+ * `.evolving/runs/<runId>/` dir is created so `resolveRun` finds exactly
+ * one run and auto-resolves with no selector.
+ */
+const FIXED_RUN_ID = "deadbeef";
+const FIXED_RUN_BRANCH = `evolving/${FIXED_RUN_ID}`;
+
+/**
+ * Shared scaffolding: seed `main`, register a single run-dir, branch off
+ * `evolving/<runId>`, add a commit, then return to caller on the run
+ * branch. Mirrors the shape an `evolving init` + at least one keep cycle
+ * would leave.
  */
 async function setupEvolvingBranch(repoPath: string): Promise<void> {
   writeFileSync(join(repoPath, "README.md"), "seed\n");
   runSync(repoPath, "git", ["add", "."]);
   runSync(repoPath, "git", ["commit", "-q", "-m", "seed"]);
-  runSync(repoPath, "git", ["checkout", "-q", "-b", "evolving/main"]);
+  mkdirSync(join(repoPath, ".evolving", "runs", FIXED_RUN_ID), { recursive: true });
+  runSync(repoPath, "git", ["checkout", "-q", "-b", FIXED_RUN_BRANCH]);
   writeFileSync(join(repoPath, "feature.ts"), "export const x = 1;\n");
   runSync(repoPath, "git", ["add", "."]);
   runSync(repoPath, "git", ["commit", "-q", "-m", "cycle 1: add feature"]);
 }
 
 describe("mergeCommand", () => {
-  test("happy path — confirms then fast-forwards evolving/<tag> into target", async () => {
+  test("happy path — confirms then fast-forwards evolving/<runId> into target", async () => {
     await withTempGitRepo(setupEvolvingBranch, async (cwd) => {
       const { io, lines } = captureIO();
       const r = await mergeCommand({ cwd, confirm: yes }, io);
@@ -55,22 +65,22 @@ describe("mergeCommand", () => {
       expect(git(cwd, "ls-files", "feature.ts")).toContain("feature.ts");
 
       const out = lines.join("\n");
-      expect(out).toMatch(/merging.*evolving\/main.*into.*main/i);
+      expect(out).toMatch(new RegExp(`merging.*${FIXED_RUN_BRANCH}.*into.*main`, "i"));
       expect(out).toMatch(/merge complete/i);
     });
   });
 
-  test("user declines confirmation — branch stays on evolving/<tag>, target unchanged", async () => {
+  test("user declines confirmation — branch stays on evolving/<runId>, target unchanged", async () => {
     await withTempGitRepo(setupEvolvingBranch, async (cwd) => {
       const { io, lines } = captureIO();
       const r = await mergeCommand({ cwd, confirm: no }, io);
       expect(r.kind).toBe("aborted");
 
       // Working branch unchanged.
-      expect(git(cwd, "branch", "--show-current")).toBe("evolving/main");
+      expect(git(cwd, "branch", "--show-current")).toBe(FIXED_RUN_BRANCH);
       // Target branch was not advanced — it still points at the seed commit.
       const mainTip = git(cwd, "rev-parse", "main");
-      const seedHash = git(cwd, "rev-parse", "evolving/main~1");
+      const seedHash = git(cwd, "rev-parse", `${FIXED_RUN_BRANCH}~1`);
       expect(mainTip).toBe(seedHash);
 
       expect(lines.join("\n")).toMatch(/aborted/i);
@@ -87,7 +97,7 @@ describe("mergeCommand", () => {
       const r = await mergeCommand({ cwd, confirm: yes }, io);
       expect(r.kind).toBe("dirty-tree");
       // Branch unchanged.
-      expect(git(cwd, "branch", "--show-current")).toBe("evolving/main");
+      expect(git(cwd, "branch", "--show-current")).toBe(FIXED_RUN_BRANCH);
     });
   });
 
@@ -97,13 +107,16 @@ describe("mergeCommand", () => {
         writeFileSync(join(repoPath, "README.md"), "seed\n");
         runSync(repoPath, "git", ["add", "."]);
         runSync(repoPath, "git", ["commit", "-q", "-m", "seed"]);
-        // No `evolving/main` branch.
+        // Register a run-dir so resolveRun finds it; the evolving branch
+        // itself is intentionally absent so the source-branch pre-flight
+        // hits branch-error.
+        mkdirSync(join(repoPath, ".evolving", "runs", FIXED_RUN_ID), { recursive: true });
       },
       async (cwd) => {
         const { io, lines } = captureIO();
         const r = await mergeCommand({ cwd, confirm: yes }, io);
         expect(r.kind).toBe("branch-error");
-        expect(lines.join("\n")).toMatch(/evolving\/main/);
+        expect(lines.join("\n")).toMatch(new RegExp(FIXED_RUN_BRANCH));
       },
     );
   });
@@ -123,15 +136,16 @@ describe("mergeCommand", () => {
         writeFileSync(join(repoPath, "feature.ts"), "export const x = 1;\n");
         runSync(repoPath, "git", ["add", "."]);
         runSync(repoPath, "git", ["commit", "-q", "-m", "seed"]);
-        runSync(repoPath, "git", ["checkout", "-q", "-b", "evolving/main"]);
+        mkdirSync(join(repoPath, ".evolving", "runs", FIXED_RUN_ID), { recursive: true });
+        runSync(repoPath, "git", ["checkout", "-q", "-b", FIXED_RUN_BRANCH]);
         writeFileSync(join(repoPath, "feature.ts"), "export const x = 2; // evolving\n");
         runSync(repoPath, "git", ["commit", "-aq", "-m", "evolving change"]);
         // Diverging change on main.
         runSync(repoPath, "git", ["checkout", "-q", "main"]);
         writeFileSync(join(repoPath, "feature.ts"), "export const x = 3; // main\n");
         runSync(repoPath, "git", ["commit", "-aq", "-m", "main change"]);
-        // Return to evolving/main so the command's pre-conditions hold.
-        runSync(repoPath, "git", ["checkout", "-q", "evolving/main"]);
+        // Return to the run branch so the command's pre-conditions hold.
+        runSync(repoPath, "git", ["checkout", "-q", FIXED_RUN_BRANCH]);
       },
       async (cwd) => {
         const { io, lines } = captureIO();
@@ -143,27 +157,6 @@ describe("mergeCommand", () => {
         const status = git(cwd, "status", "--porcelain");
         expect(status).toMatch(/^UU /m);
         expect(lines.join("\n")).toMatch(/conflict/i);
-      },
-    );
-  });
-
-  test("named tag — uses evolving/<tag> as the source", async () => {
-    await withTempGitRepo(
-      async (repoPath) => {
-        writeFileSync(join(repoPath, "README.md"), "seed\n");
-        runSync(repoPath, "git", ["add", "."]);
-        runSync(repoPath, "git", ["commit", "-q", "-m", "seed"]);
-        runSync(repoPath, "git", ["checkout", "-q", "-b", "evolving/experiment"]);
-        writeFileSync(join(repoPath, "exp.ts"), "export const e = 1;\n");
-        runSync(repoPath, "git", ["add", "."]);
-        runSync(repoPath, "git", ["commit", "-q", "-m", "exp cycle 1"]);
-      },
-      async (cwd) => {
-        const { io } = captureIO();
-        const r = await mergeCommand({ cwd, tag: "experiment", confirm: yes }, io);
-        expect(r.kind).toBe("ok");
-        expect(git(cwd, "branch", "--show-current")).toBe("main");
-        expect(git(cwd, "ls-files", "exp.ts")).toContain("exp.ts");
       },
     );
   });
@@ -201,12 +194,13 @@ describe("mergeCommand", () => {
   test("nothing to merge — already up to date returns ok", async () => {
     await withTempGitRepo(
       async (repoPath) => {
-        // evolving/main exists but points at the same commit as main.
+        // The run branch exists but points at the same commit as main.
         writeFileSync(join(repoPath, "README.md"), "seed\n");
         runSync(repoPath, "git", ["add", "."]);
         runSync(repoPath, "git", ["commit", "-q", "-m", "seed"]);
-        runSync(repoPath, "git", ["branch", "evolving/main"]);
-        runSync(repoPath, "git", ["checkout", "-q", "evolving/main"]);
+        mkdirSync(join(repoPath, ".evolving", "runs", FIXED_RUN_ID), { recursive: true });
+        runSync(repoPath, "git", ["branch", FIXED_RUN_BRANCH]);
+        runSync(repoPath, "git", ["checkout", "-q", FIXED_RUN_BRANCH]);
       },
       async (cwd) => {
         const { io, lines } = captureIO();

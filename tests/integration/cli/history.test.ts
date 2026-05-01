@@ -50,8 +50,9 @@ function writeLog(logPath: string, entries: CycleEntry[]): void {
 }
 
 describe("historyCommand", () => {
-  test('default tag — reads `evolving.log.jsonl` and prints "no cycles yet" when missing', async () => {
+  test('reads run-keyed log and prints "no cycles yet" when missing', async () => {
     await withTempDir(async (cwd) => {
+      mkdirSync(resolveRunPaths(cwd, "deadbeef").runDir, { recursive: true });
       const { io, lines } = captureIO();
       const r = await historyCommand({ cwd }, io);
       expect(r.kind).toBe("ok");
@@ -60,10 +61,11 @@ describe("historyCommand", () => {
     });
   });
 
-  test("default tag — prints rendered table for cycles in evolving.log.jsonl", async () => {
+  test("prints rendered table for cycles in the run's log file", async () => {
     await withTempDir(async (cwd) => {
-      const logPath = join(cwd, "evolving.log.jsonl");
-      writeLog(logPath, [keepEntry(1, "task one"), keepEntry(2, "task two")]);
+      const paths = resolveRunPaths(cwd, "deadbeef");
+      mkdirSync(paths.runDir, { recursive: true });
+      writeLog(paths.logFile, [keepEntry(1, "task one"), keepEntry(2, "task two")]);
 
       const { io, lines } = captureIO();
       const r = await historyCommand({ cwd }, io);
@@ -75,25 +77,13 @@ describe("historyCommand", () => {
     });
   });
 
-  test("named tag — reads `.evolving/<tag>/evolving.log.jsonl`", async () => {
-    await withTempDir(async (cwd) => {
-      const logPath = join(cwd, ".evolving", "experiment", "evolving.log.jsonl");
-      writeLog(logPath, [keepEntry(1, "tagged task")]);
-
-      const { io, lines } = captureIO();
-      const r = await historyCommand({ cwd, tag: "experiment" }, io);
-      expect(r.kind).toBe("ok");
-      const out = lines.join("\n");
-      expect(out).toContain("tagged task");
-    });
-  });
-
   test("--since filters out earlier cycles; --all overrides default 50-cycle window", async () => {
     await withTempDir(async (cwd) => {
-      const logPath = join(cwd, "evolving.log.jsonl");
+      const paths = resolveRunPaths(cwd, "deadbeef");
+      mkdirSync(paths.runDir, { recursive: true });
       const entries: CycleEntry[] = [];
       for (let i = 1; i <= 60; i++) entries.push(keepEntry(i, `t${i}`));
-      writeLog(logPath, entries);
+      writeLog(paths.logFile, entries);
 
       const { io: io1, lines: l1 } = captureIO();
       await historyCommand({ cwd, since: 55 }, io1);
@@ -187,25 +177,13 @@ describe("historyCommand", () => {
     });
   });
 
-  test("falls back to legacy main when --tag is passed and no run-dir matches", async () => {
-    await withTempDir(async (cwd) => {
-      const logPath = join(cwd, "evolving.log.jsonl");
-      writeLog(logPath, [keepEntry(1, "legacy-tag-task")]);
-
-      const { io, lines } = captureIO();
-      const r = await historyCommand({ cwd, tag: "main" }, io);
-      expect(r.kind).toBe("ok");
-      const out = lines.join("\n");
-      expect(out).toContain("legacy-tag-task");
-    });
-  });
-
   test("surfaces a count when malformed lines are skipped", async () => {
     await withTempDir(async (cwd) => {
-      const logPath = join(cwd, "evolving.log.jsonl");
+      const paths = resolveRunPaths(cwd, "deadbeef");
+      mkdirSync(paths.runDir, { recursive: true });
       const good = JSON.stringify(keepEntry(1, "good task"));
       const malformed = "{ this is not json";
-      writeFileSync(logPath, `${good}\n${malformed}\n`);
+      writeFileSync(paths.logFile, `${good}\n${malformed}\n`);
 
       const { io, lines } = captureIO();
       const r = await historyCommand({ cwd }, io);

@@ -17,23 +17,15 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { runRetrospector } from "../agent-runtime/run-agent.js";
 import { type AgentRuntime, createClaudeCliRuntime } from "../agent-runtime/runtime.js";
-import { defaultRetrospectorGlobs } from "../agent-runtime/toolset.js";
 import { loadConfig } from "../persistence/config-loader.js";
 import { loadHistory } from "../persistence/load-history.js";
 import { resolveRunPaths } from "../persistence/run-paths.js";
 import { type RunRecord, resolveRun } from "../persistence/run-registry.js";
-import { DEFAULT_TAG, resolveTagPaths } from "../persistence/tag-paths.js";
 import type { CycleEntry } from "../schema/log-entry.js";
 import { type RetrospectiveMeta, renderRetrospective } from "./render-retrospective.js";
 
 export interface RetrospectCommandOptions {
   cwd: string;
-  /**
-   * Legacy selector. When `--run`/`--label` are absent and `--tag` is
-   * present, the command operates on the legacy `.evolving/<tag>/` layout.
-   * Task 33 removes this entirely.
-   */
-  tag?: string;
   /** Select a specific run by 8-hex `runId`. */
   run?: string;
   /** Select a specific run by user-assigned label. */
@@ -56,8 +48,7 @@ export type RetrospectCommandExit =
   | { kind: "run-ambiguous"; reason: string; runs: readonly RunRecord[] };
 
 interface ResolvedLayout {
-  /** When present, identifies the per-run layout. Absent for legacy `--tag`. */
-  runId?: string;
+  runId: string;
   logPath: string;
   promptsDir: string;
   retrospectivesDir: string;
@@ -72,23 +63,6 @@ async function resolveLayout(
   | { kind: "not-found"; reason: string }
   | { kind: "ambiguous"; runs: readonly RunRecord[] }
 > {
-  const wantsRunPath = opts.run !== undefined || opts.label !== undefined;
-  const wantsLegacyTag = !wantsRunPath && opts.tag !== undefined;
-
-  if (wantsLegacyTag) {
-    const tag = opts.tag ?? DEFAULT_TAG;
-    const paths = resolveTagPaths(opts.cwd, tag);
-    return {
-      kind: "ok",
-      layout: {
-        logPath: paths.logPath,
-        promptsDir: paths.promptsDir,
-        retrospectivesDir: paths.retrospectivesDir,
-        retrospectorReadGlobs: defaultRetrospectorGlobs(tag),
-      },
-    };
-  }
-
   const result = await resolveRun({
     userRepoRoot: opts.cwd,
     runId: opts.run,
@@ -111,20 +85,6 @@ async function resolveLayout(
   }
   if (result.kind === "ambiguous") {
     return { kind: "ambiguous", runs: result.runs };
-  }
-  // not-found. With no selector, fall back to legacy main for projects that
-  // haven't migrated to worktree runs. With an explicit selector, surface it.
-  if (!wantsRunPath) {
-    const paths = resolveTagPaths(opts.cwd, DEFAULT_TAG);
-    return {
-      kind: "ok",
-      layout: {
-        logPath: paths.logPath,
-        promptsDir: paths.promptsDir,
-        retrospectivesDir: paths.retrospectivesDir,
-        retrospectorReadGlobs: defaultRetrospectorGlobs(DEFAULT_TAG),
-      },
-    };
   }
   return { kind: "not-found", reason: result.reason };
 }
@@ -199,8 +159,7 @@ export async function retrospectCommand(
   // Per-run artifacts append `-<runId>` so retrospectives from different runs
   // don't collide in the shared `.evolving/retrospectives/` directory.
   const isoStamp = now.toISOString().replace(/[:]/g, "-");
-  const artifactName =
-    layout.runId !== undefined ? `${isoStamp}-${layout.runId}.md` : `${isoStamp}.md`;
+  const artifactName = `${isoStamp}-${layout.runId}.md`;
   const artifactPath = join(layout.retrospectivesDir, artifactName);
   const meta: RetrospectiveMeta = {
     generatedAt: now.toISOString(),

@@ -97,7 +97,7 @@ function defaultSeams(extra: Partial<Parameters<typeof initCommand>[0]> = {}) {
 }
 
 describe("initCommand", () => {
-  test("default tag — writes config, creates worktree+runDir+branch, scaffolds prompts", async () => {
+  test("writes config, creates worktree+runDir+branch, scaffolds prompts", async () => {
     await withRepo(async (cwd) => {
       const { io, lines } = captureIO();
       const r = await initCommand(
@@ -111,8 +111,7 @@ describe("initCommand", () => {
       );
       expect(r.kind).toBe("ok");
       if (r.kind === "ok") {
-        expect(r.tag).toBe("main");
-        expect(r.branch).toBe("evolving/main");
+        expect(r.branch).toBe("evolving/a1b2c3d4");
         expect(r.runId).toBe("a1b2c3d4");
         expect(r.worktreePath).toBe(join(cwd, ".evolving/worktrees/a1b2c3d4"));
       }
@@ -486,28 +485,6 @@ describe("initCommand", () => {
       );
       expect(r.kind).toBe("preflight-failed");
       expect(existsSync(join(cwd, ".evolving/runs"))).toBe(false);
-    });
-  });
-
-  test("named tag — prompts still scaffold to the shared `.evolving/prompts/`", async () => {
-    await withRepo(async (cwd) => {
-      const { io } = captureIO();
-      const r = await initCommand(
-        {
-          cwd,
-          tag: "perf",
-          prompts: fixedPrompts(),
-          ...defaultSeams(),
-          randomRunId: fixedRunIds(["perftag0"]),
-        },
-        io,
-      );
-      expect(r.kind).toBe("ok");
-      expect(existsSync(join(cwd, ".evolving/prompts/scout.md"))).toBe(true);
-      expect(existsSync(join(cwd, ".evolving/perf/prompts/scout.md"))).toBe(false);
-      expect(
-        spawnSync("git", ["branch", "--show-current"], { cwd, encoding: "utf8" }).stdout.trim(),
-      ).toBe("evolving/perf");
     });
   });
 

@@ -40,7 +40,6 @@ import { addWorktree, removeWorktree } from "../git/worktree.js";
 import { acquireLock, releaseLock } from "../persistence/lockfile.js";
 import { type RunPaths, resolveRunPaths } from "../persistence/run-paths.js";
 import { scaffoldPrompts } from "../persistence/scaffold-prompts.js";
-import { DEFAULT_TAG } from "../persistence/tag-paths.js";
 import { createSandboxManager, type SandboxManager } from "../sandbox/manager.js";
 import { type PreflightDeps, sandboxPreflight } from "../sandbox/preflight.js";
 import { buildSandboxProfile } from "../sandbox/profile.js";
@@ -102,8 +101,6 @@ export type RunSetupFn = (args: RunSetupArgs) => Promise<RunSetupResult>;
 
 export interface InitCommandOptions {
   cwd: string;
-  /** Legacy tag for the `evolving/<tag>` branch. Deprecated; ignored for runId. */
-  tag?: string;
   /**
    * Removed in v1 — kept on the type so `cli.ts` can still pass the parsed
    * flag through and we surface a single clear input-error.
@@ -126,7 +123,7 @@ export interface InitCommandIO {
 }
 
 export type InitCommandExit =
-  | { kind: "ok"; tag: string; branch: string; runId: string; worktreePath: string }
+  | { kind: "ok"; branch: string; runId: string; worktreePath: string }
   | { kind: "git-error"; reason: string }
   | { kind: "input-error"; reason: string }
   | { kind: "preflight-failed"; reason: string }
@@ -275,8 +272,6 @@ export async function initCommand(
   }
 
   const platform = opts.platform ?? process.platform;
-  const tag = opts.tag ?? DEFAULT_TAG;
-  const branch = `evolving/${tag}`;
   const configPath = join(opts.cwd, "evolving.config.json");
 
   // 0. Windows-native check — sandbox preflight also catches this, but a
@@ -482,19 +477,7 @@ export async function initCommand(
     }
   }
 
-  // 11. Legacy: ensure the `evolving/<tag>` branch exists for backward
-  // compatibility with the run pipeline that still operates on the user's
-  // checkout. Task 29 collapses this onto the worktree.
-  try {
-    await ensureBranch(opts.cwd, branch);
-    io.print(`on branch ${branch}`);
-  } catch (err) {
-    const reason = (err as Error).message;
-    await runRollback(rollback);
-    return { kind: "git-error", reason };
-  }
-
-  // 12. Legacy: prompts scaffold + .gitignore + scaffold commit.
+  // 11. Prompts scaffold + .gitignore + scaffold commit.
   const result = await scaffoldPrompts(opts.cwd);
   if (result.written.length > 0) {
     io.print(`wrote ${result.written.length} prompt file(s) under ${result.promptsDir}`);
@@ -528,7 +511,7 @@ export async function initCommand(
   io.print(`runId: ${runId}`);
   io.print(`worktree: ${worktreeRoot}`);
 
-  return { kind: "ok", tag, branch, runId, worktreePath: worktreeRoot };
+  return { kind: "ok", branch: `evolving/${runId}`, runId, worktreePath: worktreeRoot };
 }
 
 /**
@@ -561,24 +544,6 @@ async function commitScaffold(cwd: string, promptsDir: string): Promise<void> {
   const status = await runGit(cwd, ["status", "--porcelain", "--untracked-files=no"]);
   if (status.trim().length === 0) return;
   await runGit(cwd, ["commit", "-q", "-m", "evolving: scaffold"]);
-}
-
-async function ensureBranch(cwd: string, branch: string): Promise<void> {
-  let exists = false;
-  try {
-    await runGit(cwd, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]);
-    exists = true;
-  } catch (err) {
-    if (!(err instanceof GitError && err.exitCode === 1)) throw err;
-  }
-  if (!exists) {
-    await runGit(cwd, ["checkout", "-q", "-b", branch]);
-    return;
-  }
-  const head = (await runGit(cwd, ["symbolic-ref", "--quiet", "HEAD"])).trim();
-  if (head !== `refs/heads/${branch}`) {
-    await runGit(cwd, ["checkout", "-q", branch]);
-  }
 }
 
 async function collectAnswers(prompts: InitPrompts): Promise<{

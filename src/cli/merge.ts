@@ -1,6 +1,6 @@
 /**
- * `evolving merge` — interactive merge of `evolving/<runId>` (or the
- * legacy `evolving/<tag>`) into the user's main branch. From
+ * `evolving merge` — interactive merge of `evolving/<runId>` into the
+ * user's main branch. From
  * [architecture.md §9](../../wiki/architecture.md#9-cli-interface--onboarding):
  *
  *   "shows the diff, asks for confirmation, and performs the merge.
@@ -15,9 +15,6 @@
  *     `--run <runId>` and `--label <name>` select a per-run branch
  *     `evolving/<runId>`. With no selector and at least one run, we
  *     auto-resolve a single run; ambiguous → exit; not-found → exit.
- *     The legacy `--tag` path stays alive for pre-worktree-sandbox
- *     repos and continues to operate on `evolving/<tag>` directly.
- *     Task 33 will retire the tag path.
  *   - Pre-flight verifies the target and the evolving source branch
  *     both exist, and that the working tree is clean. A dirty tree
  *     aborts before any branch switch happens.
@@ -30,16 +27,9 @@ import { createInterface } from "node:readline/promises";
 import { getCurrentBranch } from "../git/branch.js";
 import { GitError, runGit } from "../git/run-git.js";
 import { type RunRecord, resolveRun } from "../persistence/run-registry.js";
-import { DEFAULT_TAG } from "../persistence/tag-paths.js";
 
 export interface MergeCommandOptions {
   cwd: string;
-  /**
-   * Legacy selector. When `--run`/`--label` are absent and `--tag` is
-   * present, the command operates on the legacy `evolving/<tag>`
-   * branch. Task 33 removes this entirely.
-   */
-  tag?: string;
   /** Select a specific run by 8-hex `runId`. */
   run?: string;
   /** Select a specific run by user-assigned label. */
@@ -69,19 +59,19 @@ export type MergeCommandExit =
   | { kind: "run-ambiguous"; reason: string; runs: readonly RunRecord[] };
 
 /**
- * Resolution table for `--run` / `--label` / `--tag` / no-selector mirrors
- * `run.ts`:
+ * Resolution table for `--run` / `--label` / no-selector mirrors `run.ts`:
  *
- *   --run <id>      → resolveRun({runId})  ─→ ok | not-found | ambiguous
- *   --label <name>  → resolveRun({label})  ─→ ok | not-found | ambiguous
- *   --tag <name>    → legacy `evolving/<tag>` source
- *   (none)          → resolveRun({})       ─→ ok    : run-path
- *                                             not-found ("no runs"): legacy main
- *                                             ambiguous: ambiguous exit
+ *   --run <id>     → resolveRun({runId})  ─→ ok | not-found | ambiguous
+ *   --label <name> → resolveRun({label})  ─→ ok | not-found | ambiguous
+ *   (none)         → resolveRun({})       ─→ ok        : auto-resolve sole run
+ *                                            not-found : run-not-found exit
+ *                                            ambiguous : ambiguous exit
  */
-type Source =
-  | { kind: "run"; runId: string; label?: string; branch: string }
-  | { kind: "tag"; tag: string; branch: string };
+interface Source {
+  runId: string;
+  label?: string;
+  branch: string;
+}
 
 async function resolveSource(
   opts: MergeCommandOptions,
@@ -90,14 +80,6 @@ async function resolveSource(
   | { kind: "not-found"; reason: string }
   | { kind: "ambiguous"; runs: readonly RunRecord[] }
 > {
-  const wantsRunPath = opts.run !== undefined || opts.label !== undefined;
-  const wantsLegacyTag = !wantsRunPath && opts.tag !== undefined;
-
-  if (wantsLegacyTag) {
-    const tag = opts.tag ?? DEFAULT_TAG;
-    return { kind: "ok", source: { kind: "tag", tag, branch: `evolving/${tag}` } };
-  }
-
   const result = await resolveRun({
     userRepoRoot: opts.cwd,
     runId: opts.run,
@@ -106,7 +88,6 @@ async function resolveSource(
 
   if (result.kind === "ok") {
     const source: Source = {
-      kind: "run",
       runId: result.run.runId,
       branch: `evolving/${result.run.runId}`,
     };
@@ -115,15 +96,6 @@ async function resolveSource(
   }
   if (result.kind === "ambiguous") {
     return { kind: "ambiguous", runs: result.runs };
-  }
-  // not-found. With no selector, fall back to legacy main so
-  // pre-worktree-sandbox repos still merge. With an explicit selector,
-  // surface the not-found error.
-  if (!wantsRunPath) {
-    return {
-      kind: "ok",
-      source: { kind: "tag", tag: DEFAULT_TAG, branch: `evolving/${DEFAULT_TAG}` },
-    };
   }
   return { kind: "not-found", reason: result.reason };
 }
@@ -190,11 +162,9 @@ export async function mergeCommand(
   // (e.g. a brand-new repo) renders an empty summary instead of crashing the
   // command.
   const sourceDescription =
-    source.kind === "run"
-      ? source.label !== undefined
-        ? `${sourceBranch} (run ${source.runId}, label ${source.label})`
-        : `${sourceBranch} (run ${source.runId})`
-      : sourceBranch;
+    source.label !== undefined
+      ? `${sourceBranch} (run ${source.runId}, label ${source.label})`
+      : `${sourceBranch} (run ${source.runId})`;
   io.print(`Merging ${sourceDescription} into ${target}.`);
 
   const diffStat = await safeSummary(opts.cwd, [

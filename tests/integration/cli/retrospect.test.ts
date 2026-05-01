@@ -120,16 +120,25 @@ const validOutput: RetrospectorOutput = {
   ],
 };
 
+/**
+ * Sets up a run-dir at `.evolving/runs/<runId>/` with prompts under the
+ * shared `.evolving/prompts/` and writes the supplied entries to the
+ * run-keyed log file. Returns the runId so callers can assert on artifact
+ * filenames.
+ */
+function seedRun(cwd: string, entries: CycleEntry[], runId = "deadbeef"): string {
+  const runDir = join(cwd, ".evolving", "runs", runId);
+  mkdirSync(runDir, { recursive: true });
+  writePrompts(join(cwd, ".evolving", "prompts"));
+  writeLog(join(runDir, "log.jsonl"), entries);
+  return runId;
+}
+
 describe("retrospectCommand", () => {
   test("happy path — writes a markdown artifact and prints its path", async () => {
     await withTempDir(async (cwd) => {
       writeBaseConfig(cwd);
-      writePrompts(join(cwd, ".evolving", "prompts"));
-      writeLog(join(cwd, "evolving.log.jsonl"), [
-        keepEntry(1),
-        discardEntry(2, "x"),
-        discardEntry(3, "y"),
-      ]);
+      seedRun(cwd, [keepEntry(1), discardEntry(2, "x"), discardEntry(3, "y")]);
 
       const { io, lines } = captureIO();
       const r = await retrospectCommand(
@@ -160,8 +169,7 @@ describe("retrospectCommand", () => {
   test("schema-fail — prints error, no artifact written, returns kind=agent-error", async () => {
     await withTempDir(async (cwd) => {
       writeBaseConfig(cwd);
-      writePrompts(join(cwd, ".evolving", "prompts"));
-      writeLog(join(cwd, "evolving.log.jsonl"), [keepEntry(1)]);
+      seedRun(cwd, [keepEntry(1)]);
 
       const { io, lines } = captureIO();
       const r = await retrospectCommand({ cwd, runtimeFactory: () => fakeRuntime("not json") }, io);
@@ -187,8 +195,11 @@ describe("retrospectCommand", () => {
   test("surfaces a count when malformed log lines are skipped", async () => {
     await withTempDir(async (cwd) => {
       writeBaseConfig(cwd);
+      const runId = "deadbeef";
+      const runDir = join(cwd, ".evolving", "runs", runId);
+      mkdirSync(runDir, { recursive: true });
       writePrompts(join(cwd, ".evolving", "prompts"));
-      const logPath = join(cwd, "evolving.log.jsonl");
+      const logPath = join(runDir, "log.jsonl");
       // One good line + two malformed lines.
       const good = JSON.stringify(keepEntry(1));
       writeFileSync(logPath, `${good}\n{ not json\nalso not json\n`);
@@ -206,8 +217,7 @@ describe("retrospectCommand", () => {
   test("runtime-fail — surfaces timeout/error and writes no artifact", async () => {
     await withTempDir(async (cwd) => {
       writeBaseConfig(cwd);
-      writePrompts(join(cwd, ".evolving", "prompts"));
-      writeLog(join(cwd, "evolving.log.jsonl"), [keepEntry(1)]);
+      seedRun(cwd, [keepEntry(1)]);
 
       const { io, lines } = captureIO();
       const r = await retrospectCommand(
@@ -223,32 +233,13 @@ describe("retrospectCommand", () => {
 
   test("config-error — missing config aborts with config-error", async () => {
     await withTempDir(async (cwd) => {
+      seedRun(cwd, [keepEntry(1)]);
       const { io } = captureIO();
       const r = await retrospectCommand(
         { cwd, runtimeFactory: () => fakeRuntime(validOutput) },
         io,
       );
       expect(r.kind).toBe("config-error");
-    });
-  });
-
-  test("named tag — reads .evolving/<tag>/ prompts and log, writes there", async () => {
-    await withTempDir(async (cwd) => {
-      writeBaseConfig(cwd);
-      const tagBase = join(cwd, ".evolving", "experiment");
-      writePrompts(join(tagBase, "prompts"));
-      writeLog(join(tagBase, "evolving.log.jsonl"), [keepEntry(1)]);
-
-      const { io } = captureIO();
-      const r = await retrospectCommand(
-        { cwd, tag: "experiment", runtimeFactory: () => fakeRuntime(validOutput) },
-        io,
-      );
-      expect(r.kind).toBe("ok");
-
-      const dir = join(tagBase, "retrospectives");
-      const files = readdirSync(dir).filter((f) => f.endsWith(".md"));
-      expect(files.length).toBe(1);
     });
   });
 
@@ -381,6 +372,8 @@ describe("retrospectCommand", () => {
   test("empty log — still runs (agent gets an empty window) and writes the artifact", async () => {
     await withTempDir(async (cwd) => {
       writeBaseConfig(cwd);
+      const runDir = join(cwd, ".evolving", "runs", "deadbeef");
+      mkdirSync(runDir, { recursive: true });
       writePrompts(join(cwd, ".evolving", "prompts"));
       // No log file at all — first-run case.
 

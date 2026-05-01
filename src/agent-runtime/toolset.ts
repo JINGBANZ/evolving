@@ -21,7 +21,6 @@
  * pick its own palette.
  */
 
-import { DEFAULT_TAG } from "../persistence/tag-paths.js";
 import type { SandboxManager } from "../sandbox/manager.js";
 import type { Config } from "../schema/config.js";
 import { createDeleteFile } from "../tool/delete-file.js";
@@ -37,30 +36,20 @@ import { createWriteFile } from "../tool/write-file.js";
 export type AgentRole = "scout" | "worker" | "gatekeeper" | "retrospector";
 
 export interface ToolsetPaths {
-  /** Absolute path to the cycle log JSONL for the current tag. */
+  /** Absolute path to the cycle log JSONL for the current run. */
   logPath: string;
   /** cwd-relative globs the Retrospector's readFile is restricted to. */
   retrospectorReadGlobs: readonly string[];
 }
 
-const DEFAULT_RETROSPECTOR_GLOBS = [".evolving/prompts/*.md", ".evolving/*/prompts/*.md"] as const;
-
 /**
- * Glob set the Retrospector's `readFile` is restricted to.
- *
- * For a known tag (the orchestrator passes one when it knows it), the glob
- * is narrowed to **that tag's** prompts dir only — so a Retrospector run on
- * `evolving/<tag>` cannot read prompts from a sibling tag. Default tag uses
- * the flat layout (`.evolving/prompts/*.md`); non-default tags use the
- * namespaced layout (`.evolving/<tag>/prompts/*.md`). See spec §11.
- *
- * Callers that don't yet know the tag (e.g. tests, ad-hoc tooling) can call
- * this without an argument to fall back to the union of both layouts.
+ * Glob set the Retrospector's `readFile` is restricted to. Prompts live at
+ * the run-independent `.evolving/prompts/` directory under the run-path
+ * layout (spec §11), so the same glob applies regardless of which run is
+ * being retrospected.
  */
-export function defaultRetrospectorGlobs(tag?: string): readonly string[] {
-  if (tag === undefined) return DEFAULT_RETROSPECTOR_GLOBS;
-  if (tag === DEFAULT_TAG) return [".evolving/prompts/*.md"];
-  return [`.evolving/${tag}/prompts/*.md`];
+export function defaultRetrospectorGlobs(): readonly string[] {
+  return [".evolving/prompts/*.md"];
 }
 
 export function buildToolset(

@@ -17,9 +17,6 @@
  *   - Branch / clean-tree pre-flight per spec §8.
  *   - Resolves `--run`/`--label` to a per-run state tree and threads
  *     the run-keyed `worktreeRoot` + sandbox into `runCycle` (spec §5.3).
- *     Falls back to the legacy `--tag` layout for projects that never
- *     `evolving init`-ed under the worktree-sandbox model — Task 33
- *     deletes the legacy path once the migration is complete.
  *
  * Most behavior is exposed via injectable seams (`io.print`, `now`,
  * `runtimeFactory`) so tests can drive a multi-cycle run without
@@ -32,7 +29,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { PROMPT_FILES } from "../agent-runtime/default-prompts.js";
 import { type AgentRuntime, runtimeFromConfig } from "../agent-runtime/runtime.js";
-import { type AgentRole, defaultRetrospectorGlobs } from "../agent-runtime/toolset.js";
+import type { AgentRole } from "../agent-runtime/toolset.js";
 import { isCleanWorkingTree, verifyOnBranch } from "../git/branch.js";
 import { getCurrentCommitHash, resetToCommit } from "../git/checkpoint.js";
 import { runCycle } from "../orchestrator/run-cycle.js";
@@ -42,18 +39,11 @@ import { acquireLock, type LockData, LockHeldError, releaseLock } from "../persi
 import { appendCycleEntry } from "../persistence/log-writer.js";
 import { resolveRunPaths } from "../persistence/run-paths.js";
 import { type RunRecord, resolveRun } from "../persistence/run-registry.js";
-import { DEFAULT_TAG, resolveTagPaths } from "../persistence/tag-paths.js";
 import { createSandboxManager, type SandboxManager } from "../sandbox/manager.js";
 import { buildSandboxProfile } from "../sandbox/profile.js";
 
 export interface RunCommandOptions {
   cwd: string;
-  /**
-   * Legacy selector. When `--run`/`--label` are absent and `--tag` is
-   * present, the command operates on the legacy `.evolving/<tag>/` layout
-   * (see {@link resolveTagPaths}). Task 33 removes this entirely.
-   */
-  tag?: string;
   /** Select a specific run by 8-hex `runId`. */
   run?: string;
   /** Select a specific run by user-assigned label. */
@@ -103,40 +93,24 @@ export type RunCommandExit =
   | { kind: "run-ambiguous"; reason: string; runs: readonly RunRecord[] };
 
 /**
- * Resolution table for `--run` / `--label` / `--tag` / no-selector:
+ * Resolution table for `--run` / `--label` / no-selector:
  *
- *   --run <id>          → resolveRun({runId})  ─→ ok | not-found | ambiguous
- *   --label <name>      → resolveRun({label})  ─→ ok | not-found | ambiguous
- *   --tag <name>        → legacy tag-paths layout (Task 33 removes)
- *   (none of the above) → resolveRun({})       ─→ ok    : new run path
- *                                                 not-found ("no runs"): legacy main
- *                                                 ambiguous: ambiguous exit
- *
- * The strangler fall-back to legacy main when zero runs exist keeps
- * pre-worktree-sandbox repos working without forcing a re-init. New
- * post-init repos get the run path automatically.
+ *   --run <id>     → resolveRun({runId})  ─→ ok | not-found | ambiguous
+ *   --label <name> → resolveRun({label})  ─→ ok | not-found | ambiguous
+ *   (none)         → resolveRun({})       ─→ ok        : auto-resolve sole run
+ *                                            not-found : run-not-found exit
+ *                                            ambiguous : ambiguous exit
  */
-type Layout =
-  | {
-      kind: "run";
-      runId: string;
-      branch: string;
-      logPath: string;
-      lockPath: string;
-      promptsDir: string;
-      worktreeRoot: string;
-      lastInstall: string;
-      retrospectorReadGlobs: readonly string[];
-    }
-  | {
-      kind: "tag";
-      tag: string;
-      branch: string;
-      logPath: string;
-      lockPath: string;
-      promptsDir: string;
-      retrospectorReadGlobs: readonly string[];
-    };
+interface Layout {
+  runId: string;
+  branch: string;
+  logPath: string;
+  lockPath: string;
+  promptsDir: string;
+  worktreeRoot: string;
+  lastInstall: string;
+  retrospectorReadGlobs: readonly string[];
+}
 
 async function resolveLayout(
   opts: RunCommandOptions,
@@ -145,13 +119,6 @@ async function resolveLayout(
   | { kind: "not-found"; reason: string }
   | { kind: "ambiguous"; runs: readonly RunRecord[] }
 > {
-  const wantsRunPath = opts.run !== undefined || opts.label !== undefined;
-  const wantsLegacyTag = !wantsRunPath && opts.tag !== undefined;
-
-  if (wantsLegacyTag) {
-    return { kind: "ok", layout: tagLayout(opts.cwd, opts.tag ?? DEFAULT_TAG) };
-  }
-
   const result = await resolveRun({
     userRepoRoot: opts.cwd,
     runId: opts.run,
@@ -164,35 +131,13 @@ async function resolveLayout(
   if (result.kind === "ambiguous") {
     return { kind: "ambiguous", runs: result.runs };
   }
-  // not-found. With no selector, this means "no runs exist" — fall back
-  // to legacy main for projects that haven't migrated to worktree runs.
-  // With an explicit selector, surface the not-found error.
-  if (!wantsRunPath) {
-    return { kind: "ok", layout: tagLayout(opts.cwd, DEFAULT_TAG) };
-  }
   return { kind: "not-found", reason: result.reason };
 }
 
-function tagLayout(cwd: string, tag: string): Extract<Layout, { kind: "tag" }> {
-  const paths = resolveTagPaths(cwd, tag);
-  return {
-    kind: "tag",
-    tag,
-    branch: `evolving/${tag}`,
-    logPath: paths.logPath,
-    lockPath: paths.lockPath,
-    promptsDir: paths.promptsDir,
-    retrospectorReadGlobs: defaultRetrospectorGlobs(tag),
-  };
-}
-
-function runLayout(cwd: string, runId: string): Extract<Layout, { kind: "run" }> {
+function runLayout(cwd: string, runId: string): Layout {
   const paths = resolveRunPaths(cwd, runId);
   return {
-    kind: "run",
     runId,
-    // The legacy `evolving/<runId>` branch is still the per-run branch
-    // name. Init creates and checks it out; run verifies we're on it.
     branch: `evolving/${runId}`,
     logPath: paths.logFile,
     lockPath: paths.lockFile,
@@ -224,11 +169,8 @@ export async function runCommand(
   }
   const layout = layoutResult.layout;
   const configPath = join(opts.cwd, "evolving.config.json");
-  // The cycle operates inside the worktree under the run-path layout; the
-  // legacy tag-path layout still runs against the user's checkout (opts.cwd).
-  // Branch verification + clean-tree check use the same dir so we don't
-  // accept a half-mutated state when the two diverge.
-  const cycleCwd = layout.kind === "run" ? layout.worktreeRoot : opts.cwd;
+  // The cycle operates inside the per-run worktree.
+  const cycleCwd = layout.worktreeRoot;
 
   // Pre-flight: branch + clean tree per spec §8.
   try {
@@ -252,11 +194,10 @@ export async function runCommand(
   }
 
   // Lockfile acquisition.
-  const lockTag = layout.kind === "run" ? layout.runId : layout.tag;
   const lockData: LockData = {
     pid: process.pid,
     startedAt: new Date().toISOString(),
-    tag: lockTag,
+    tag: layout.runId,
   };
   let acquireResult: { warningOnStale: string | null };
   try {
@@ -303,29 +244,17 @@ export async function runCommand(
     retrospectorReadGlobs: layout.retrospectorReadGlobs,
   };
 
-  // Per-run sandbox: build once, reuse across cycles. The legacy `--tag`
-  // layout still needs a sandbox (the Worker's runCommand routes through
-  // it); we synthesize a runId-shaped value from the tag so the profile's
-  // per-worktree paths are stable strings.
+  // Per-run sandbox: build once, reuse across cycles.
   const sandboxFactory = io.sandboxFactory ?? defaultSandboxFactory;
   const network = config.runtime.network ?? "allow";
   const envPassthrough = config.runtime.env?.passthrough ?? [];
-  const sandbox =
-    layout.kind === "run"
-      ? sandboxFactory({
-          userRepoRoot: opts.cwd,
-          worktreeRoot: layout.worktreeRoot,
-          runId: layout.runId,
-          network,
-          envPassthrough,
-        })
-      : sandboxFactory({
-          userRepoRoot: opts.cwd,
-          worktreeRoot: opts.cwd,
-          runId: `tag-${layout.tag}`,
-          network,
-          envPassthrough,
-        });
+  const sandbox = sandboxFactory({
+    userRepoRoot: opts.cwd,
+    worktreeRoot: layout.worktreeRoot,
+    runId: layout.runId,
+    network,
+    envPassthrough,
+  });
 
   // Loop.
   let cyclesRan = 0;
@@ -353,13 +282,9 @@ export async function runCommand(
         rolePrompts,
         toolsetPaths,
         sandbox,
-        ...(layout.kind === "run"
-          ? {
-              runId: layout.runId,
-              worktreeRoot: layout.worktreeRoot,
-              lastInstallStamp: layout.lastInstall,
-            }
-          : {}),
+        runId: layout.runId,
+        worktreeRoot: layout.worktreeRoot,
+        lastInstallStamp: layout.lastInstall,
         onMetricResult: (phase, event) => {
           // Skip the success and the skipped-by-sampling cases — both are
           // expected. Surface anything that signals a misconfigured metric so
