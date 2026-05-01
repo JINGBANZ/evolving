@@ -52,7 +52,7 @@ const dispatch = async (): Promise<never> => {
   if (command === "init") {
     const r = await initCommand({ cwd, tag, reinit }, io);
     if (r.kind === "ok") {
-      io.print(`init complete: tag=${r.tag} branch=${r.branch}`);
+      io.print(`init complete: runId=${r.runId} worktree=${r.worktreePath} branch=${r.branch}`);
       process.exit(0);
     }
     console.error(`init failed: ${r.reason}`);

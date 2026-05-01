@@ -40,7 +40,18 @@ export interface SetupDetection {
  * Recognized ecosystem identifiers. Order matters for fail-closed
  * disambiguation — JS lockfiles, then Python, then Ruby/Go/Rust.
  */
-type Ecosystem = "bun" | "pnpm" | "yarn" | "npm" | "poetry" | "uv" | "pip" | "ruby" | "go" | "rust";
+type Ecosystem =
+  | "bun"
+  | "pnpm"
+  | "yarn"
+  | "npm"
+  | "poetry"
+  | "uv"
+  | "pipenv"
+  | "pip"
+  | "ruby"
+  | "go"
+  | "rust";
 
 interface EcosystemDef {
   name: Ecosystem;
@@ -55,7 +66,7 @@ const ECOSYSTEMS: EcosystemDef[] = [
     name: "bun",
     markers: ["bun.lock", "bun.lockb"],
     build: (root) => ({
-      command: "bun install",
+      command: "bun install --frozen-lockfile",
       // Prefer the marker file actually present so the staleness check in
       // §3.3 doesn't hash a missing file.
       markerFile: existsSync(join(root, "bun.lock")) ? "bun.lock" : "bun.lockb",
@@ -66,7 +77,7 @@ const ECOSYSTEMS: EcosystemDef[] = [
     name: "pnpm",
     markers: ["pnpm-lock.yaml"],
     build: () => ({
-      command: "pnpm install",
+      command: "pnpm install --frozen-lockfile",
       markerFile: "pnpm-lock.yaml",
       installedSentinel: "node_modules",
     }),
@@ -75,7 +86,7 @@ const ECOSYSTEMS: EcosystemDef[] = [
     name: "yarn",
     markers: ["yarn.lock"],
     build: () => ({
-      command: "yarn install",
+      command: "yarn install --frozen-lockfile",
       markerFile: "yarn.lock",
       installedSentinel: "node_modules",
     }),
@@ -84,7 +95,7 @@ const ECOSYSTEMS: EcosystemDef[] = [
     name: "npm",
     markers: ["package-lock.json"],
     build: () => ({
-      command: "npm install",
+      command: "npm ci",
       markerFile: "package-lock.json",
       installedSentinel: "node_modules",
     }),
@@ -105,6 +116,17 @@ const ECOSYSTEMS: EcosystemDef[] = [
       command: "uv sync",
       markerFile: "uv.lock",
       installedSentinel: ".venv",
+    }),
+  },
+  {
+    name: "pipenv",
+    markers: ["Pipfile.lock"],
+    build: () => ({
+      command: "pipenv install",
+      markerFile: "Pipfile.lock",
+      // pipenv stores the venv outside the project by default; no canonical
+      // local sentinel, so fall back to the marker file.
+      installedSentinel: "Pipfile.lock",
     }),
   },
   {
