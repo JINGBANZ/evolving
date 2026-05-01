@@ -259,6 +259,132 @@ describe("retrospectCommand", () => {
     });
   });
 
+  test("--run <runId> — reads run-dir log and writes artifact with runId in filename", async () => {
+    await withTempDir(async (cwd) => {
+      writeBaseConfig(cwd);
+      const runId = "abc12345";
+      const runDir = join(cwd, ".evolving", "runs", runId);
+      mkdirSync(runDir, { recursive: true });
+      // Run-path layout: prompts live at .evolving/prompts/, log under run-dir.
+      writePrompts(join(cwd, ".evolving", "prompts"));
+      writeLog(join(runDir, "log.jsonl"), [keepEntry(1), discardEntry(2, "x")]);
+
+      const { io, lines } = captureIO();
+      const r = await retrospectCommand(
+        { cwd, run: runId, runtimeFactory: () => fakeRuntime(validOutput) },
+        io,
+      );
+      expect(r.kind).toBe("ok");
+
+      const dir = join(cwd, ".evolving", "retrospectives");
+      const files = readdirSync(dir).filter((f) => f.endsWith(".md"));
+      expect(files.length).toBe(1);
+      // Filename includes the runId so per-run artifacts don't collide.
+      expect(files[0]).toContain(runId);
+      expect(files[0]).toMatch(/-abc12345\.md$/);
+
+      const body = readFileSync(join(dir, files[0] ?? ""), "utf8");
+      // Cycle range derived from the run-dir log (1–2), proving we read the
+      // right log file (not the legacy `evolving.log.jsonl` at the root).
+      expect(body).toContain("Cycle range: 1–2");
+
+      const printed = lines.join("\n");
+      expect(printed).toContain(files[0] ?? "");
+    });
+  });
+
+  test("--label <name> — selects the labeled run", async () => {
+    await withTempDir(async (cwd) => {
+      writeBaseConfig(cwd);
+      const runId = "deadbeef";
+      const runDir = join(cwd, ".evolving", "runs", runId);
+      mkdirSync(runDir, { recursive: true });
+      writeFileSync(join(runDir, "label"), "perf\n");
+      writePrompts(join(cwd, ".evolving", "prompts"));
+      writeLog(join(runDir, "log.jsonl"), [keepEntry(1)]);
+
+      const { io } = captureIO();
+      const r = await retrospectCommand(
+        { cwd, label: "perf", runtimeFactory: () => fakeRuntime(validOutput) },
+        io,
+      );
+      expect(r.kind).toBe("ok");
+
+      const dir = join(cwd, ".evolving", "retrospectives");
+      const files = readdirSync(dir).filter((f) => f.endsWith(".md"));
+      expect(files.length).toBe(1);
+      expect(files[0]).toContain(runId);
+    });
+  });
+
+  test("auto-resolves when exactly one run exists and no selector is passed", async () => {
+    await withTempDir(async (cwd) => {
+      writeBaseConfig(cwd);
+      const runId = "11112222";
+      const runDir = join(cwd, ".evolving", "runs", runId);
+      mkdirSync(runDir, { recursive: true });
+      writePrompts(join(cwd, ".evolving", "prompts"));
+      writeLog(join(runDir, "log.jsonl"), [keepEntry(1)]);
+
+      const { io } = captureIO();
+      const r = await retrospectCommand(
+        { cwd, runtimeFactory: () => fakeRuntime(validOutput) },
+        io,
+      );
+      expect(r.kind).toBe("ok");
+
+      const dir = join(cwd, ".evolving", "retrospectives");
+      const files = readdirSync(dir).filter((f) => f.endsWith(".md"));
+      expect(files.length).toBe(1);
+      expect(files[0]).toContain(runId);
+    });
+  });
+
+  test("returns run-not-found for an unknown runId", async () => {
+    await withTempDir(async (cwd) => {
+      writeBaseConfig(cwd);
+      // Create one real run-dir so listRuns isn't empty (otherwise the
+      // not-found path falls back to legacy main).
+      mkdirSync(join(cwd, ".evolving", "runs", "aaaa1111"), { recursive: true });
+      writePrompts(join(cwd, ".evolving", "prompts"));
+
+      const { io } = captureIO();
+      const r = await retrospectCommand(
+        { cwd, run: "deadbeef", runtimeFactory: () => fakeRuntime(validOutput) },
+        io,
+      );
+      expect(r.kind).toBe("run-not-found");
+      if (r.kind === "run-not-found") {
+        expect(r.reason).toContain("deadbeef");
+      }
+    });
+  });
+
+  test("returns run-ambiguous when multiple runs exist and no selector is passed", async () => {
+    await withTempDir(async (cwd) => {
+      writeBaseConfig(cwd);
+      mkdirSync(join(cwd, ".evolving", "runs", "aaaa1111"), { recursive: true });
+      mkdirSync(join(cwd, ".evolving", "runs", "bbbb2222"), { recursive: true });
+      writePrompts(join(cwd, ".evolving", "prompts"));
+
+      const { io, lines } = captureIO();
+      const r = await retrospectCommand(
+        { cwd, runtimeFactory: () => fakeRuntime(validOutput) },
+        io,
+      );
+      expect(r.kind).toBe("run-ambiguous");
+      if (r.kind === "run-ambiguous") {
+        expect(r.runs).toHaveLength(2);
+        const ids = r.runs.map((x) => x.runId).sort();
+        expect(ids).toEqual(["aaaa1111", "bbbb2222"]);
+      }
+      // The user sees both options surfaced in the print stream.
+      const printed = lines.join("\n");
+      expect(printed).toContain("aaaa1111");
+      expect(printed).toContain("bbbb2222");
+    });
+  });
+
   test("empty log — still runs (agent gets an empty window) and writes the artifact", async () => {
     await withTempDir(async (cwd) => {
       writeBaseConfig(cwd);

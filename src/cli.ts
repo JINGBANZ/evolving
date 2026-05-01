@@ -61,11 +61,17 @@ const dispatch = async (): Promise<never> => {
     process.exit(1);
   }
   if (command === "merge") {
-    const r = await mergeCommand({ cwd, tag, into }, io);
+    const r = await mergeCommand({ cwd, tag, run, label, into }, io);
     if (r.kind === "ok" || r.kind === "aborted") process.exit(0);
     // Non-zero so scripts notice; for `merge-failed` the conflict markers
     // (or hook rejection) stay in place for the user.
-    if (r.kind === "branch-error" || r.kind === "dirty-tree" || r.kind === "merge-failed") {
+    if (
+      r.kind === "branch-error" ||
+      r.kind === "dirty-tree" ||
+      r.kind === "merge-failed" ||
+      r.kind === "run-not-found" ||
+      r.kind === "run-ambiguous"
+    ) {
       process.exit(1);
     }
     const _exhaustive: never = r;
@@ -73,8 +79,12 @@ const dispatch = async (): Promise<never> => {
     process.exit(1);
   }
   if (command === "retrospect") {
-    const r = await retrospectCommand({ cwd, tag }, io);
+    const r = await retrospectCommand({ cwd, tag, run, label }, io);
     if (r.kind === "ok") process.exit(0);
+    if (r.kind === "run-not-found" || r.kind === "run-ambiguous") {
+      console.error(`retrospect aborted: ${r.reason}`);
+      process.exit(1);
+    }
     // `agent-error` and `config-error` already printed a human-readable line.
     process.exit(1);
   }
@@ -83,12 +93,14 @@ const dispatch = async (): Promise<never> => {
       console.error(`history: --since requires a number, got '${sinceRaw}'`);
       process.exit(1);
     }
-    const r = await historyCommand({ cwd, tag, all, since }, io);
+    const r = await historyCommand({ cwd, tag, run, label, all, since }, io);
     if (r.kind === "ok") process.exit(0);
-    // The exit type is currently always "ok"; the never check guards future
-    // additions (e.g. a "log-error" branch) from going un-handled.
-    const _exhaustive: never = r.kind;
-    console.error(`history produced an unrecognized exit kind: ${String(_exhaustive)}`);
+    if (r.kind === "run-not-found" || r.kind === "run-ambiguous") {
+      console.error(`history aborted: ${r.reason}`);
+      process.exit(1);
+    }
+    const _exhaustive: never = r;
+    console.error(`history produced an unrecognized exit kind: ${JSON.stringify(_exhaustive)}`);
     process.exit(1);
   }
   if (command === "run") {
