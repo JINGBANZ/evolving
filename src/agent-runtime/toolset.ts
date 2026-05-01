@@ -90,13 +90,10 @@ export function buildToolset(
         searchFiles,
         listFiles,
         createRunCommand({ sandbox }),
-        createWriteFile({
-          protectedPaths: config.boundaries.protectedPaths,
-          allowedFileExtensions: config.boundaries.allowedFileExtensions,
-        }),
+        createWriteFile(),
       ];
       if (config.boundaries.allowDelete) {
-        tools.push(createDeleteFile({ protectedPaths: config.boundaries.protectedPaths }));
+        tools.push(createDeleteFile());
       }
       return tools;
     }

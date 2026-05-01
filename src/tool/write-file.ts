@@ -1,8 +1,7 @@
 /**
  * `writeFile` — Worker-only tool. Writes `content` to `path`, creating
- * parent directories as needed. Validates against the full mutation
- * policy (cwd-scope, `.git/` layer-1 block, protected paths, allowed
- * extensions) before touching the filesystem.
+ * parent directories as needed. Validates against the mutation policy
+ * (cwd-scope, `.git/` layer-1 block) before touching the filesystem.
  *
  * Path safety chain: `mutation-policy.ts` → `path-scope.ts` → `node:fs`.
  * The tool body never duplicates the checks; it delegates and acts on
@@ -16,7 +15,7 @@
 import { writeFile as fsWriteFile, mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
-import { checkMutationPath, type MutationPolicy } from "./mutation-policy.js";
+import { checkMutationPath } from "./mutation-policy.js";
 import type { Tool, ToolResult } from "./types.js";
 
 const inputSchema = z.object({
@@ -26,24 +25,14 @@ const inputSchema = z.object({
 
 type WriteFileInput = z.infer<typeof inputSchema>;
 
-export interface WriteFileOptions {
-  protectedPaths: readonly string[];
-  allowedFileExtensions: readonly string[];
-}
-
-export function createWriteFile(options: WriteFileOptions): Tool<WriteFileInput> {
-  const policy: MutationPolicy = {
-    protectedPaths: options.protectedPaths,
-    allowedFileExtensions: options.allowedFileExtensions,
-  };
-
+export function createWriteFile(): Tool<WriteFileInput> {
   return {
     name: "writeFile",
     description:
-      "Write `content` to `path` (UTF-8). Creates parent directories. Rejected for paths outside cwd, inside .git/, in any configured protected path, or with a disallowed extension.",
+      "Write `content` to `path` (UTF-8). Creates parent directories. Rejected for paths outside cwd or inside .git/.",
     inputSchema,
     async execute(input, ctx): Promise<ToolResult> {
-      const check = await checkMutationPath(input.path, ctx.cwd, policy);
+      const check = await checkMutationPath(input.path, ctx.cwd);
       if (!check.ok) {
         return { data: check.reason, isError: true };
       }

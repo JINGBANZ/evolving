@@ -3,8 +3,7 @@
  * §10's `allowDelete` enforcement, the orchestrator does not construct
  * this tool when `boundaries.allowDelete` is `false`. When constructed,
  * the tool itself enforces the same path invariants as `writeFile`
- * (cwd-scope, `.git/` layer-1 block, protected paths) but skips the
- * extension allowlist — extensions in spec §10 gate writes only.
+ * (cwd-scope, `.git/` layer-1 block).
  *
  * Refuses directories. Use `unlink`, not `rm -rf`; agents wanting to
  * remove a tree must do it file-by-file (a single deletion never
@@ -13,7 +12,7 @@
 
 import { unlink } from "node:fs/promises";
 import { z } from "zod";
-import { checkMutationPath, type MutationPolicy } from "./mutation-policy.js";
+import { checkMutationPath } from "./mutation-policy.js";
 import type { Tool, ToolResult } from "./types.js";
 
 const inputSchema = z.object({
@@ -22,23 +21,14 @@ const inputSchema = z.object({
 
 type DeleteFileInput = z.infer<typeof inputSchema>;
 
-export interface DeleteFileOptions {
-  protectedPaths: readonly string[];
-}
-
-export function createDeleteFile(options: DeleteFileOptions): Tool<DeleteFileInput> {
-  const policy: MutationPolicy = {
-    protectedPaths: options.protectedPaths,
-    allowedFileExtensions: null,
-  };
-
+export function createDeleteFile(): Tool<DeleteFileInput> {
   return {
     name: "deleteFile",
     description:
-      "Delete a single file at `path`. Refuses directories — use the tool repeatedly to remove a tree. Rejected for paths outside cwd, inside .git/, or in any configured protected path.",
+      "Delete a single file at `path`. Refuses directories — use the tool repeatedly to remove a tree. Rejected for paths outside cwd or inside .git/.",
     inputSchema,
     async execute(input, ctx): Promise<ToolResult> {
-      const check = await checkMutationPath(input.path, ctx.cwd, policy);
+      const check = await checkMutationPath(input.path, ctx.cwd);
       if (!check.ok) {
         return { data: check.reason, isError: true };
       }

@@ -15,36 +15,26 @@ function withTempDir(fn: (dir: string) => Promise<void> | void): Promise<void> {
   })();
 }
 
-const policy = {
-  protectedPaths: ["src/auth/", "database/migrations"],
-  allowedFileExtensions: [".ts", ".json"],
-};
-
-const policyNoExt = {
-  protectedPaths: ["src/auth/"],
-  allowedFileExtensions: null,
-};
-
 describe("checkMutationPath", () => {
-  test("accepts a valid path with allowed extension", async () => {
+  test("accepts a valid in-cwd path", async () => {
     await withTempDir(async (cwd) => {
-      const r = await checkMutationPath("src/foo.ts", cwd, policy);
+      const r = await checkMutationPath("src/foo.ts", cwd);
       expect(r.ok).toBe(true);
     });
   });
 
   test("rejects path outside cwd", async () => {
     await withTempDir(async (cwd) => {
-      const r = await checkMutationPath("../escape.ts", cwd, policy);
+      const r = await checkMutationPath("../escape.ts", cwd);
       expect(r.ok).toBe(false);
       if (!r.ok) expect(r.reason).toContain("outside the working directory");
     });
   });
 
-  test("rejects .git/ layer-1 even if not in protectedPaths", async () => {
+  test("rejects .git/ layer-1", async () => {
     await withTempDir(async (cwd) => {
       mkdirSync(join(cwd, ".git"));
-      const r = await checkMutationPath(".git/config", cwd, policy);
+      const r = await checkMutationPath(".git/config", cwd);
       expect(r.ok).toBe(false);
       if (!r.ok) expect(r.reason).toContain("layer-1 framework-disallowed");
     });
@@ -52,7 +42,7 @@ describe("checkMutationPath", () => {
 
   test("rejects nested .git/ paths", async () => {
     await withTempDir(async (cwd) => {
-      const r = await checkMutationPath(".git/objects/abc", cwd, policy);
+      const r = await checkMutationPath(".git/objects/abc", cwd);
       expect(r.ok).toBe(false);
       if (!r.ok) expect(r.reason).toContain("layer-1");
     });
@@ -60,7 +50,7 @@ describe("checkMutationPath", () => {
 
   test("rejects a .git segment at any depth (vendored repo)", async () => {
     await withTempDir(async (cwd) => {
-      const r = await checkMutationPath("src/vendor/foo/.git/HEAD", cwd, policy);
+      const r = await checkMutationPath("src/vendor/foo/.git/HEAD", cwd);
       expect(r.ok).toBe(false);
       if (!r.ok) expect(r.reason).toContain(".git segment");
     });
@@ -69,58 +59,7 @@ describe("checkMutationPath", () => {
   test("does not reject paths that merely contain '.git' as a substring", async () => {
     await withTempDir(async (cwd) => {
       // `.gitignore` is a single segment with `.git` as substring, not as a segment itself.
-      const r = await checkMutationPath(".gitignore", cwd, {
-        protectedPaths: [],
-        allowedFileExtensions: [""],
-      });
-      expect(r.ok).toBe(true);
-    });
-  });
-
-  test("rejects protectedPaths with prefix match", async () => {
-    await withTempDir(async (cwd) => {
-      const r = await checkMutationPath("src/auth/login.ts", cwd, policy);
-      expect(r.ok).toBe(false);
-      if (!r.ok) expect(r.reason).toContain("protected path");
-    });
-  });
-
-  test("rejects protectedPaths whether or not the prefix has a trailing slash", async () => {
-    await withTempDir(async (cwd) => {
-      // 'database/migrations' is configured without trailing slash
-      const r = await checkMutationPath("database/migrations/001.sql", cwd, policy);
-      expect(r.ok).toBe(false);
-      if (!r.ok) expect(r.reason).toContain("protected path");
-    });
-  });
-
-  test("does not match a protected prefix on a differently-named sibling", async () => {
-    await withTempDir(async (cwd) => {
-      // 'src/authority.ts' must NOT be matched by 'src/auth/' — exact dir boundary
-      const r = await checkMutationPath("src/authority.ts", cwd, policy);
-      expect(r.ok).toBe(true);
-    });
-  });
-
-  test("rejects disallowed extensions when allowlist is set", async () => {
-    await withTempDir(async (cwd) => {
-      const r = await checkMutationPath("foo.sh", cwd, policy);
-      expect(r.ok).toBe(false);
-      if (!r.ok) expect(r.reason).toContain("not in allowedFileExtensions");
-    });
-  });
-
-  test("rejects no-extension files when '' is not in allowlist", async () => {
-    await withTempDir(async (cwd) => {
-      const r = await checkMutationPath("Makefile", cwd, policy);
-      expect(r.ok).toBe(false);
-      if (!r.ok) expect(r.reason).toContain("(none)");
-    });
-  });
-
-  test("skips the extension check when allowedFileExtensions is null", async () => {
-    await withTempDir(async (cwd) => {
-      const r = await checkMutationPath("foo.sh", cwd, policyNoExt);
+      const r = await checkMutationPath(".gitignore", cwd);
       expect(r.ok).toBe(true);
     });
   });
@@ -131,7 +70,7 @@ describe("checkMutationPath", () => {
       try {
         writeFileSync(join(outside, "secret.ts"), "");
         symlinkSync(join(outside, "secret.ts"), join(cwd, "alias.ts"));
-        const r = await checkMutationPath("alias.ts", cwd, policy);
+        const r = await checkMutationPath("alias.ts", cwd);
         expect(r.ok).toBe(false);
       } finally {
         rmSync(outside, { recursive: true, force: true });
@@ -143,7 +82,7 @@ describe("checkMutationPath", () => {
     // realpath(cwd) fails (ENOENT) — the policy gate should fall back to
     // the lexical cwd rather than crash, and continue applying its checks.
     const ghostCwd = join(tmpdir(), `evolving-mut-ghost-${Date.now()}`);
-    const r = await checkMutationPath("foo.ts", ghostCwd, policy);
+    const r = await checkMutationPath("foo.ts", ghostCwd);
     expect(r.ok).toBe(true);
   });
 });
