@@ -1,6 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -9,7 +17,13 @@ import type {
   AgentRuntime,
 } from "../../../src/agent-runtime/runtime.js";
 import type { AgentRole, ToolsetPaths } from "../../../src/agent-runtime/toolset.js";
+import { addWorktree } from "../../../src/git/worktree.js";
 import { runCycle } from "../../../src/orchestrator/run-cycle.js";
+import type {
+  SandboxedSpawnOpts,
+  SandboxedSpawnResult,
+  SandboxManager,
+} from "../../../src/sandbox/manager.js";
 import type { Config } from "../../../src/schema/config.js";
 import type { CycleEntry } from "../../../src/schema/log-entry.js";
 import { assertInsideTmpdir, sanitizedGitEnv } from "../../helpers/temp-git-repo.js";
@@ -904,6 +918,527 @@ describe("runCycle — diff classification + integration", () => {
         expect(result.diffStats.codeFilesChanged).toEqual(["feat.ts"]);
         expect(result.diffStats.codeLinesAdded).toBe(2);
       }
+    });
+  });
+});
+
+// -------------------------------------------------------------------- //
+// Preflight + setup phases (Task 27)                                    //
+// -------------------------------------------------------------------- //
+
+/**
+ * Spin up a real evolving worktree under a host repo. The host repo gets a
+ * single seed commit on `main`; `addWorktree` then creates the per-run
+ * worktree at `.evolving/worktrees/<runId>/` checked out on
+ * `evolving/<runId>`. Returns both paths for the test to drive.
+ */
+async function withWorktreeSetup(
+  runId: string,
+  fn: (paths: { repoRoot: string; worktreeRoot: string }) => Promise<void>,
+): Promise<void> {
+  const repoRoot = mkdtempSync(join(tmpdir(), "evolving-wt-"));
+  assertInsideTmpdir(repoRoot);
+  try {
+    runSync(repoRoot, "git", ["init", "-q", "-b", "main"]);
+    runSync(repoRoot, "git", ["config", "--local", "user.email", "test@evolving.local"]);
+    runSync(repoRoot, "git", ["config", "--local", "user.name", "Evolving Test"]);
+    runSync(repoRoot, "git", ["config", "--local", "commit.gpgsign", "false"]);
+    writeFileSync(join(repoRoot, "README.md"), "seed");
+    runSync(repoRoot, "git", ["add", "README.md"]);
+    runSync(repoRoot, "git", ["commit", "-q", "-m", "seed"]);
+    const { worktreeRoot } = await addWorktree({ repoRoot, runId, baseBranch: "main" });
+    // The seed file lives in the worktree too — write a passing test script.
+    writeFileSync(
+      join(worktreeRoot, "test.sh"),
+      `#!/bin/sh
+echo "5 pass"
+echo "0 fail"
+echo "All files | 95 |"
+exit 0
+`,
+    );
+    runSync(worktreeRoot, "chmod", ["+x", "test.sh"]);
+    await fn({ repoRoot, worktreeRoot });
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+}
+
+/**
+ * A scripted {@link SandboxManager}. Each spawned command is matched
+ * against a sequence of handlers; the first match wins. Records every
+ * spawn for inspection.
+ */
+function scriptedSandbox(
+  handlers: {
+    match: (opts: SandboxedSpawnOpts) => boolean;
+    result: SandboxedSpawnResult;
+  }[],
+): { sandbox: SandboxManager; spawns: SandboxedSpawnOpts[] } {
+  const spawns: SandboxedSpawnOpts[] = [];
+  const violations = { violations: [] } as unknown as SandboxedSpawnResult["violations"];
+  const sandbox: SandboxManager = {
+    async spawn(opts) {
+      spawns.push(opts);
+      const h = handlers.find((x) => x.match(opts));
+      if (!h) throw new Error(`scripted sandbox: no match for ${opts.command}`);
+      return h.result;
+    },
+    violations: () => violations,
+  };
+  return { sandbox, spawns };
+}
+
+const passingTestSpawn: SandboxedSpawnResult = {
+  stdout: "5 pass\n0 fail\nAll files | 95 |\n",
+  stderr: "",
+  exitCode: 0,
+  violations: { violations: [] } as unknown as SandboxedSpawnResult["violations"],
+  timedOut: false,
+};
+
+describe("runCycle — preflight phase (Task 27)", () => {
+  test("planted HEAD file at worktree root → phase: preflight, no Scout invocation", async () => {
+    await withWorktreeSetup("plant1", async ({ worktreeRoot }) => {
+      // Plant a fake bare-repo HEAD file at the worktree root before runCycle.
+      writeFileSync(join(worktreeRoot, "HEAD"), "ref: refs/heads/main\n");
+
+      const calls: AgentRunOptions[] = [];
+      const runtime: AgentRuntime = {
+        async run(opts) {
+          calls.push(opts);
+          throw new Error("Scout should not be invoked when preflight rejects");
+        },
+      };
+
+      const result = await runCycle({
+        ...baseDeps(worktreeRoot, runtime),
+        runId: "plant1",
+        worktreeRoot,
+      });
+
+      expect(result.status).toBe("crash");
+      if (result.status === "crash") {
+        expect(result.phase).toBe("preflight");
+        expect(result.error).toContain("bare-repo plant detected");
+        expect(result.learnings).toContain("preflight rejected the worktree state");
+      }
+      expect(calls).toHaveLength(0);
+    });
+  });
+
+  test("out-of-tree top-level symlink → phase: preflight", async () => {
+    await withWorktreeSetup("plant2", async ({ worktreeRoot }) => {
+      // A symlink at the top of the worktree pointing outside it is the
+      // second class of plant scrubBareRepoPlants rejects.
+      const outside = mkdtempSync(join(tmpdir(), "evolving-outside-"));
+      assertInsideTmpdir(outside);
+      try {
+        symlinkSync(outside, join(worktreeRoot, "escape"));
+        const runtime: AgentRuntime = {
+          async run() {
+            throw new Error("Scout should not be invoked");
+          },
+        };
+        const result = await runCycle({
+          ...baseDeps(worktreeRoot, runtime),
+          runId: "plant2",
+          worktreeRoot,
+        });
+        expect(result.status).toBe("crash");
+        if (result.status === "crash") {
+          expect(result.phase).toBe("preflight");
+          expect(result.error).toContain("symlink");
+        }
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+      }
+    });
+  });
+
+  test("clean worktree → preflight passes; cycle proceeds to Scout", async () => {
+    await withWorktreeSetup("clean1", async ({ worktreeRoot }) => {
+      const { runtime } = fakeRuntime([ok("scout", idleScout)]);
+      const { sandbox } = scriptedSandbox([{ match: () => true, result: passingTestSpawn }]);
+      const result = await runCycle({
+        ...baseDeps(worktreeRoot, runtime),
+        runId: "clean1",
+        worktreeRoot,
+        sandbox,
+      });
+      expect(result.status).toBe("idle");
+    });
+  });
+
+  test("plant detected mid-cycle (S-R3-3): scrub before orchestrator-side git diff catches Worker plant", async () => {
+    await withWorktreeSetup("midplant", async ({ worktreeRoot }) => {
+      // The Worker handler plants a HEAD file during its phase, simulating
+      // an agent that wrote a malicious file. The scrub before the diff
+      // classifier's git invocation must catch it before git reinterprets
+      // the worktree.
+      const runtime: AgentRuntime = {
+        async run(opts) {
+          const role = rolePromptForTool(opts);
+          if (role === "scout") {
+            return {
+              output: JSON.stringify(validScout()),
+              tokensUsed: 100,
+              durationMs: 50,
+              status: "ok",
+            };
+          }
+          if (role === "worker") {
+            // Plant *during* the Worker phase — runCycle's pre-diff scrub
+            // should reject this before the diff classifier runs.
+            writeFileSync(join(worktreeRoot, "objects"), "evil");
+            return {
+              output: JSON.stringify(validWorker),
+              tokensUsed: 200,
+              durationMs: 50,
+              status: "ok",
+            };
+          }
+          throw new Error(`unexpected role ${role}`);
+        },
+      };
+      const { sandbox } = scriptedSandbox([{ match: () => true, result: passingTestSpawn }]);
+      const result = await runCycle({
+        ...baseDeps(worktreeRoot, runtime),
+        runId: "midplant",
+        worktreeRoot,
+        sandbox,
+      });
+      expect(result.status).toBe("crash");
+      // The scrub throws inside the diff-classifier phase's try block;
+      // the outer catch maps it to a crash with phase = "diff-classifier".
+      if (result.status === "crash") {
+        expect(result.phase).toBe("diff-classifier");
+        expect(result.error).toContain("bare-repo plant detected");
+      }
+    });
+  });
+});
+
+describe("runCycle — setup phase (Task 27)", () => {
+  test("setup runs when installedSentinel is missing", async () => {
+    await withWorktreeSetup("setup1", async ({ worktreeRoot }) => {
+      const stamp = join(worktreeRoot, ".home", "last-install");
+      writeFileSync(join(worktreeRoot, "package.json"), '{"name":"x"}');
+      // Sentinel `node_modules` does NOT exist → setup must run.
+      const setupCommands: string[] = [];
+      const { sandbox, spawns } = scriptedSandbox([
+        {
+          match: (o) => o.command.includes("npm install"),
+          result: {
+            stdout: "ok",
+            stderr: "",
+            exitCode: 0,
+            violations: { violations: [] } as unknown as SandboxedSpawnResult["violations"],
+            timedOut: false,
+          },
+        },
+        { match: () => true, result: passingTestSpawn },
+      ]);
+      // After "install", create the sentinel so the post-test scrub doesn't
+      // re-trigger; also create node_modules to stop further re-install.
+      const wrappedSandbox: SandboxManager = {
+        ...sandbox,
+        async spawn(opts) {
+          if (opts.command.includes("npm install")) {
+            setupCommands.push(opts.command);
+            mkdirSync(join(worktreeRoot, "node_modules"));
+          }
+          return sandbox.spawn(opts);
+        },
+        violations: sandbox.violations,
+      };
+
+      const { runtime } = fakeRuntime([ok("scout", idleScout)]);
+      const config: Partial<Config> = {
+        setup: {
+          command: "npm install",
+          markerFile: "package.json",
+          installedSentinel: "node_modules",
+        },
+      };
+      const result = await runCycle({
+        ...baseDeps(worktreeRoot, runtime, config),
+        runId: "setup1",
+        worktreeRoot,
+        sandbox: wrappedSandbox,
+        lastInstallStamp: stamp,
+      });
+      expect(result.status).toBe("idle");
+      expect(setupCommands).toEqual(["npm install"]);
+      // Stamp file should now exist with the marker file's hash.
+      expect(existsSync(stamp)).toBe(true);
+      expect(readFileSync(stamp, "utf8")).toMatch(/^[a-f0-9]{64}$/);
+      // The sandbox saw at least the install + the test command.
+      expect(spawns.length).toBeGreaterThanOrEqual(2);
+    });
+  });
+
+  test("setup runs when markerFile hash differs from stored stamp", async () => {
+    await withWorktreeSetup("setup2", async ({ worktreeRoot }) => {
+      const stamp = join(worktreeRoot, ".home", "last-install");
+      mkdirSync(join(worktreeRoot, ".home"));
+      // Sentinel is present, but the stored stamp doesn't match the
+      // current marker contents — setup must re-run.
+      mkdirSync(join(worktreeRoot, "node_modules"));
+      writeFileSync(join(worktreeRoot, "package.json"), '{"name":"x","version":"2"}');
+      writeFileSync(stamp, "deadbeef".repeat(8));
+
+      let setupRan = 0;
+      const { sandbox } = scriptedSandbox([
+        {
+          match: (o) => o.command === "bun install",
+          result: {
+            stdout: "",
+            stderr: "",
+            exitCode: 0,
+            violations: { violations: [] } as unknown as SandboxedSpawnResult["violations"],
+            timedOut: false,
+          },
+        },
+        { match: () => true, result: passingTestSpawn },
+      ]);
+      const wrappedSandbox: SandboxManager = {
+        ...sandbox,
+        async spawn(opts) {
+          if (opts.command === "bun install") setupRan++;
+          return sandbox.spawn(opts);
+        },
+        violations: sandbox.violations,
+      };
+      const { runtime } = fakeRuntime([ok("scout", idleScout)]);
+      const config: Partial<Config> = {
+        setup: {
+          command: "bun install",
+          markerFile: "package.json",
+          installedSentinel: "node_modules",
+        },
+      };
+      const result = await runCycle({
+        ...baseDeps(worktreeRoot, runtime, config),
+        runId: "setup2",
+        worktreeRoot,
+        sandbox: wrappedSandbox,
+        lastInstallStamp: stamp,
+      });
+      expect(result.status).toBe("idle");
+      expect(setupRan).toBe(1);
+      // Stamp now reflects the new marker hash (no longer "deadbeef…").
+      expect(readFileSync(stamp, "utf8")).not.toContain("deadbeef");
+    });
+  });
+
+  test("setup is skipped when marker hash matches stored stamp", async () => {
+    await withWorktreeSetup("setup3", async ({ worktreeRoot }) => {
+      const stamp = join(worktreeRoot, ".home", "last-install");
+      mkdirSync(join(worktreeRoot, ".home"));
+      mkdirSync(join(worktreeRoot, "node_modules"));
+      const marker = '{"name":"x"}';
+      writeFileSync(join(worktreeRoot, "package.json"), marker);
+      // Pre-compute the SHA-256 the orchestrator will compute, so the
+      // hashes match and setup is skipped.
+      const { createHash } = await import("node:crypto");
+      const expected = createHash("sha256").update(marker).digest("hex");
+      writeFileSync(stamp, expected);
+
+      let setupRan = 0;
+      const { sandbox } = scriptedSandbox([{ match: () => true, result: passingTestSpawn }]);
+      const wrappedSandbox: SandboxManager = {
+        ...sandbox,
+        async spawn(opts) {
+          if (opts.command === "bun install") setupRan++;
+          return sandbox.spawn(opts);
+        },
+        violations: sandbox.violations,
+      };
+      const { runtime } = fakeRuntime([ok("scout", idleScout)]);
+      const config: Partial<Config> = {
+        setup: {
+          command: "bun install",
+          markerFile: "package.json",
+          installedSentinel: "node_modules",
+        },
+      };
+      const result = await runCycle({
+        ...baseDeps(worktreeRoot, runtime, config),
+        runId: "setup3",
+        worktreeRoot,
+        sandbox: wrappedSandbox,
+        lastInstallStamp: stamp,
+      });
+      expect(result.status).toBe("idle");
+      expect(setupRan).toBe(0);
+    });
+  });
+
+  test("setup failure mid-run → phase: setup crash; next cycle could retry", async () => {
+    await withWorktreeSetup("setup4", async ({ worktreeRoot }) => {
+      const stamp = join(worktreeRoot, ".home", "last-install");
+      mkdirSync(join(worktreeRoot, ".home"));
+      writeFileSync(join(worktreeRoot, "package.json"), '{"name":"x"}');
+
+      const { sandbox } = scriptedSandbox([
+        {
+          match: (o) => o.command === "bun install",
+          result: {
+            stdout: "",
+            stderr: "package not found",
+            exitCode: 127,
+            violations: { violations: [] } as unknown as SandboxedSpawnResult["violations"],
+            timedOut: false,
+          },
+        },
+      ]);
+      const calls: AgentRunOptions[] = [];
+      const runtime: AgentRuntime = {
+        async run(opts) {
+          calls.push(opts);
+          throw new Error("Scout must not run if setup failed");
+        },
+      };
+      const config: Partial<Config> = {
+        setup: {
+          command: "bun install",
+          markerFile: "package.json",
+          installedSentinel: "node_modules",
+        },
+      };
+      const result = await runCycle({
+        ...baseDeps(worktreeRoot, runtime, config),
+        runId: "setup4",
+        worktreeRoot,
+        sandbox,
+        lastInstallStamp: stamp,
+      });
+      expect(result.status).toBe("crash");
+      if (result.status === "crash") {
+        expect(result.phase).toBe("setup");
+        expect(result.error).toContain("setup failed");
+        expect(result.error).toContain("exit 127");
+        expect(result.learnings).toContain("Setup command failed");
+      }
+      // Stamp must NOT be updated on failure — the next cycle must retry.
+      expect(existsSync(stamp)).toBe(false);
+      expect(calls).toHaveLength(0);
+    });
+  });
+
+  test("setup timeout surfaces as setup crash", async () => {
+    await withWorktreeSetup("setup5", async ({ worktreeRoot }) => {
+      const stamp = join(worktreeRoot, ".home", "last-install");
+      writeFileSync(join(worktreeRoot, "package.json"), '{"name":"x"}');
+      const { sandbox } = scriptedSandbox([
+        {
+          match: (o) => o.command === "slow-install",
+          result: {
+            stdout: "",
+            stderr: "",
+            exitCode: null,
+            violations: { violations: [] } as unknown as SandboxedSpawnResult["violations"],
+            timedOut: true,
+          },
+        },
+      ]);
+      const runtime: AgentRuntime = {
+        async run() {
+          throw new Error("should not run");
+        },
+      };
+      const config: Partial<Config> = {
+        setup: {
+          command: "slow-install",
+          markerFile: "package.json",
+          installedSentinel: "node_modules",
+        },
+      };
+      const result = await runCycle({
+        ...baseDeps(worktreeRoot, runtime, config),
+        runId: "setup5",
+        worktreeRoot,
+        sandbox,
+        lastInstallStamp: stamp,
+      });
+      expect(result.status).toBe("crash");
+      if (result.status === "crash") {
+        expect(result.phase).toBe("setup");
+        expect(result.error).toContain("timed out");
+      }
+    });
+  });
+
+  test("setup is skipped when config.setup is unset", async () => {
+    await withWorktreeSetup("setup6", async ({ worktreeRoot }) => {
+      let setupSpawn = 0;
+      const { sandbox } = scriptedSandbox([{ match: () => true, result: passingTestSpawn }]);
+      const wrappedSandbox: SandboxManager = {
+        ...sandbox,
+        async spawn(opts) {
+          // Anything that isn't the test command (sh test.sh) would be a
+          // setup spawn — fail the test if we see one.
+          if (!opts.command.includes("test.sh")) setupSpawn++;
+          return sandbox.spawn(opts);
+        },
+        violations: sandbox.violations,
+      };
+      const { runtime } = fakeRuntime([ok("scout", idleScout)]);
+      const result = await runCycle({
+        ...baseDeps(worktreeRoot, runtime),
+        runId: "setup6",
+        worktreeRoot,
+        sandbox: wrappedSandbox,
+      });
+      expect(result.status).toBe("idle");
+      expect(setupSpawn).toBe(0);
+    });
+  });
+
+  test("setup with empty installedSentinel and missing markerFile → re-installs every cycle", async () => {
+    await withWorktreeSetup("setup7", async ({ worktreeRoot }) => {
+      const stamp = join(worktreeRoot, ".home", "last-install");
+      let setupRan = 0;
+      const { sandbox } = scriptedSandbox([
+        {
+          match: (o) => o.command === "noop-install",
+          result: {
+            stdout: "",
+            stderr: "",
+            exitCode: 0,
+            violations: { violations: [] } as unknown as SandboxedSpawnResult["violations"],
+            timedOut: false,
+          },
+        },
+        { match: () => true, result: passingTestSpawn },
+      ]);
+      const wrappedSandbox: SandboxManager = {
+        ...sandbox,
+        async spawn(opts) {
+          if (opts.command === "noop-install") setupRan++;
+          return sandbox.spawn(opts);
+        },
+        violations: sandbox.violations,
+      };
+      const { runtime } = fakeRuntime([ok("scout", idleScout)]);
+      // Both fields empty: the helper falls through to "always run" path.
+      const config: Partial<Config> = {
+        setup: {
+          command: "noop-install",
+          markerFile: "",
+          installedSentinel: "",
+        },
+      };
+      const result = await runCycle({
+        ...baseDeps(worktreeRoot, runtime, config),
+        runId: "setup7",
+        worktreeRoot,
+        sandbox: wrappedSandbox,
+        lastInstallStamp: stamp,
+      });
+      expect(result.status).toBe("idle");
+      expect(setupRan).toBe(1);
     });
   });
 });

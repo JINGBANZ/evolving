@@ -29,7 +29,11 @@
  * `phase` set to whichever phase just put it over the line.
  */
 
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
+import { dirname, isAbsolute, join } from "node:path";
 import { type CrashCause, synthesizeCrashLearnings } from "../agent-runtime/crash-learnings.js";
 import { summarizeHistory } from "../agent-runtime/history.js";
 import {
@@ -44,9 +48,10 @@ import { classifyDiff } from "../diff-classifier/index.js";
 import { getCurrentCommitHash, resetToCommit } from "../git/checkpoint.js";
 import { getGitDiffSummary } from "../git/diff-summary.js";
 import { runGit } from "../git/run-git.js";
+import { BareRepoPlantError, scrubBareRepoPlants } from "../git/worktree.js";
 import { createSandboxManager, type SandboxManager } from "../sandbox/manager.js";
 import { buildSandboxProfile } from "../sandbox/profile.js";
-import type { Config } from "../schema/config.js";
+import { type Config, getTestFilePatterns } from "../schema/config.js";
 import type {
   CrashEntry,
   CycleEntry,
@@ -77,6 +82,34 @@ export interface CycleDeps {
   rolePrompts: Record<AgentRole, string>;
   toolsetPaths: ToolsetPaths;
   /**
+   * Run identifier passed to {@link scrubBareRepoPlants}. Required when
+   * `worktreeRoot` is supplied — the scrub validates that the worktree's
+   * `.git` pointer file targets `<repoRoot>/.git/worktrees/<runId>`.
+   */
+  runId?: string;
+  /**
+   * The git worktree the cycle operates inside. When supplied, the cycle
+   * scrubs bare-repo plants on entry (preflight) and before every
+   * orchestrator-side git invocation. When absent, scrubs and the setup
+   * phase are skipped — the strangler shape used by tests that drive the
+   * cycle against a plain git repo at `cwd`.
+   */
+  worktreeRoot?: string;
+  /**
+   * Path to the per-run install-stamp file. Holds the SHA-256 of the
+   * project's `setup.markerFile` at the last successful install. The cycle
+   * compares current marker contents against this stamp to decide whether
+   * `setup.command` needs to re-run.
+   */
+  lastInstallStamp?: string;
+  /**
+   * Pre-built {@link SandboxManager} override. Production callers leave this
+   * unset — the cycle constructs a sandbox from `config.runtime` and the
+   * worktree paths. Tests inject a fake to assert on `setup.command` spawn
+   * arguments without exercising ASRT.
+   */
+  sandbox?: SandboxManager;
+  /**
    * Optional logging hook for metric evaluation. Called once per metric per
    * sample (baseline + post-work) with the value + reason for any null.
    * Enables `evolving run` to surface "metric is misconfigured" vs
@@ -85,23 +118,39 @@ export interface CycleDeps {
   onMetricResult?: (phase: "baseline" | "postWork", event: MetricResultEvent) => void;
 }
 
+/** Wall-clock cap on `setup.command`. Generous because cold installs can be slow. */
+const SETUP_TIMEOUT_MS = 15 * 60 * 1000;
+
 export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
   const startedAt = Date.now();
   const tokenTotals = { scout: 0, worker: 0, gatekeeper: 0 };
-  let phase: CrashEntry["phase"] = "baseline";
+  // The preflight phase runs before checkpoint capture: a planted `HEAD`
+  // file at the worktree root would let the very next `git rev-parse` be
+  // misinterpreted, so the scrub gates everything that follows.
+  let phase: CrashEntry["phase"] = "preflight";
   let task: string | null = null;
   let baselineSnap: TestSnapshot | undefined;
   let postWorkSnap: TestSnapshot | undefined;
   // One sandbox per cycle — shared by `runTests` (baseline + post-work) and
   // by the Worker's `runCommand` via `baseRunDeps`. ASRT initializes lazily
   // on first `spawn`, so constructing it up-front is free.
-  const sandbox = buildCycleSandbox(deps);
+  const sandbox = deps.sandbox ?? buildCycleSandbox(deps);
 
   let checkpoint: string;
   try {
+    // Preflight scrub before any I/O. A `BareRepoPlantError` here means a
+    // previous cycle (or a malicious checked-in file) wired the worktree
+    // to look like a bare repo or smuggled an out-of-tree symlink — refuse
+    // to proceed before the orchestrator's git invocations get reinterpreted.
+    await scrubIfWorktree(deps);
     checkpoint = await getCurrentCommitHash(deps.cwd);
+    // Reset to the captured checkpoint so any uncommitted residue from a
+    // prior crashed cycle doesn't leak into this one.
+    await resetToCommit(deps.cwd, checkpoint);
   } catch (err) {
-    // Pre-checkpoint failure — nothing to reset, no tests captured.
+    // Pre-checkpoint failure — nothing to reset, no tests captured. The
+    // `BareRepoPlantError` is the load-bearing case here; surface it as a
+    // preflight crash with the plant path in the error message.
     return crashEntryFromException(
       deps,
       phase,
@@ -115,7 +164,27 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
   }
 
   try {
+    // ----- Setup-staleness phase --------------------------------------
+    phase = "setup";
+    if (await needsReinstall(deps)) {
+      const r = await sandbox.spawn({
+        command: deps.config.setup?.command ?? "",
+        cwd: deps.cwd,
+        timeoutMs: SETUP_TIMEOUT_MS,
+      });
+      if (r.timedOut) {
+        throw new Error(`setup command timed out after ${SETUP_TIMEOUT_MS}ms`);
+      }
+      if (r.exitCode !== 0) {
+        throw new Error(
+          `setup failed (exit ${r.exitCode}): ${(r.stderr || r.stdout).slice(0, 200)}`,
+        );
+      }
+      await updateLastInstallStamp(deps);
+    }
+
     // ----- Baseline tests + metrics ------------------------------------
+    phase = "baseline";
     const baseline = await runTests({
       cwd: deps.cwd,
       command: deps.config.testing.command,
@@ -209,13 +278,13 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
         task,
         baselineSnap,
         undefined,
-        () => resetToCommit(deps.cwd, checkpoint),
+        () => safelyScrubThenReset(deps, checkpoint),
       );
     }
     const workerNotes = workerResult.output.notes;
     if (overTokenBudget(tokenTotals, deps.config)) {
       // Same reasoning as the schema/runtime-fail path above.
-      await safeReset(deps.cwd, checkpoint);
+      await safelyScrubThenReset(deps, checkpoint);
       return crashEntry(
         deps,
         "worker",
@@ -254,12 +323,18 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
 
     // ----- Diff classification ----------------------------------------
     phase = "diff-classifier";
+    // Scrub before every orchestrator-side git invocation: the agent may
+    // have planted a bare-repo file during its phase, and the next git
+    // call would reinterpret the worktree root if it survived.
+    await scrubIfWorktree(deps);
+    const testFilePatterns = getTestFilePatterns(deps.config);
     const diffSummary = await getGitDiffSummary({
       cwd: deps.cwd,
       ref: checkpoint,
-      testFilePatterns: deps.config.boundaries.testFilePatterns,
+      testFilePatterns,
     });
-    const diffStats = classifyDiff(diffSummary, deps.config.boundaries.testFilePatterns);
+    const diffStats = classifyDiff(diffSummary, testFilePatterns);
+    await scrubIfWorktree(deps);
     const rawDiff = await runGit(deps.cwd, ["diff", `${checkpoint}..HEAD`]);
 
     // ----- Gatekeeper -------------------------------------------------
@@ -285,11 +360,11 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
         task,
         baselineSnap,
         postWorkSnap,
-        () => resetToCommit(deps.cwd, checkpoint),
+        () => safelyScrubThenReset(deps, checkpoint),
       );
     }
     if (overTokenBudget(tokenTotals, deps.config)) {
-      await safeReset(deps.cwd, checkpoint);
+      await safelyScrubThenReset(deps, checkpoint);
       return crashEntry(
         deps,
         "gatekeeper",
@@ -309,6 +384,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       gatekeeper: gateResult.output.confusions,
     };
     if (gateResult.output.status === "keep") {
+      await scrubIfWorktree(deps);
       const finalCommit = await getCurrentCommitHash(deps.cwd);
       return keepEntryOf(deps, {
         startedAt,
@@ -324,6 +400,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
         learnings: gateResult.output.learnings,
       });
     }
+    await scrubIfWorktree(deps);
     await resetToCommit(deps.cwd, checkpoint);
     return discardEntryOf(deps, {
       startedAt,
@@ -340,6 +417,17 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
   } catch (err) {
     // Catch-all: any unexpected exception during the loop. Reset so the
     // working tree is clean before the next cycle, then log the crash.
+    // Skip the scrub-before-reset if the original error was itself a
+    // plant detection — repeating it would just throw the same error.
+    if (!(err instanceof BareRepoPlantError)) {
+      try {
+        await scrubIfWorktree(deps);
+      } catch {
+        // The scrub may itself fail (e.g. agent planted a HEAD between
+        // the catch and now). Swallow — `safeReset` is best-effort and
+        // leaving the crash entry intact is more useful than masking it.
+      }
+    }
     await safeReset(deps.cwd, checkpoint);
     return crashEntryFromException(
       deps,
@@ -781,6 +869,24 @@ async function safeReset(cwd: string, checkpoint: string): Promise<void> {
   await safeRun(() => resetToCommit(cwd, checkpoint));
 }
 
+/**
+ * Worker / Gatekeeper post-phase reset: scrub bare-repo plants first so a
+ * malicious file dropped during the agent phase can't reinterpret the
+ * `git reset --hard` invocation. Both calls are best-effort — a plant
+ * detected here is logged via the catch-up at the call site (the cycle
+ * is already crashing), and a reset failure shouldn't mask the original
+ * crash cause.
+ */
+async function safelyScrubThenReset(deps: CycleDeps, checkpoint: string): Promise<void> {
+  try {
+    await scrubIfWorktree(deps);
+  } catch {
+    // The plant gets surfaced through the crash entry's `phase` if the
+    // outer catch picks it up; here we swallow so the reset still attempts.
+  }
+  await safeReset(deps.cwd, checkpoint);
+}
+
 async function safeRun(fn: () => Promise<void>): Promise<void> {
   try {
     await fn();
@@ -788,6 +894,72 @@ async function safeRun(fn: () => Promise<void>): Promise<void> {
     // Swallow — this runs inside crash-handling and we already have an error
     // to surface; a secondary cleanup failure shouldn't mask it.
   }
+}
+
+/**
+ * Wrapper around {@link scrubBareRepoPlants}. Skips the scrub when the
+ * cycle is driven against a plain repo at `cwd` (no worktree deps
+ * supplied) — that's the strangler shape used by tests that pre-date the
+ * worktree-sandbox migration. Returns a promise for await-correctness;
+ * the underlying scrub does only synchronous fs reads but is declared
+ * async, so we mirror its shape to preserve typings.
+ */
+async function scrubIfWorktree(deps: CycleDeps): Promise<void> {
+  if (!deps.worktreeRoot || !deps.runId) return;
+  await scrubBareRepoPlants(deps.worktreeRoot, deps.runId);
+}
+
+/**
+ * Decide whether `setup.command` needs to re-run. Returns `false` when
+ * setup is unconfigured, the command itself is empty, or the marker file
+ * is unchanged since the last successful install. Otherwise `true`.
+ */
+async function needsReinstall(deps: CycleDeps): Promise<boolean> {
+  const setup = deps.config.setup;
+  if (!setup?.command) return false;
+  // `installedSentinel` (e.g. `node_modules`) is a fast "did anything install"
+  // check before we read the marker. If it's configured and missing, install.
+  if (setup.installedSentinel) {
+    const sentinelPath = resolveInRepo(deps.cwd, setup.installedSentinel);
+    if (!existsSync(sentinelPath)) return true;
+  }
+  // No marker file means "always run" — but only if we don't have a sentinel
+  // that confirms a prior install. With a sentinel and no marker, there's no
+  // signal to re-run on, so skip.
+  if (!setup.markerFile) return !setup.installedSentinel;
+  const markerPath = resolveInRepo(deps.cwd, setup.markerFile);
+  if (!existsSync(markerPath)) return true;
+  const currentHash = hashFile(markerPath);
+  const lastHash = readStamp(deps.lastInstallStamp);
+  return currentHash !== lastHash;
+}
+
+/**
+ * Persist the SHA-256 of the current marker file as the "last successful
+ * install" stamp. No-op when setup is unconfigured or no stamp path was
+ * supplied.
+ */
+async function updateLastInstallStamp(deps: CycleDeps): Promise<void> {
+  const setup = deps.config.setup;
+  if (!setup?.markerFile || !deps.lastInstallStamp) return;
+  const markerPath = resolveInRepo(deps.cwd, setup.markerFile);
+  if (!existsSync(markerPath)) return;
+  const hash = hashFile(markerPath);
+  await mkdir(dirname(deps.lastInstallStamp), { recursive: true });
+  writeFileSync(deps.lastInstallStamp, hash);
+}
+
+function resolveInRepo(cwd: string, path: string): string {
+  return isAbsolute(path) ? path : join(cwd, path);
+}
+
+function hashFile(path: string): string {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+function readStamp(path: string | undefined): string | null {
+  if (!path || !existsSync(path)) return null;
+  return readFileSync(path, "utf8").trim();
 }
 
 function summarize(s: string, max = 200): string {

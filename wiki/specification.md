@@ -348,11 +348,32 @@ type CycleEntry = KeepEntry | DiscardEntry | CrashEntry | IdleEntry
 
 ```typescript
 async function runCycle(config: Config, history: CycleEntry[]): Promise<void> {
-  const checkpoint = getCurrentCommitHash()
   let task: ScoutTaskOutput | null = null
-  let phase: string = "baseline"
+  let phase: string = "preflight"
 
   try {
+    // Preflight: scrub bare-repo plants before any git or spawn touches the
+    // worktree. A planted `HEAD` / `objects/` / out-of-tree symlink left by
+    // a prior cycle would let the very next git invocation reinterpret the
+    // working tree as a bare repo. Cheap (statSync of seven names + one
+    // canonical-content check on `.git`); worth running on every transition
+    // between agent and orchestrator phases.
+    scrubBareRepoPlants(worktreeRoot, runId)
+    const checkpoint = getCurrentCommitHash()
+    gitResetTo(checkpoint)  // wipe uncommitted residue from a crashed prior cycle
+
+    // Setup-staleness: if config.setup.command is configured AND either the
+    // installedSentinel is missing OR the markerFile's hash differs from the
+    // stored stamp, run setup.command through the sandbox. On non-zero exit
+    // (or timeout), throw → caught as a `phase: "setup"` crash.
+    phase = "setup"
+    if (await needsReinstall(config.setup, lastInstallStamp)) {
+      const r = await sandbox.spawn({ command: config.setup.command, cwd, timeoutMs })
+      if (r.exitCode !== 0 || r.timedOut) throw setupError(r)
+      await updateLastInstallStamp(config.setup, lastInstallStamp)
+    }
+
+    phase = "baseline"
     // Run baseline tests at cycle start — shared by Scout and Gatekeeper
     const baseline = await runTests(config.testing.command)
     const baselineMetrics = await runMetrics(config.metrics, cycleNumber)  // ScalarStats, null entries on failure/skip
@@ -393,9 +414,13 @@ async function runCycle(config: Config, history: CycleEntry[]): Promise<void> {
     const scalarStats = mergeMetrics(baselineMetrics, postWorkMetrics)  // ScalarStats — see §5
 
     phase = "diff-classifier"
+    // Scrub before every orchestrator-side git invocation: the agent may
+    // have planted a bare-repo file during its phase, and the next git
+    // call would reinterpret the worktree root if it survived.
+    scrubBareRepoPlants(worktreeRoot, runId)
     const diffStats = classifyDiff(
       getDiff(checkpoint),
-      config.boundaries.testFilePatterns,
+      getTestFilePatterns(config),
     )
 
     phase = "gatekeeper"

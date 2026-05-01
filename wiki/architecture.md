@@ -93,38 +93,48 @@ The orchestrator is plain TypeScript code (not an agent). It owns the pipeline, 
 
 ```
 1. STARTUP
-   ├── Acquire lock — abort if another instance (same tag) is running
+   ├── Acquire lock — abort if another instance (same run) is running
    ├── Parse and validate config
-   ├── Verify on evolving/<tag> branch, clean git state
+   ├── Verify on evolving/<runId> branch inside the per-run worktree
    └── Enter loop
 
-2. CHECKPOINT — tag current HEAD as rollback point for this cycle
+2. PREFLIGHT (orchestrator)
+   ├── scrubBareRepoPlants(worktreeRoot, runId) — reject planted HEAD / objects /
+   │   out-of-tree symlinks before any git invocation
+   ├── Capture checkpoint at HEAD as rollback point for this cycle
+   └── git reset --hard <checkpoint> — wipe uncommitted residue from a prior crash
 
-3. BASELINE TEST (orchestrator)
+3. SETUP-STALENESS (orchestrator)
+   └── If config.setup.command is configured AND (installedSentinel missing OR
+       markerFile hash != stored stamp) → run setup through the sandbox; on
+       failure, crash with phase: setup
+
+4. BASELINE TEST (orchestrator)
    ├── Run tests, collect coverage
    └── If coverage below threshold → constrain Scout to test tasks
 
-4. SCOUT PHASE
+5. SCOUT PHASE
    ├── Explore codebase, pick one task
    └── If nothing to do → log idle, skip remaining phases. After repeated idle cycles, exit with warning.
 
-5. WORKER PHASE
-   └── Execute task, commit to evolving/<tag> branch
+6. WORKER PHASE
+   └── Execute task, commit to evolving/<runId> branch
 
-6. POST-WORK TEST (orchestrator)
+7. POST-WORK TEST (orchestrator)
    └── Run tests again, collect results
 
-7. DIFF CLASSIFICATION (orchestrator)
+8. DIFF CLASSIFICATION (orchestrator)
+   ├── scrubBareRepoPlants — re-check before each orchestrator-side git invocation
    └── Parse diff — produce code/test line counts, assertion deltas
 
-8. GATEKEEPER PHASE
+9. GATEKEEPER PHASE
    └── Evaluate: keep or discard (sees diff + tests + classifier stats)
 
-9. RESOLUTION
-   ├── Keep → commit stays, log entry (with learnings)
-   ├── Discard → git reset to checkpoint, log entry (with learnings)
-   ├── Crash (any phase) → git reset to checkpoint, log entry (orchestrator-synthesized learnings)
-   └── Idle (from step 4) → log entry (with learnings), no git changes
+10. RESOLUTION
+    ├── Keep → commit stays, log entry (with learnings)
+    ├── Discard → scrub + git reset to checkpoint, log entry (with learnings)
+    ├── Crash (any phase) → scrub + git reset to checkpoint, log entry (orchestrator-synthesized learnings)
+    └── Idle (from step 5) → log entry (with learnings), no git changes
 ```
 
 ---
