@@ -152,9 +152,7 @@ See [runtime.md](./runtime.md) for the invocation shape, tool wiring, tripwires,
 ```typescript
 const toolsets = {
   scout:         [readFile, searchFiles, listFiles],
-  worker:        [readFile, writeFile, searchFiles, listFiles, runCommand,
-                  // deleteFile only when boundaries.allowDelete: true
-                  ],
+  worker:        [readFile, writeFile, deleteFile, searchFiles, listFiles, runCommand],
   gatekeeper:    [readFile, searchFiles, listFiles],
   retrospector:  [readLog, readFile],  // readLog returns structured JSONL entries;
                                        // readFile is scoped to `.evolving/prompts/*.md`
@@ -163,7 +161,7 @@ const toolsets = {
 
 The Worker's `runCommand` spawns through the per-cycle [`SandboxManager`](./sandbox.md) — OS-level isolation (bwrap on Linux, sandbox-exec on macOS) is the sole process-isolation gate. Scout and Gatekeeper have no `runCommand`; they receive test results from the orchestrator as context. The orchestrator's `runTests` and `runMetrics` spawn through the same per-cycle sandbox.
 
-Permission control is "which tools you pass in." Protected paths from config are enforced at the tool level — `writeFile` rejects writes to protected paths before the agent sees the result.
+Permission control is "which tools you pass in." The tool layer enforces cwd-scope on every path-bearing tool and blocks `.git/` segments at any depth on `writeFile` and `deleteFile`; process-level isolation is the sandbox layer's job.
 
 ### Tool Layer Contract
 
@@ -384,9 +382,9 @@ async function runCycle(config: Config, history: CycleEntry[]): Promise<void> {
     // Worker's commit step uses a path-scoped add — `git add <task.where...>`,
     // NEVER `git add -A` / `git add .`. This keeps accidental untracked files
     // (editor scratch, `.env`, build artifacts) out of the cycle commit.
-    // Writes to paths outside the tracked set are rejected at the tool layer
-    // only if they hit a protected path; otherwise the Worker may touch files
-    // beyond `task.where` and the Gatekeeper sees this via DiffStats.
+    // The Worker may touch files beyond `task.where` (subject to the tool
+    // layer's cwd-scope and `.git/` checks); the Gatekeeper sees this via
+    // DiffStats and weighs scope creep accordingly.
 
     // Orchestrator runs authoritative tests — Worker may have run tests too, but these are the official results
     phase = "test"
@@ -448,7 +446,7 @@ async function runCycle(config: Config, history: CycleEntry[]): Promise<void> {
 }
 ```
 
-**`gitResetTo(checkpoint)` scope.** Implemented as `git reset --hard <checkpoint>` — restores all tracked files to the checkpoint state. It **must not** call `git clean -fd` or any variant that removes untracked files. Rationale: the user's own uncommitted work (editor tabs, scratch notes, local configs) lives outside evolving's tracked paths; a cycle's failure must not destroy it. Tracked-file reversion is sufficient because the Worker's writes are all to tracked paths (enforced by `writeFile` + the path-scoped commit above). The lockfile, log, and anything under `.evolving/` that's gitignored also survives unchanged.
+**`gitResetTo(checkpoint)` scope.** Implemented as `git reset --hard <checkpoint>` — restores all tracked files to the checkpoint state. It **must not** call `git clean -fd` or any variant that removes untracked files. Rationale: the user's own uncommitted work (editor tabs, scratch notes, local configs) lives outside evolving's tracked paths; a cycle's failure must not destroy it. Untracked Worker-created files survive a discard, but the path-scoped `git add` above keeps them out of the cycle commit. The lockfile, log, and anything under `.evolving/` that's gitignored also survives unchanged.
 
 **`synthesizeCrashLearnings(phase, cause)`.** Deterministic classifier keyed on `phase` and a structured `CrashCause` discriminated union. Returns both the machine-readable `reason: CrashReason` and a one-sentence human `learnings` string. See [decisions/003](./decisions/003-unified-learnings-field.md) for the learnings field, [decisions/014](./decisions/014-typed-crash-reason.md) for the reason taxonomy.
 
@@ -586,23 +584,16 @@ Metric commands spawn through the per-cycle [sandbox](./sandbox.md), the same is
 |---------------------------|----------------------|--------------------------------------------------|
 | Path stays inside `cwd`   | Orchestrator (tool)  | `readFile`, `listFiles`, `searchFiles`, `writeFile`, `deleteFile` reject paths that resolve outside the configured working directory (layer-1 framework-disallowed) |
 | `.git/` segment           | Orchestrator (tool)  | `writeFile` and `deleteFile` reject any path with a `.git` segment at any depth (layer-1 framework-disallowed) — see [decisions/011](./decisions/011-git-segment-rejection-at-any-depth.md) |
-| Protected paths           | Orchestrator (tool)  | `writeFile` and `deleteFile` reject mutations inside any configured protected path |
-| File extensions           | Orchestrator (tool)  | `writeFile` rejects writes to disallowed extensions (extensions gate writes only — `deleteFile` is unaffected) |
 | Timeout                   | Orchestrator         | Process-level kill after configured time          |
 | Coverage threshold        | Orchestrator         | Checks coverage, injects hard constraint into Scout prompt |
 | Test command              | Orchestrator         | Orchestrator runs authoritative tests through the per-cycle sandbox; Worker may also run tests for self-correction (also sandbox-spawned) |
 | Process isolation         | Sandbox layer        | `runCommand`, `runTests`, and `runMetrics` all spawn through a per-cycle [`SandboxManager`](./sandbox.md) (bwrap on Linux, sandbox-exec on macOS); deny-list paths and network policy come from the sandbox profile |
-| File deletion             | Orchestrator (tool)  | `deleteFile` tool absent when `allowDelete: false` |
 | Token budget              | Orchestrator         | Kills cycle if token ceiling exceeded. Counts uncached input + cache-creation + cache-read + output — cache-read tokens are billed less than uncached input but still consume rate-limit volume against the user's subscription. |
 | No-progress limit         | Orchestrator         | Exits loop with warning if last N cycles produced no `keep` |
 | Branch safety             | Orchestrator         | Verifies `evolving/<tag>` branch before and after each phase |
 | Test-weakening guard      | Orchestrator (diff classifier) + Gatekeeper prompt | Classifier produces `DiffStats`; Gatekeeper treats `assertionsRemoved > 0` or `testsDeleted > 0` alongside added code as suspect. |
 | Scalar metric commands    | Orchestrator + sandbox | Metric commands spawn through the per-cycle sandbox; failures record `null`, never crash the cycle. |
 | Goal                      | Agent prompt         | Injected into Scout's system prompt               |
-
-### `allowDelete` Enforcement
-
-When `false`, there is no `deleteFile` tool available. Deletion via shell commands (e.g., `rm`) is constrained instead by the sandbox profile's write/delete deny lists — the sandbox blocks mutations outside the worktree regardless of what the Worker invokes.
 
 ### Tool Filter Precedence
 
@@ -611,10 +602,8 @@ Multiple layers can answer "is this tool call allowed?" The layers are always ap
 | Order | Layer | Source | Can be overridden? |
 |-------|-------|--------|-------|
 | 1 | Framework-disallowed | Hard-coded in the evolving codebase (e.g., `writeFile` refusing `.git/`, the cwd-scope check on every path-bearing tool) | **No.** Cannot be overridden by any config. |
-| 2 | Config denylist | `evolving.config.json` explicit blocks (protected paths, disallowed extensions) | By editing the config file. |
-| 3 | Config allowlist | `evolving.config.json` explicit permits (`allowedFileExtensions`) | By editing the config file. |
-| 4 | Role preset | Agent's default toolset (see the `toolsets` map in §3) | By editing the toolset per role. |
-| 5 | Sandbox profile | Per-cycle [`SandboxManager`](./sandbox.md) — OS-level isolation for every spawned process (`runCommand`, `runTests`, `runMetrics`) | By editing the sandbox profile inputs. |
+| 2 | Role preset | Agent's default toolset (see the `toolsets` map in §3) | By editing the toolset per role. |
+| 3 | Sandbox profile | Per-cycle [`SandboxManager`](./sandbox.md) — OS-level isolation for every spawned process (`runCommand`, `runTests`, `runMetrics`) | By editing the sandbox profile inputs. |
 
 Layer 1 is the last line of defense. Anything that could corrupt the repo or bypass the evolving safety model belongs here, never in the config. If a contributor finds themselves adding an option that would weaken layer 1, that is a signal the design is wrong.
 
@@ -628,9 +617,7 @@ Layer 1 is the last line of defense. Anything that could corrupt the repo or byp
 1. Determines the tag (defaults to `main`) and the target branch (`evolving/<tag>`).
 2. Creates the `evolving/<tag>` branch from current HEAD. If the branch already exists, prompts: resume, or pick a different tag.
 3. Generates `evolving.config.json` via interactive prompts — the user types the **evolving goal**, picks a **runtime backend** from a numbered list (Claude Code subprocess, or bring-your-own API key), and — for the API-key backend — picks a **model** from a curated preset list. Init then prompts for the matching provider's API key (e.g. `DEEPSEEK_API_KEY`) unless it is already in `process.env`, and persists it to `<cwd>/.env` (added to `.gitignore` in step 5). Boundaries (`allowedCommands`, `protectedPaths`, `allowDelete`, `allowedFileExtensions`, `testFilePatterns`) ship as a conservative safe-defaults preset that the user edits in `evolving.config.json` afterward. Empty/whitespace goal, unknown backend values, and an empty API key are rejected at prompt time. Skipped when `evolving.config.json` already exists; pass `--reinit` to re-prompt and overwrite.
-4. Scaffolds the prompts directory with default agent system prompts:
-   - For tag `main`: `.evolving/prompts/`
-   - For any other tag: `.evolving/<tag>/prompts/`
+4. Scaffolds `.evolving/prompts/` with default agent system prompts (one flat directory shared across tags; humans evolve these files).
 5. Adds `.env`, `evolving.log.jsonl`, `.evolving/lock`, `.evolving/<tag>/`, and `.evolving/retrospectives/` to `.gitignore`.
 6. Commits this setup as the first commit on the branch.
 
@@ -644,7 +631,7 @@ project/
 ├── evolving.log.jsonl        # append-only cycle history for tag 'main' (gitignored)
 └── .evolving/
     ├── lock                  # runtime lockfile for tag 'main' (gitignored)
-    ├── prompts/              # system prompts for tag 'main' (human-editable)
+    ├── prompts/              # system prompts (human-editable; shared across tags)
     │   ├── scout.md
     │   ├── worker.md
     │   ├── gatekeeper.md
@@ -653,21 +640,16 @@ project/
         └── 2026-04-23T14-22-01Z.md
 ```
 
-Non-default tag (e.g. `perf`) — namespaced under `.evolving/<tag>/`:
+Non-default tag (e.g. `perf`) — log/lock/retrospectives namespaced under `.evolving/<tag>/`; the prompts directory is shared:
 
 ```
 project/
 ├── evolving.config.json      # shared across tags
 └── .evolving/
-    ├── prompts/ …            # tag 'main' state (unchanged)
+    ├── prompts/ …            # shared across tags
     └── perf/
         ├── lock
         ├── evolving.log.jsonl
-        ├── prompts/
-        │   ├── scout.md
-        │   ├── worker.md
-        │   ├── gatekeeper.md
-        │   └── retrospector.md
         └── retrospectives/
 ```
 
