@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { defaultConfirm, mergeCommand } from "../../../src/cli/merge.js";
@@ -215,5 +215,121 @@ describe("mergeCommand", () => {
         expect(lines.join("\n")).toMatch(/already up to date|no changes/i);
       },
     );
+  });
+});
+
+/**
+ * Run-path scaffolding: seed `main`, create a `.evolving/runs/<runId>/`
+ * dir (so `resolveRun` finds it) and an `evolving/<runId>` branch with one
+ * commit ahead of main. Optionally write a label file. Returns to caller on
+ * `evolving/<runId>`.
+ */
+function setupRunBranch(opts: {
+  runId: string;
+  label?: string;
+}): (repoPath: string) => Promise<void> {
+  return async (repoPath) => {
+    writeFileSync(join(repoPath, "README.md"), "seed\n");
+    runSync(repoPath, "git", ["add", "."]);
+    runSync(repoPath, "git", ["commit", "-q", "-m", "seed"]);
+    const runDir = join(repoPath, ".evolving", "runs", opts.runId);
+    mkdirSync(runDir, { recursive: true });
+    if (opts.label !== undefined) {
+      writeFileSync(join(runDir, "label"), `${opts.label}\n`);
+    }
+    runSync(repoPath, "git", ["checkout", "-q", "-b", `evolving/${opts.runId}`]);
+    writeFileSync(join(repoPath, "feature.ts"), "export const x = 1;\n");
+    runSync(repoPath, "git", ["add", "."]);
+    runSync(repoPath, "git", ["commit", "-q", "-m", "cycle 1: add feature"]);
+  };
+}
+
+describe("mergeCommand — run-path resolution", () => {
+  test("--run <runId> merges from evolving/<runId> into target", async () => {
+    const runId = "abc12345";
+    await withTempGitRepo(setupRunBranch({ runId }), async (cwd) => {
+      const { io, lines } = captureIO();
+      const r = await mergeCommand({ cwd, run: runId, confirm: yes }, io);
+      expect(r.kind).toBe("ok");
+      expect(git(cwd, "branch", "--show-current")).toBe("main");
+      expect(git(cwd, "ls-files", "feature.ts")).toContain("feature.ts");
+
+      const out = lines.join("\n");
+      expect(out).toMatch(new RegExp(`evolving/${runId}.*into.*main`, "i"));
+      // Confirmation summary mentions the runId so the user knows what's
+      // being merged.
+      expect(out).toContain(runId);
+    });
+  });
+
+  test("--label <name> merges from the matching run", async () => {
+    const runId = "abc12346";
+    await withTempGitRepo(setupRunBranch({ runId, label: "perf" }), async (cwd) => {
+      const { io, lines } = captureIO();
+      const r = await mergeCommand({ cwd, label: "perf", confirm: yes }, io);
+      expect(r.kind).toBe("ok");
+      expect(git(cwd, "branch", "--show-current")).toBe("main");
+      // Summary surfaces both runId and label so the user can sanity-check.
+      const out = lines.join("\n");
+      expect(out).toContain(runId);
+      expect(out).toContain("perf");
+    });
+  });
+
+  test("auto-resolves when exactly one run exists and no selector is passed", async () => {
+    const runId = "abc12347";
+    await withTempGitRepo(setupRunBranch({ runId }), async (cwd) => {
+      const { io, lines } = captureIO();
+      const r = await mergeCommand({ cwd, confirm: yes }, io);
+      expect(r.kind).toBe("ok");
+      expect(git(cwd, "branch", "--show-current")).toBe("main");
+      // The auto-resolved runId appears in the merge summary.
+      expect(lines.join("\n")).toContain(runId);
+    });
+  });
+
+  test("returns run-ambiguous when multiple runs exist and no selector is passed", async () => {
+    const runId = "abc12348";
+    const second = "ffff0000";
+    await withTempGitRepo(setupRunBranch({ runId }), async (cwd) => {
+      // Add a second run-dir so resolveRun reports ambiguity. We don't need
+      // a real branch — the command bails before the branch-exists check.
+      mkdirSync(join(cwd, ".evolving/runs", second), { recursive: true });
+      const { io, lines } = captureIO();
+      const r = await mergeCommand({ cwd, confirm: yes }, io);
+      expect(r.kind).toBe("run-ambiguous");
+      if (r.kind === "run-ambiguous") {
+        const ids = r.runs.map((x) => x.runId).sort();
+        expect(ids).toEqual([runId, second].sort());
+      }
+      // Working branch unchanged — no checkout happens on ambiguous exit.
+      expect(git(cwd, "branch", "--show-current")).toBe(`evolving/${runId}`);
+      // The user sees both runIds in the print stream.
+      expect(lines.some((l) => l.includes(runId))).toBe(true);
+      expect(lines.some((l) => l.includes(second))).toBe(true);
+    });
+  });
+
+  test("returns run-not-found for an unknown runId", async () => {
+    const runId = "abc12349";
+    await withTempGitRepo(setupRunBranch({ runId }), async (cwd) => {
+      const { io, lines } = captureIO();
+      const r = await mergeCommand({ cwd, run: "deadbeef", confirm: yes }, io);
+      expect(r.kind).toBe("run-not-found");
+      if (r.kind === "run-not-found") expect(r.reason).toContain("deadbeef");
+      // No branch switch on the not-found exit.
+      expect(git(cwd, "branch", "--show-current")).toBe(`evolving/${runId}`);
+      expect(lines.join("\n")).toContain("deadbeef");
+    });
+  });
+
+  test("returns run-not-found for an unknown label", async () => {
+    const runId = "abc1234a";
+    await withTempGitRepo(setupRunBranch({ runId, label: "perf" }), async (cwd) => {
+      const { io } = captureIO();
+      const r = await mergeCommand({ cwd, label: "no-such-label", confirm: yes }, io);
+      expect(r.kind).toBe("run-not-found");
+      if (r.kind === "run-not-found") expect(r.reason).toContain("no-such-label");
+    });
   });
 });
