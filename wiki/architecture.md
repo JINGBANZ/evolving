@@ -205,6 +205,10 @@ npx evolving run        [--run <runId> | --label <name>] [--once]  # runs the cy
 npx evolving history    [--run <runId> | --label <name>] [--all] [--since <cycle>]
 npx evolving retrospect [--run <runId> | --label <name>]           # analyze recent cycles, propose prompt edits for human review
 npx evolving merge      [--run <runId> | --label <name>] [--into <branch>]  # interactive merge of evolving/<runId> into the user's main branch
+npx evolving list                                                  # enumerate runs; auto-cleans orphaned run dirs
+npx evolving uninstall  [--run <runId> | --label <name>]           # remove a run's worktree, branch, and state dir
+npx evolving label <runId> <name>                                  # assign / clear a human-readable run alias
+npx evolving sandbox-violations [--run <runId> | --label <name>] [--cycle <n>] [--since <cycle>]
 ```
 
 Every command that operates on an existing run accepts either `--run <runId>` (the 8-hex run identifier) or `--label <name>` (a user-assigned alias). When neither is passed and exactly one run exists, the command auto-resolves it; with multiple runs and no selector, the command lists the available runs and exits. See [decisions/004](./decisions/004-tagged-branches-for-parallel-runs.md) for the parallel-run model.
@@ -216,6 +220,14 @@ Every command that operates on an existing run accepts either `--run <runId>` (t
 **`evolving retrospect`** is how the human closes the learning loop. It invokes the Retrospector on the last N cycles (default 20), which clusters failure patterns and emits a markdown file under `.evolving/retrospectives/<ISO-timestamp>-<runId>.md` containing suggested edits to each agent's system prompt — rendered as unified diffs with rationale tied to log evidence. The human reviews and applies manually. Evolving never edits prompts on its own.
 
 **`evolving merge`** is how the human brings agent work back to their main branch. It shows the diff, asks for confirmation, and merges `evolving/<runId>` into the target branch (default `main`; override with `--into`). The orchestrator never touches the user's main branch on its own — if it advances while evolving is running, the human reconciles manually.
+
+**`evolving list`** prints a per-run summary table — runId, label, lock state (`live (PID N)` / `stale` / `none`), branch HEAD, last-cycle status, recent violation count. It also reaps orphans: a run directory with no live lock and no registered worktree is auto-removed with a one-line stderr notice, so a crashed `init` cannot leave permanent debris.
+
+**`evolving uninstall`** is the explicit cleanup. It refuses if the run holds a live lock; otherwise it removes the worktree, deletes the `evolving/<runId>` branch, and removes the run state dir. Re-running against an already-removed run is a no-op error (`run-not-found`) — idempotent at the script level.
+
+**`evolving label <runId> <name>`** assigns a human-readable alias to a run; an empty `<name>` clears the existing label. Labels must be unique across active runs (self-overwrite is fine). The label lets the user type `evolving merge --label perf` instead of `--run a3f2c1d8`.
+
+**`evolving sandbox-violations`** pretty-prints the per-cycle ASRT violation log so a user whose Makefile or build script tries to read a sandboxed path (e.g. `~/.aws/credentials`) can diagnose the failure without parsing JSON. `--cycle N` narrows to one cycle; `--since N` restricts to cycles `≥ N`; both filters AND when both are passed.
 
 ### What a run looks like
 
