@@ -27,11 +27,9 @@ if (command === "--version" || command === "-v") {
 }
 
 const restArgs = args.slice(1);
-const tag = readFlagValue(restArgs, "--tag");
 const run = readFlagValue(restArgs, "--run");
 const label = readFlagValue(restArgs, "--label");
 const once = restArgs.includes("--once");
-const reinit = restArgs.includes("--reinit");
 const all = restArgs.includes("--all");
 const sinceRaw = readFlagValue(restArgs, "--since");
 const since = sinceRaw === undefined ? undefined : Number(sinceRaw);
@@ -52,7 +50,7 @@ const dispatch = async (): Promise<never> => {
   }
 
   if (command === "init") {
-    const r = await initCommand({ cwd, tag, reinit }, io);
+    const r = await initCommand({ cwd }, io);
     if (r.kind === "ok") {
       io.print(`init complete: runId=${r.runId} worktree=${r.worktreePath} branch=${r.branch}`);
       process.exit(0);
@@ -61,7 +59,7 @@ const dispatch = async (): Promise<never> => {
     process.exit(1);
   }
   if (command === "merge") {
-    const r = await mergeCommand({ cwd, tag, run, label, into }, io);
+    const r = await mergeCommand({ cwd, run, label, into }, io);
     if (r.kind === "ok" || r.kind === "aborted") process.exit(0);
     // Non-zero so scripts notice; for `merge-failed` the conflict markers
     // (or hook rejection) stay in place for the user.
@@ -79,7 +77,7 @@ const dispatch = async (): Promise<never> => {
     process.exit(1);
   }
   if (command === "retrospect") {
-    const r = await retrospectCommand({ cwd, tag, run, label }, io);
+    const r = await retrospectCommand({ cwd, run, label }, io);
     if (r.kind === "ok") process.exit(0);
     if (r.kind === "run-not-found" || r.kind === "run-ambiguous") {
       console.error(`retrospect aborted: ${r.reason}`);
@@ -93,7 +91,7 @@ const dispatch = async (): Promise<never> => {
       console.error(`history: --since requires a number, got '${sinceRaw}'`);
       process.exit(1);
     }
-    const r = await historyCommand({ cwd, tag, run, label, all, since }, io);
+    const r = await historyCommand({ cwd, run, label, all, since }, io);
     if (r.kind === "ok") process.exit(0);
     if (r.kind === "run-not-found" || r.kind === "run-ambiguous") {
       console.error(`history aborted: ${r.reason}`);
@@ -104,7 +102,7 @@ const dispatch = async (): Promise<never> => {
     process.exit(1);
   }
   if (command === "run") {
-    const r = await runCommand({ cwd, tag, run, label, once }, io);
+    const r = await runCommand({ cwd, run, label, once }, io);
     if (r.kind === "ok") {
       io.print(`run complete: ${r.cyclesRan} cycle(s)`);
       process.exit(0);
@@ -153,24 +151,25 @@ function printHelp(): void {
       `An autonomous CLI that iterates on a codebase toward a user-defined goal.\n` +
       `\n` +
       `Commands:\n` +
-      `  evolving init [--tag <name>] [--reinit]\n` +
-      `      Scaffold config + prompts on the evolving/<tag> branch (default: main).\n` +
-      `      --reinit overwrites evolving.config.json; prompt files are always preserved.\n` +
+      `  evolving init\n` +
+      `      Scaffold config + prompts and provision a fresh per-run worktree\n` +
+      `      under .evolving/runs/<runId>/. Prints the runId on success.\n` +
       `\n` +
-      `  evolving run [--run <runId> | --label <name> | --tag <name>] [--once]\n` +
-      `      Run the cycle loop. Auto-resolves a single existing run when no\n` +
-      `      selector is passed. --once exits after one cycle.\n` +
+      `  evolving run [--run <runId> | --label <name>] [--once]\n` +
+      `      Run the cycle loop against an existing run. Auto-resolves a\n` +
+      `      single existing run when no selector is passed. --once exits\n` +
+      `      after one cycle.\n` +
       `\n` +
-      `  evolving history [--tag <name>] [--all] [--since <cycle>]\n` +
+      `  evolving history [--run <runId> | --label <name>] [--all] [--since <cycle>]\n` +
       `      Show per-cycle outcomes — table + summary footer + sparklines.\n` +
       `      Default shows the last 50 cycles.\n` +
       `\n` +
-      `  evolving retrospect [--tag <name>]\n` +
+      `  evolving retrospect [--run <runId> | --label <name>]\n` +
       `      Off-pipeline analysis of recent cycles. Writes a markdown\n` +
       `      artifact under .evolving/retrospectives/ with proposed prompt edits.\n` +
       `\n` +
-      `  evolving merge [--tag <name>] [--into <branch>]\n` +
-      `      Interactive merge of evolving/<tag> into the user's main branch.\n` +
+      `  evolving merge [--run <runId> | --label <name>] [--into <branch>]\n` +
+      `      Interactive merge of the run's branch into the user's main branch.\n` +
       `      Default --into is 'main'. Conflicts are left for manual resolution.\n` +
       `\n` +
       `See ${REPO} for design and status.\n`,
