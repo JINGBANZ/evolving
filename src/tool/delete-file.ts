@@ -1,9 +1,6 @@
 /**
- * `deleteFile` — Worker-only tool, **conditionally exposed**. Per spec
- * §10's `allowDelete` enforcement, the orchestrator does not construct
- * this tool when `boundaries.allowDelete` is `false`. When constructed,
- * the tool itself enforces the same path invariants as `writeFile`
- * (cwd-scope, `.git/` layer-1 block).
+ * `deleteFile` — Worker-only tool. Enforces the same path invariants as
+ * `writeFile` (cwd-scope, `.git/` layer-1 block).
  *
  * Refuses directories. Use `unlink`, not `rm -rf`; agents wanting to
  * remove a tree must do it file-by-file (a single deletion never

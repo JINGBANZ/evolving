@@ -6,7 +6,7 @@
  *
  *   scout         → readFile, searchFiles, listFiles
  *   worker        → readFile, searchFiles, listFiles, runCommand,
- *                   writeFile (+ deleteFile when allowDelete: true)
+ *                   writeFile, deleteFile
  *   gatekeeper    → readFile, searchFiles, listFiles
  *   retrospector  → readLog, scoped readFile (.evolving prompts only)
  *
@@ -84,18 +84,14 @@ export function buildToolset(
       if (!sandbox) {
         throw new Error("buildToolset(worker, …) requires a sandbox");
       }
-      // biome-ignore lint/suspicious/noExplicitAny: heterogeneous palette
-      const tools: Tool<any>[] = [
+      return [
         readFile,
         searchFiles,
         listFiles,
         createRunCommand({ sandbox }),
         createWriteFile(),
+        createDeleteFile(),
       ];
-      if (config.boundaries.allowDelete) {
-        tools.push(createDeleteFile());
-      }
-      return tools;
     }
 
     case "retrospector":

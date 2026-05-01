@@ -81,20 +81,8 @@ describe("buildToolset", () => {
     expect(names(gkTools)).toEqual(names(scoutTools));
   });
 
-  test("worker gets read tools + runCommand + writeFile (no deleteFile by default)", () => {
+  test("worker gets read tools + runCommand + writeFile + deleteFile", () => {
     const tools = buildToolset("worker", baseConfig, paths, noopSandbox());
-    expect(names(tools)).toEqual([
-      "listFiles",
-      "readFile",
-      "runCommand",
-      "searchFiles",
-      "writeFile",
-    ]);
-  });
-
-  test("worker gains deleteFile when allowDelete is true", () => {
-    const cfg = { ...baseConfig, boundaries: { ...baseConfig.boundaries, allowDelete: true } };
-    const tools = buildToolset("worker", cfg, paths, noopSandbox());
     expect(names(tools)).toEqual([
       "deleteFile",
       "listFiles",
