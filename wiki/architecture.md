@@ -200,23 +200,22 @@ Any failure at any phase — including test runner crashes — resets git to che
 ## 9. CLI Interface & Onboarding
 
 ```bash
-npx evolving init [--tag <name>]       # creates config, scaffolds prompts, checks out evolving/<tag> branch (default main)
-npx evolving run  [--tag <name>]       # runs indefinitely on the given tag
-npx evolving run --once [--tag <name>] # runs one cycle
-npx evolving history [--tag <name>]    # shows per-cycle outcomes, duration, tokens, coverage trend
-npx evolving retrospect [--tag <name>] # analyze recent cycles, propose prompt edits for human review
-npx evolving merge [--tag <name>]      # interactive merge of evolving/<tag> into the user's main branch
+npx evolving init                                                  # provisions a fresh per-run worktree; prints the runId
+npx evolving run        [--run <runId> | --label <name>] [--once]  # runs the cycle loop against an existing run
+npx evolving history    [--run <runId> | --label <name>] [--all] [--since <cycle>]
+npx evolving retrospect [--run <runId> | --label <name>]           # analyze recent cycles, propose prompt edits for human review
+npx evolving merge      [--run <runId> | --label <name>] [--into <branch>]  # interactive merge of evolving/<runId> into the user's main branch
 ```
 
-All commands default to `--tag main` when omitted. See [decisions/004](./decisions/004-tagged-branches-for-parallel-runs.md) for the parallel-run model.
+Every command that operates on an existing run accepts either `--run <runId>` (the 8-hex run identifier) or `--label <name>` (a user-assigned alias). When neither is passed and exactly one run exists, the command auto-resolves it; with multiple runs and no selector, the command lists the available runs and exits. See [decisions/004](./decisions/004-tagged-branches-for-parallel-runs.md) for the parallel-run model.
 
-**`evolving init`** is the user's first interaction. The user types the evolving goal and picks the runtime backend (and, for the API-key backend, picks a model from a curated list); the command writes `evolving.config.json` with a conservative safe-defaults boundaries preset that the user widens later by editing the file. It also scaffolds the default agent prompts, creates and checks out the `evolving/<tag>` branch, and makes the initial commit. From there, `evolving run` starts the loop. See [specification.md §11](./specification.md#11-init-phase-details) for the exact preset and prompt contract.
+**`evolving init`** is the user's first interaction. It provisions a fresh per-run worktree under `.evolving/worktrees/<runId>/` and a per-run state tree under `.evolving/runs/<runId>/`. The command runs the sandbox preflight (bwrap on Linux, sandbox-exec on macOS — fails the run cleanly if neither is available), generates an 8-hex `runId`, acquires the run lock, creates the `evolving/<runId>` worktree, auto-detects the project's package manager from `package.json#packageManager` and lockfile markers, runs the detected setup command (e.g. `bun install --frozen-lockfile`, `npm ci`, `pipenv install`) through the sandbox, stamps the marker hash, scaffolds `.evolving/prompts/`, and ensures `.gitignore`. The user types the evolving goal and picks a runtime backend (and, for the API-key backend, picks a model from a curated list); the command writes `evolving.config.json` populated with the detected `setup` block. Each step records a rollback hook so a partial failure leaves no state behind. On success, the command prints the `runId`. From there, `evolving run` starts the loop. See [specification.md §11](./specification.md#11-init-phase-details) for the file layout and the full procedure.
 
-**`evolving history`** renders the cycle log as a table (cycle, status, duration, tokens, coverage before→after, task) with a summary footer (keep-rate, avg duration, cumulative tokens, coverage trend) and ASCII sparklines for the same series over time. This is the project's transparency surface — it shows what the agents actually did, at what cost, with what effect.
+**`evolving history`** renders the cycle log as a table (cycle, status, duration, tokens, coverage before→after, task) with a summary footer (keep-rate, avg duration, cumulative tokens, coverage trend) and ASCII sparklines for the same series over time. When at least one cycle in the window has sandbox `violations` recorded, an extra Violations column surfaces the count and the top denied path. This is the project's transparency surface — it shows what the agents actually did, at what cost, with what effect.
 
-**`evolving retrospect`** is how the human closes the learning loop. It invokes the Retrospector on the last N cycles (default 20), which clusters failure patterns and emits a timestamped markdown file under `.evolving/retrospectives/` containing suggested edits to each agent's system prompt — rendered as unified diffs with rationale tied to log evidence. The human reviews and applies manually. Evolving never edits prompts on its own.
+**`evolving retrospect`** is how the human closes the learning loop. It invokes the Retrospector on the last N cycles (default 20), which clusters failure patterns and emits a markdown file under `.evolving/retrospectives/<ISO-timestamp>-<runId>.md` containing suggested edits to each agent's system prompt — rendered as unified diffs with rationale tied to log evidence. The human reviews and applies manually. Evolving never edits prompts on its own.
 
-**`evolving merge`** is how the human brings agent work back to their main branch. It shows the diff, asks for confirmation, and performs the merge. The orchestrator never touches the user's main branch on its own — if it advances while evolving is running, the human reconciles manually.
+**`evolving merge`** is how the human brings agent work back to their main branch. It shows the diff, asks for confirmation, and merges `evolving/<runId>` into the target branch (default `main`; override with `--into`). The orchestrator never touches the user's main branch on its own — if it advances while evolving is running, the human reconciles manually.
 
 ### What a run looks like
 

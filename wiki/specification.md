@@ -648,47 +648,51 @@ Layer 1 is the last line of defense. Anything that could corrupt the repo or byp
 
 ## 11. Init Phase Details
 
-### `evolving init [--tag <name>]`
+### `evolving init`
 
-0. The CLI dispatcher verifies `cwd` is inside a git work tree before invoking any command; an evolving project is a git repo by construction, so a non-repo cwd exits 1 with a friendly message before any work begins.
-1. Determines the tag (defaults to `main`) and the target branch (`evolving/<tag>`).
-2. Creates the `evolving/<tag>` branch from current HEAD. If the branch already exists, prompts: resume, or pick a different tag.
-3. Generates `evolving.config.json` via interactive prompts — the user types the **evolving goal**, picks a **runtime backend** from a numbered list (Claude Code subprocess, or bring-your-own API key), and — for the API-key backend — picks a **model** from a curated preset list. Init then prompts for the matching provider's API key (e.g. `DEEPSEEK_API_KEY`) unless it is already in `process.env`, and persists it to `<cwd>/.env` (added to `.gitignore` in step 5). Boundaries (`allowedCommands`, `protectedPaths`, `allowDelete`, `allowedFileExtensions`, `testFilePatterns`) ship as a conservative safe-defaults preset that the user edits in `evolving.config.json` afterward. Empty/whitespace goal, unknown backend values, and an empty API key are rejected at prompt time. Skipped when `evolving.config.json` already exists; pass `--reinit` to re-prompt and overwrite.
-4. Scaffolds `.evolving/prompts/` with default agent system prompts (one flat directory shared across tags; humans evolve these files).
-5. Adds `.env`, `evolving.log.jsonl`, `.evolving/lock`, `.evolving/<tag>/`, and `.evolving/retrospectives/` to `.gitignore`.
-6. Commits this setup as the first commit on the branch.
+The CLI dispatcher verifies `cwd` is inside a git work tree before invoking any command; an evolving project is a git repo by construction, so a non-repo cwd exits 1 with a friendly message before any work begins.
+
+`evolving init` provisions a fresh per-run worktree and the run's state tree. The procedure runs in order; every step that mutates state records a rollback hook, and a failure walks the hooks back so a partial init leaves no state behind:
+
+1. **Sandbox preflight.** Verify `bwrap` (Linux/WSL2) or `sandbox-exec` (macOS) is on PATH; refuse on Windows-native. A misconfigured host fails before any disk write.
+2. **Reftable refusal.** If `git config --get extensions.refStorage` reports `reftable`, abort — v1's bind-mount strategy assumes a ref-files backend.
+3. **Generate `runId`.** 8 hex characters from `crypto.randomBytes(4)`. On `EEXIST` collision, retry up to 8 times.
+4. **Lock acquisition.** Atomic `O_CREAT|O_EXCL` write of `<userRepoRoot>/.evolving/runs/<runId>/lock` with `{ pid, startedAt }`. The lock guards init-time install; it is released before init returns.
+5. **Worktree provisioning.** `git worktree add -B evolving/<runId> <userRepoRoot>/.evolving/worktrees/<runId> HEAD`, pre-create the loose ref `refs/heads/evolving/<runId>`, and set `gc.auto = 0` on the worktree.
+6. **Setup auto-detection.** Inspect the worktree root: a `package.json#packageManager` value (e.g. `"bun@1.x"`) wins over any lockfile present; otherwise the first matching lockfile / marker file selects the ecosystem (`bun.lock` → bun, `pnpm-lock.yaml` → pnpm, `package-lock.json` → npm, `Pipfile.lock` → pipenv, `poetry.lock` → poetry, `Gemfile.lock` → bundler, etc.). Multiple unrelated ecosystems (e.g. bun + poetry) fail-closed and ask the user to set `setup` manually.
+7. **Setup spawn.** Run the detected install command (e.g. `bun install --frozen-lockfile`, `npm ci`, `pipenv install`) through the per-cycle sandbox. Non-zero exit aborts and rolls back the worktree.
+8. **Last-install stamp.** Write `<runDir>/last-install` with the SHA-256 of the marker file (e.g. `bun.lock`) so the cycle's setup-staleness check can detect future drift.
+9. **Config + prompts scaffold.** When `evolving.config.json` is missing, prompt the user for the **evolving goal**, a **runtime backend** (Claude Code subprocess or bring-your-own API key), and — for the API-key backend — a **model** from a curated preset list plus the matching provider's API key (e.g. `DEEPSEEK_API_KEY`) unless it is already in `process.env`. The key is persisted to `<userRepoRoot>/.env`. The detected `setup` block is written into the config alongside the boundaries preset, the runtime block, and the safety / retrospect / metrics defaults. Empty/whitespace goal, unknown backend values, and an empty API key are rejected at prompt time. `.evolving/prompts/` is scaffolded with default agent system prompts (existing files are kept — humans evolve them).
+10. **Gitignore.** Ensure `.env`, `evolving.log.jsonl`, `.evolving/lock`, `.evolving/runs/`, `.evolving/worktrees/`, and `.evolving/retrospectives/` are in `.gitignore`.
+11. **Release lock.** Commit the scaffold on `evolving/<runId>`, release the lock, and print the `runId` and worktree path.
 
 ### File Layout
 
-Default tag (`main`) — flat layout:
+Per-run state and the run's worktree live under `.evolving/`:
 
 ```
 project/
-├── evolving.config.json      # shared across tags: goal, boundaries, settings
-├── evolving.log.jsonl        # append-only cycle history for tag 'main' (gitignored)
+├── evolving.config.json          # shared across runs: goal, boundaries, runtime, settings
 └── .evolving/
-    ├── lock                  # runtime lockfile for tag 'main' (gitignored)
-    ├── prompts/              # system prompts (human-editable; shared across tags)
+    ├── prompts/                  # system prompts (human-editable; shared across runs)
     │   ├── scout.md
     │   ├── worker.md
     │   ├── gatekeeper.md
     │   └── retrospector.md
-    └── retrospectives/       # Retrospector output for tag 'main' (gitignored)
-        └── 2026-04-23T14-22-01Z.md
+    ├── retrospectives/           # Retrospector output, per-run filenames (gitignored)
+    │   └── 2026-04-30T14-22-01Z-3f9a1b2c.md
+    ├── runs/
+    │   └── 3f9a1b2c/             # 8-hex runId from crypto.randomBytes(4)
+    │       ├── lock              # PID-keyed runtime lockfile (gitignored)
+    │       ├── log.jsonl         # append-only cycle history for this run (gitignored)
+    │       ├── label             # optional human-readable alias (gitignored)
+    │       ├── last-install      # SHA-256 of marker file at last successful setup (gitignored)
+    │       └── violations/       # per-cycle sandbox violation records (gitignored)
+    └── worktrees/
+        └── 3f9a1b2c/             # this run's git worktree, on branch evolving/3f9a1b2c
 ```
 
-Non-default tag (e.g. `perf`) — log/lock/retrospectives namespaced under `.evolving/<tag>/`; the prompts directory is shared:
-
-```
-project/
-├── evolving.config.json      # shared across tags
-└── .evolving/
-    ├── prompts/ …            # shared across tags
-    └── perf/
-        ├── lock
-        ├── evolving.log.jsonl
-        └── retrospectives/
-```
+`.evolving/prompts/` and `.evolving/retrospectives/` are shared across runs; everything keyed by `runId` is owned by one run for its lifetime.
 
 ---
 
