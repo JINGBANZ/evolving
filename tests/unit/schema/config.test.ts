@@ -9,13 +9,6 @@ import {
 const valid = {
   version: 1 as const,
   goal: "Improve UX",
-  boundaries: {
-    protectedPaths: ["src/auth/"],
-    allowedFileExtensions: [".ts"],
-    allowDelete: false,
-    allowedCommands: ["npm test"],
-    testFilePatterns: ["**/*.test.ts"],
-  },
   testing: { command: "npm test", coverageThreshold: 80 },
   runtime: {
     backend: "claude-cli" as const,
@@ -281,12 +274,19 @@ describe("config schema", () => {
     }
   });
 
-  test("legacy shape with boundaries.testFilePatterns still parses", () => {
-    // Existing canonical config (no setup, no diff, no runtime.network/env).
-    const result = config.safeParse(valid);
+  test("config without a boundaries field parses successfully", () => {
+    // Post-migration: the schema no longer has a `boundaries` field. Stale
+    // config literals on disk may still carry one — Zod's default object
+    // behavior strips unknown keys, so parsing succeeds and the parsed output
+    // exposes no `boundaries`.
+    const withStaleBoundaries = {
+      ...valid,
+      boundaries: { protectedPaths: [], testFilePatterns: ["**/*.test.ts"] },
+    };
+    const result = config.safeParse(withStaleBoundaries);
     expect(result.success).toBe(true);
     if (result.success) {
-      expect(result.data.boundaries.testFilePatterns).toEqual(["**/*.test.ts"]);
+      expect((result.data as Record<string, unknown>).boundaries).toBeUndefined();
     }
   });
 
@@ -298,14 +298,7 @@ describe("config schema", () => {
     expect(getTestFilePatterns(parsed)).toEqual(["**/*.spec.ts"]);
   });
 
-  test("getTestFilePatterns: falls back to boundaries.testFilePatterns when diff is absent", () => {
-    const parsed = config.parse(valid);
-    expect(getTestFilePatterns(parsed)).toEqual(["**/*.test.ts"]);
-  });
-
-  test("getTestFilePatterns: falls back to LEGACY_TEST_FILE_PATTERNS when both diff and boundaries patterns absent", () => {
-    expect(getTestFilePatterns({ diff: undefined, boundaries: undefined })).toEqual([
-      ...LEGACY_TEST_FILE_PATTERNS,
-    ]);
+  test("getTestFilePatterns: falls back to LEGACY_TEST_FILE_PATTERNS when diff is absent", () => {
+    expect(getTestFilePatterns({ diff: undefined })).toEqual([...LEGACY_TEST_FILE_PATTERNS]);
   });
 });

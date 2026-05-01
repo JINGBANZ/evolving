@@ -122,13 +122,6 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
   return {
     version: 1,
     goal: "Improve UX of the app",
-    boundaries: {
-      protectedPaths: [],
-      allowedFileExtensions: [".ts", ".js"],
-      allowDelete: false,
-      allowedCommands: [],
-      testFilePatterns: ["**/*.test.ts", "**/*.test.js"],
-    },
     testing: { command: "sh test.sh", coverageThreshold: 80 },
     runtime: {
       backend: "claude-cli",

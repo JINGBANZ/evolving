@@ -5,47 +5,6 @@ exports[`config schema exports a JSON Schema snapshot 1`] = `
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
-    "boundaries": {
-      "additionalProperties": false,
-      "properties": {
-        "allowDelete": {
-          "type": "boolean",
-        },
-        "allowedCommands": {
-          "items": {
-            "type": "string",
-          },
-          "type": "array",
-        },
-        "allowedFileExtensions": {
-          "items": {
-            "type": "string",
-          },
-          "type": "array",
-        },
-        "protectedPaths": {
-          "items": {
-            "type": "string",
-          },
-          "type": "array",
-        },
-        "testFilePatterns": {
-          "items": {
-            "type": "string",
-          },
-          "minItems": 1,
-          "type": "array",
-        },
-      },
-      "required": [
-        "protectedPaths",
-        "allowedFileExtensions",
-        "allowDelete",
-        "allowedCommands",
-        "testFilePatterns",
-      ],
-      "type": "object",
-    },
     "diff": {
       "additionalProperties": false,
       "properties": {
@@ -343,7 +302,6 @@ exports[`config schema exports a JSON Schema snapshot 1`] = `
   "required": [
     "version",
     "goal",
-    "boundaries",
     "testing",
     "runtime",
     "safety",

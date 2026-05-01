@@ -18,13 +18,6 @@ function withTempDir(fn: (dir: string) => Promise<void> | void): Promise<void> {
 const minimalConfig = {
   version: 1,
   goal: "Improve UX",
-  boundaries: {
-    protectedPaths: ["src/auth/"],
-    allowedFileExtensions: [".ts"],
-    allowDelete: false,
-    allowedCommands: ["npm test"],
-    testFilePatterns: ["**/*.test.ts"],
-  },
   testing: { command: "npm test", coverageThreshold: 80 },
   runtime: {
     backend: "claude-cli",

@@ -612,7 +612,7 @@ describe("initCommand", () => {
       });
     });
 
-    test("uses the safe-defaults boundaries preset (user edits config later)", async () => {
+    test("the generated config has no boundaries field", async () => {
       await withRepo(async (cwd) => {
         const { io } = captureIO();
         await initCommand(
@@ -626,12 +626,7 @@ describe("initCommand", () => {
         );
 
         const cfg = JSON.parse(readFileSync(join(cwd, "evolving.config.json"), "utf8"));
-        expect(cfg.boundaries.allowDelete).toBe(false);
-        expect(cfg.boundaries.allowedCommands).toEqual([]);
-        expect(cfg.boundaries.protectedPaths).toEqual([]);
-        expect(cfg.boundaries.allowedFileExtensions).toContain(".ts");
-        expect(cfg.boundaries.allowedFileExtensions).toContain(".md");
-        expect(cfg.boundaries.testFilePatterns.length).toBeGreaterThan(0);
+        expect(cfg.boundaries).toBeUndefined();
       });
     });
 

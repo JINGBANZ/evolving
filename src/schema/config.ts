@@ -18,10 +18,9 @@ const timeBudget = z.object({
 });
 
 /**
- * The legacy default list of test-file glob patterns. Lifted from
- * `src/cli/init.ts`'s `BOUNDARIES_PRESET.testFilePatterns` so both the new
- * `diff.testFilePatterns` schema field and downstream consumers can default
- * to the same value. Cleanup task in a later section will dedupe `init.ts`.
+ * Default list of test-file glob patterns. Used as the runtime fallback when
+ * the config omits `diff.testFilePatterns`, and as the schema-level default
+ * when `diff` is supplied without an explicit `testFilePatterns`.
  */
 export const LEGACY_TEST_FILE_PATTERNS: string[] = [
   "**/*.test.ts",
@@ -60,12 +59,9 @@ export const RuntimeEnvSchema = z.object({
 });
 
 // `network` and `env` are `.optional()` (not `.default()`) so the inferred
-// output type stays `T | undefined`. That preserves the strangler invariant
-// from Section 9: existing test fixtures and `init.ts` build `Config["runtime"]`
-// literals without these fields and must keep compiling in this commit.
-// Behavioural defaults (network="allow", env.passthrough=[]) will be applied
-// at consumer-time in Section 5+ via small `?? "allow"` helpers, mirroring
-// how `getTestFilePatterns` resolves the diff/boundaries fallback below.
+// output type stays `T | undefined`. Behavioural defaults (network="allow",
+// env.passthrough=[]) are applied at consumer-time via small helpers, mirroring
+// how `getTestFilePatterns` resolves the diff fallback below.
 const claudeCliRuntime = z.object({
   backend: z.literal("claude-cli"),
   timeoutMinutes: z.number().positive(),
@@ -96,22 +92,13 @@ const aiSdkRuntime = z.object({
 export const config = z.object({
   version: z.literal(1),
   goal: z.string().min(1),
-  boundaries: z.object({
-    protectedPaths: z.array(z.string()),
-    allowedFileExtensions: z.array(z.string()),
-    allowDelete: z.boolean(),
-    allowedCommands: z.array(z.string()),
-    testFilePatterns: z.array(z.string()).min(1),
-  }),
   testing: z.object({
     command: z.string().min(1),
     coverageThreshold: z.number().min(0).max(100),
   }),
   runtime: z.discriminatedUnion("backend", [claudeCliRuntime, aiSdkRuntime]),
   // `setup` and `diff` are `.optional()` (no default) so the inferred output
-  // type leaves them undefined when omitted — the strangler invariant
-  // requires existing `Config` literal consumers to keep compiling. Behavioural
-  // defaults are applied at consumer-time via helpers (see `getTestFilePatterns`).
+  // type leaves them undefined when omitted.
   setup: SetupSchema.optional(),
   diff: z
     .object({
@@ -147,17 +134,10 @@ export const configJsonSchema = z.toJSONSchema(config);
 
 /**
  * Resolve the test-file glob list for a config, preferring the new
- * `diff.testFilePatterns` field, falling back to the legacy
- * `boundaries.testFilePatterns`, then to {@link LEGACY_TEST_FILE_PATTERNS}.
- *
- * Used by Section 5+ consumers; exported now so future migrations can
- * adopt the helper without re-touching the schema.
+ * `diff.testFilePatterns` field, falling back to {@link LEGACY_TEST_FILE_PATTERNS}.
  */
 export function getTestFilePatterns(c: {
   diff?: { testFilePatterns?: string[] } | undefined;
-  boundaries?: { testFilePatterns?: string[] } | undefined;
 }): string[] {
-  return (
-    c.diff?.testFilePatterns ?? c.boundaries?.testFilePatterns ?? [...LEGACY_TEST_FILE_PATTERNS]
-  );
+  return c.diff?.testFilePatterns ?? [...LEGACY_TEST_FILE_PATTERNS];
 }

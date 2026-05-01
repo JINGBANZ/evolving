@@ -5,13 +5,6 @@ import type { Config } from "../../../src/schema/config.js";
 const baseConfig = {
   version: 1 as const,
   goal: "test",
-  boundaries: {
-    protectedPaths: [],
-    allowedFileExtensions: [".ts"],
-    allowDelete: false,
-    allowedCommands: [],
-    testFilePatterns: ["**/*.test.ts"],
-  },
   testing: { command: "bun test", coverageThreshold: 80 },
   safety: { maxCyclesWithoutProgress: 5, maxTokensPerCycle: 100, maxTotalTokens: 1000 },
   retrospect: { windowSize: 20 },

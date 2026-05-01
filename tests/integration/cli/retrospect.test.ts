@@ -66,13 +66,6 @@ function writeBaseConfig(cwd: string, windowSize = 10): void {
   const cfg = {
     version: 1,
     goal: "test goal",
-    boundaries: {
-      protectedPaths: [],
-      allowedFileExtensions: [".ts"],
-      allowDelete: false,
-      allowedCommands: [],
-      testFilePatterns: ["*.test.ts"],
-    },
     testing: { command: "bun test", coverageThreshold: 0 },
     runtime: {
       backend: "claude-cli",

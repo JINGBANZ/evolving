@@ -211,36 +211,10 @@ const BACKEND_INIT: BackendInitMap = {
   },
 };
 
-/**
- * Safe-defaults boundaries preset. Kept for backward compatibility with
- * the v0 config schema; the worktree-sandbox redesign collapses these
- * fields, but the schema still requires them today.
- */
-const BOUNDARIES_PRESET = {
-  protectedPaths: [] as string[],
-  allowedFileExtensions: [".ts", ".tsx", ".js", ".jsx", ".json", ".md", ".css"],
-  allowDelete: false,
-  allowedCommands: [] as string[],
-  testFilePatterns: [
-    "**/*.test.ts",
-    "**/*.test.tsx",
-    "**/*.spec.ts",
-    "**/*.test.js",
-    "**/*.test.jsx",
-    "**/*.spec.js",
-    "**/*_test.py",
-    "**/test_*.py",
-    "**/tests/**",
-    "**/test/**",
-    "**/__tests__/**",
-  ],
-};
-
 function buildConfig(args: { goal: string; runtime: Config["runtime"]; setup?: Setup }) {
   const cfg: Record<string, unknown> = {
     version: 1,
     goal: args.goal,
-    boundaries: BOUNDARIES_PRESET,
     testing: {
       command: "npm test",
       coverageThreshold: 80,

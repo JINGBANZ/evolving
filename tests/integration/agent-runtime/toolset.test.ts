@@ -2,12 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  buildToolset,
-  defaultRetrospectorGlobs,
-  metricAllowedCommands,
-  workerAllowedCommands,
-} from "../../../src/agent-runtime/toolset.js";
+import { buildToolset, defaultRetrospectorGlobs } from "../../../src/agent-runtime/toolset.js";
 import type {
   SandboxedSpawnOpts,
   SandboxedSpawnResult,
@@ -18,13 +13,6 @@ import type { Config } from "../../../src/schema/config.js";
 const baseConfig: Config = {
   version: 1,
   goal: "test goal",
-  boundaries: {
-    protectedPaths: ["src/auth/"],
-    allowedFileExtensions: [".ts"],
-    allowDelete: false,
-    allowedCommands: ["npm run lint", "npm run build"],
-    testFilePatterns: ["**/*.test.ts"],
-  },
   testing: { command: "npm test", coverageThreshold: 80 },
   runtime: {
     backend: "claude-cli",
@@ -162,43 +150,6 @@ describe("buildToolset", () => {
       rmSync(cwd, { recursive: true, force: true });
       rmSync(outside, { recursive: true, force: true });
     }
-  });
-});
-
-describe("workerAllowedCommands", () => {
-  test("merges boundaries.allowedCommands + testing.command", () => {
-    expect(workerAllowedCommands(baseConfig).sort()).toEqual([
-      "npm run build",
-      "npm run lint",
-      "npm test",
-    ]);
-  });
-
-  test("excludes metric commands deliberately", () => {
-    expect(workerAllowedCommands(baseConfig)).not.toContain("tokei --output json");
-    expect(workerAllowedCommands(baseConfig)).not.toContain("node scripts/lh.mjs");
-  });
-
-  test("dedupes when the test command is already in allowedCommands", () => {
-    const cfg: Config = {
-      ...baseConfig,
-      boundaries: { ...baseConfig.boundaries, allowedCommands: ["npm test", "npm run lint"] },
-    };
-    expect(workerAllowedCommands(cfg).filter((c) => c === "npm test").length).toBe(1);
-  });
-});
-
-describe("metricAllowedCommands", () => {
-  test("returns just the metric commands", () => {
-    expect(metricAllowedCommands(baseConfig).sort()).toEqual([
-      "node scripts/lh.mjs",
-      "tokei --output json",
-    ]);
-  });
-
-  test("returns empty when metrics is empty", () => {
-    const cfg: Config = { ...baseConfig, metrics: {} };
-    expect(metricAllowedCommands(cfg)).toEqual([]);
   });
 });
 

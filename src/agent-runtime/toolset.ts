@@ -101,30 +101,3 @@ export function buildToolset(
       ];
   }
 }
-
-/**
- * Worker's `runCommand` allowlist: the user's explicit `allowedCommands`
- * plus the test command so the Worker can iterate against tests during
- * its phase. **Metric commands are deliberately excluded** — see the
- * module header for the reasoning. The orchestrator's metric runner
- * uses `metricAllowedCommands` instead.
- */
-export function workerAllowedCommands(config: Config): string[] {
-  const merged = new Set<string>();
-  for (const cmd of config.boundaries.allowedCommands) merged.add(cmd);
-  merged.add(config.testing.command);
-  return [...merged];
-}
-
-/**
- * Orchestrator-side allowlist used when running scalar metric commands
- * (per spec §10 line 513). Metric commands are the only thing this list
- * covers — the orchestrator runs them outside the Worker phase, and we
- * deliberately don't broaden it to the Worker's allowlist (no need, and
- * narrower is safer).
- */
-export function metricAllowedCommands(config: Config): string[] {
-  const set = new Set<string>();
-  for (const metric of Object.values(config.metrics)) set.add(metric.command);
-  return [...set];
-}

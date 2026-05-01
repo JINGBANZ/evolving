@@ -751,13 +751,6 @@ describe("runCommand — legacy --tag fallback", () => {
           {
             version: 1,
             goal: "test",
-            boundaries: {
-              protectedPaths: [],
-              allowedFileExtensions: [".ts"],
-              allowDelete: false,
-              allowedCommands: [],
-              testFilePatterns: ["**/*.test.ts"],
-            },
             testing: { command: "true", coverageThreshold: 0 },
             runtime: {
               backend: "claude-cli",
