@@ -7,6 +7,7 @@ import { listCommand } from "./cli/list.js";
 import { mergeCommand } from "./cli/merge.js";
 import { retrospectCommand } from "./cli/retrospect.js";
 import { runCommand } from "./cli/run.js";
+import { uninstallCommand } from "./cli/uninstall.js";
 import { assertInsideGitWorkTree, NotAGitRepoError } from "./git/run-git.js";
 
 const { version: VERSION } = createRequire(import.meta.url)("../package.json") as {
@@ -133,6 +134,17 @@ const dispatch = async (): Promise<never> => {
     await listCommand({ cwd }, io);
     process.exit(0);
   }
+  if (command === "uninstall") {
+    const r = await uninstallCommand({ cwd, run, label }, io);
+    if (r.kind === "ok") process.exit(0);
+    if (r.kind === "lock-held" || r.kind === "run-not-found" || r.kind === "run-ambiguous") {
+      console.error(`uninstall aborted: ${r.reason}`);
+      process.exit(1);
+    }
+    const _exhaustive: never = r;
+    console.error(`uninstall produced an unrecognized exit kind: ${JSON.stringify(_exhaustive)}`);
+    process.exit(1);
+  }
   console.error(`evolving: '${command}' is not implemented yet.`);
   console.error(`Early preview release — see ${REPO} for design and status.`);
   process.exit(1);
@@ -181,6 +193,10 @@ function printHelp(): void {
       `      Per-run summary table — runId, label, lock state, branch HEAD,\n` +
       `      last-cycle status, recent violation count. Auto-cleans orphan run\n` +
       `      directories (no live lock and no worktree).\n` +
+      `\n` +
+      `  evolving uninstall [--run <runId> | --label <name>]\n` +
+      `      Remove the run's worktree, per-run branch, and per-run state\n` +
+      `      directory. Refuses if a live process holds the run's lock.\n` +
       `\n` +
       `See ${REPO} for design and status.\n`,
   );
