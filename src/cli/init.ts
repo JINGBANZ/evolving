@@ -15,9 +15,8 @@
  *     wins; multi-ecosystem fail-closed).
  *   - Setup command spawned through the sandbox (defense in depth).
  *   - `last-install` SHA-256 stamp of the marker file written.
- *   - Legacy: `evolving.config.json` written from interactive prompts (still
- *     refuses to overwrite — `--reinit` is gone), prompt scaffold,
- *     `.gitignore` block, and the legacy `evolving/<tag>` branch.
+ *   - `evolving.config.json` written from interactive prompts (refuses to
+ *     overwrite an existing file), prompt scaffold, and `.gitignore` block.
  *
  * Failure handling: every step that mutates state records a rollback hook;
  * on failure they walk backwards. Each rollback step swallows its own errors
