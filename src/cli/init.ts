@@ -6,9 +6,8 @@
  *     boundaries use a safe-defaults preset that the user edits in the
  *     config file afterward.
  *   - `evolving/<tag>` branch, created from current HEAD if missing.
- *   - `.evolving/prompts/*.md` (default tag) or `.evolving/<tag>/prompts/*.md`
- *     (named tag) populated with the four default agent prompts. Existing
- *     files are preserved — humans evolve these.
+ *   - `.evolving/prompts/*.md` populated with the four default agent
+ *     prompts. Existing files are preserved — humans evolve these.
  *   - `.gitignore` entries: `evolving.log.jsonl`, `.evolving/lock`,
  *     `.evolving/<tag>/`, `.evolving/retrospectives/`.
  *
