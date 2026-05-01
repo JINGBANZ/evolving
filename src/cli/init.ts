@@ -25,7 +25,7 @@ import { createInterface } from "node:readline/promises";
 import { providerEnvVarFor } from "../agent-runtime/runtime.js";
 import { GitError, runGit } from "../git/run-git.js";
 import { scaffoldPrompts } from "../persistence/scaffold-prompts.js";
-import { DEFAULT_TAG, resolveTagPaths } from "../persistence/tag-paths.js";
+import { DEFAULT_TAG } from "../persistence/tag-paths.js";
 import { BACKEND_NAMES, type BackendName, type Config } from "../schema/config.js";
 
 /**
@@ -247,7 +247,6 @@ export async function initCommand(
 ): Promise<InitCommandExit> {
   const tag = opts.tag ?? DEFAULT_TAG;
   const branch = `evolving/${tag}`;
-  const paths = resolveTagPaths(opts.cwd, tag);
   const configPath = join(opts.cwd, "evolving.config.json");
 
   // 1. Config.
@@ -290,12 +289,12 @@ export async function initCommand(
   }
 
   // 3. Prompts.
-  const result = await scaffoldPrompts(paths.promptsDir);
+  const result = await scaffoldPrompts(opts.cwd);
   if (result.written.length > 0) {
-    io.print(`wrote ${result.written.length} prompt file(s) under ${paths.promptsDir}`);
+    io.print(`wrote ${result.written.length} prompt file(s) under ${result.promptsDir}`);
   }
   if (result.kept.length > 0) {
-    io.print(`kept ${result.kept.length} existing prompt file(s) under ${paths.promptsDir}`);
+    io.print(`kept ${result.kept.length} existing prompt file(s) under ${result.promptsDir}`);
   }
 
   // 4. .gitignore entries.
@@ -306,7 +305,7 @@ export async function initCommand(
   // dirty would make the very next `evolving run` abort with `dirty-tree`.
   // Path-scoped add: only the files init actually wrote, never `-A`.
   try {
-    await commitScaffold(opts.cwd, paths.promptsDir);
+    await commitScaffold(opts.cwd, result.promptsDir);
     io.print("committed scaffold");
   } catch (err) {
     return { kind: "git-error", reason: (err as Error).message };

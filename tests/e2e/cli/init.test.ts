@@ -107,13 +107,15 @@ describe("initCommand", () => {
     });
   });
 
-  test("named tag — namespaces prompts under .evolving/<tag>/prompts/", async () => {
+  test("named tag — prompts still scaffold to the shared `.evolving/prompts/`", async () => {
     await withRepo(async (cwd) => {
       const { io } = captureIO();
       const r = await initCommand({ cwd, tag: "perf", prompts: fixedPrompts() }, io);
       expect(r.kind).toBe("ok");
-      expect(existsSync(join(cwd, ".evolving/perf/prompts/scout.md"))).toBe(true);
-      expect(existsSync(join(cwd, ".evolving/prompts/scout.md"))).toBe(false);
+      // Prompts are evolved by humans and shared across tags, so the tag
+      // does not namespace them — they always live at `.evolving/prompts/`.
+      expect(existsSync(join(cwd, ".evolving/prompts/scout.md"))).toBe(true);
+      expect(existsSync(join(cwd, ".evolving/perf/prompts/scout.md"))).toBe(false);
       expect(
         spawnSync("git", ["branch", "--show-current"], { cwd, encoding: "utf8" }).stdout.trim(),
       ).toBe("evolving/perf");

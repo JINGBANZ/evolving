@@ -17,11 +17,11 @@ function withTempDir(fn: (dir: string) => Promise<void> | void): Promise<void> {
 }
 
 describe("scaffoldPrompts", () => {
-  test("creates the prompts dir and writes all four files on a fresh run", async () => {
+  test("creates `.evolving/prompts/` under the user repo and writes all four files on a fresh run", async () => {
     await withTempDir(async (dir) => {
-      const promptsDir = join(dir, ".evolving", "prompts");
-      const result = await scaffoldPrompts(promptsDir);
+      const result = await scaffoldPrompts(dir);
 
+      expect(result.promptsDir).toBe(join(dir, ".evolving", "prompts"));
       expect(result.written.sort()).toEqual([
         "gatekeeper.md",
         "retrospector.md",
@@ -31,7 +31,7 @@ describe("scaffoldPrompts", () => {
       expect(result.kept).toEqual([]);
 
       for (const name of result.written) {
-        expect(existsSync(join(promptsDir, name))).toBe(true);
+        expect(existsSync(join(result.promptsDir, name))).toBe(true);
       }
     });
   });
@@ -42,7 +42,8 @@ describe("scaffoldPrompts", () => {
       await mkdir(promptsDir, { recursive: true });
       writeFileSync(join(promptsDir, "scout.md"), "user-edited scout");
 
-      const result = await scaffoldPrompts(promptsDir);
+      const result = await scaffoldPrompts(dir);
+      expect(result.promptsDir).toBe(promptsDir);
       expect(result.kept).toContain("scout.md");
       expect(result.written.sort()).toEqual(["gatekeeper.md", "retrospector.md", "worker.md"]);
 
@@ -53,10 +54,9 @@ describe("scaffoldPrompts", () => {
 
   test("idempotent: a second call writes nothing new and keeps everything", async () => {
     await withTempDir(async (dir) => {
-      const promptsDir = join(dir, ".evolving", "prompts");
-      await scaffoldPrompts(promptsDir);
+      await scaffoldPrompts(dir);
 
-      const second = await scaffoldPrompts(promptsDir);
+      const second = await scaffoldPrompts(dir);
       expect(second.written).toEqual([]);
       expect(second.kept.sort()).toEqual([
         "gatekeeper.md",
@@ -64,15 +64,6 @@ describe("scaffoldPrompts", () => {
         "scout.md",
         "worker.md",
       ]);
-    });
-  });
-
-  test("works with a tagged prompts directory under .evolving/<tag>/", async () => {
-    await withTempDir(async (dir) => {
-      const promptsDir = join(dir, ".evolving", "perf", "prompts");
-      const result = await scaffoldPrompts(promptsDir);
-      expect(result.written.length).toBe(4);
-      expect(existsSync(join(promptsDir, "scout.md"))).toBe(true);
     });
   });
 });
