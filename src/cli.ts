@@ -8,6 +8,7 @@ import { listCommand } from "./cli/list.js";
 import { mergeCommand } from "./cli/merge.js";
 import { retrospectCommand } from "./cli/retrospect.js";
 import { runCommand } from "./cli/run.js";
+import { sandboxViolationsCommand } from "./cli/sandbox-violations.js";
 import { uninstallCommand } from "./cli/uninstall.js";
 import { assertInsideGitWorkTree, NotAGitRepoError } from "./git/run-git.js";
 
@@ -36,6 +37,8 @@ const once = restArgs.includes("--once");
 const all = restArgs.includes("--all");
 const sinceRaw = readFlagValue(restArgs, "--since");
 const since = sinceRaw === undefined ? undefined : Number(sinceRaw);
+const cycleRaw = readFlagValue(restArgs, "--cycle");
+const cycle = cycleRaw === undefined ? undefined : Number(cycleRaw);
 const into = readFlagValue(restArgs, "--into");
 const io = { print: (line: string) => console.log(line) };
 
@@ -146,6 +149,27 @@ const dispatch = async (): Promise<never> => {
     console.error(`uninstall produced an unrecognized exit kind: ${JSON.stringify(_exhaustive)}`);
     process.exit(1);
   }
+  if (command === "sandbox-violations") {
+    if (cycleRaw !== undefined && !Number.isFinite(cycle)) {
+      console.error(`sandbox-violations: --cycle requires a number, got '${cycleRaw}'`);
+      process.exit(1);
+    }
+    if (sinceRaw !== undefined && !Number.isFinite(since)) {
+      console.error(`sandbox-violations: --since requires a number, got '${sinceRaw}'`);
+      process.exit(1);
+    }
+    const r = await sandboxViolationsCommand({ cwd, run, label, cycle, since }, io);
+    if (r.kind === "ok") process.exit(0);
+    if (r.kind === "run-not-found" || r.kind === "run-ambiguous") {
+      console.error(`sandbox-violations aborted: ${r.reason}`);
+      process.exit(1);
+    }
+    const _exhaustive: never = r;
+    console.error(
+      `sandbox-violations produced an unrecognized exit kind: ${JSON.stringify(_exhaustive)}`,
+    );
+    process.exit(1);
+  }
   if (command === "label") {
     const runIdArg = restArgs[0];
     const nameArg = restArgs[1];
@@ -215,6 +239,10 @@ function printHelp(): void {
       `  evolving uninstall [--run <runId> | --label <name>]\n` +
       `      Remove the run's worktree, per-run branch, and per-run state\n` +
       `      directory. Refuses if a live process holds the run's lock.\n` +
+      `\n` +
+      `  evolving sandbox-violations [--run <runId> | --label <name>] [--cycle <n>] [--since <cycle>]\n` +
+      `      Pretty-print the per-cycle sandbox violation log. --cycle narrows to one\n` +
+      `      cycle; --since shows cycles >= N.\n` +
       `\n` +
       `  evolving label <runId> <name>\n` +
       `      Assign a human-readable label to a run. Pass an empty name to clear.\n` +
