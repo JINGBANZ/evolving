@@ -3,6 +3,7 @@
 import { createRequire } from "node:module";
 import { historyCommand } from "./cli/history.js";
 import { initCommand } from "./cli/init.js";
+import { listCommand } from "./cli/list.js";
 import { mergeCommand } from "./cli/merge.js";
 import { retrospectCommand } from "./cli/retrospect.js";
 import { runCommand } from "./cli/run.js";
@@ -128,6 +129,10 @@ const dispatch = async (): Promise<never> => {
     console.error(`run produced an unrecognized exit kind: ${JSON.stringify(_exhaustive)}`);
     process.exit(1);
   }
+  if (command === "list") {
+    await listCommand({ cwd }, io);
+    process.exit(0);
+  }
   console.error(`evolving: '${command}' is not implemented yet.`);
   console.error(`Early preview release — see ${REPO} for design and status.`);
   process.exit(1);
@@ -171,6 +176,11 @@ function printHelp(): void {
       `  evolving merge [--run <runId> | --label <name>] [--into <branch>]\n` +
       `      Interactive merge of the run's branch into the user's main branch.\n` +
       `      Default --into is 'main'. Conflicts are left for manual resolution.\n` +
+      `\n` +
+      `  evolving list\n` +
+      `      Per-run summary table — runId, label, lock state, branch HEAD,\n` +
+      `      last-cycle status, recent violation count. Auto-cleans orphan run\n` +
+      `      directories (no live lock and no worktree).\n` +
       `\n` +
       `See ${REPO} for design and status.\n`,
   );
