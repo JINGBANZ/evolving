@@ -3,6 +3,7 @@
 import { createRequire } from "node:module";
 import { historyCommand } from "./cli/history.js";
 import { initCommand } from "./cli/init.js";
+import { labelCommand } from "./cli/label.js";
 import { listCommand } from "./cli/list.js";
 import { mergeCommand } from "./cli/merge.js";
 import { retrospectCommand } from "./cli/retrospect.js";
@@ -145,6 +146,23 @@ const dispatch = async (): Promise<never> => {
     console.error(`uninstall produced an unrecognized exit kind: ${JSON.stringify(_exhaustive)}`);
     process.exit(1);
   }
+  if (command === "label") {
+    const runIdArg = restArgs[0];
+    const nameArg = restArgs[1];
+    if (runIdArg === undefined || nameArg === undefined) {
+      console.error(`label aborted: usage: evolving label <runId> <name>`);
+      process.exit(1);
+    }
+    const r = await labelCommand({ cwd, runId: runIdArg, name: nameArg }, io);
+    if (r.kind === "ok") process.exit(0);
+    if (r.kind === "run-not-found" || r.kind === "label-conflict" || r.kind === "invalid-label") {
+      console.error(`label aborted: ${r.reason}`);
+      process.exit(1);
+    }
+    const _exhaustive: never = r;
+    console.error(`label produced an unrecognized exit kind: ${JSON.stringify(_exhaustive)}`);
+    process.exit(1);
+  }
   console.error(`evolving: '${command}' is not implemented yet.`);
   console.error(`Early preview release — see ${REPO} for design and status.`);
   process.exit(1);
@@ -197,6 +215,9 @@ function printHelp(): void {
       `  evolving uninstall [--run <runId> | --label <name>]\n` +
       `      Remove the run's worktree, per-run branch, and per-run state\n` +
       `      directory. Refuses if a live process holds the run's lock.\n` +
+      `\n` +
+      `  evolving label <runId> <name>\n` +
+      `      Assign a human-readable label to a run. Pass an empty name to clear.\n` +
       `\n` +
       `See ${REPO} for design and status.\n`,
   );
