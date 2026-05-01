@@ -60,9 +60,9 @@ export async function listCommand(
       : { kind: "none" };
     const worktree = worktreesById.get(run.runId);
 
-    if (lockState.kind === "none" && !worktree) {
+    if (lockState.kind !== "live" && !worktree) {
       rmSync(paths.runDir, { recursive: true, force: true });
-      console.error(`evolving list: cleaned orphan run ${run.runId} (no lock, no worktree)`);
+      console.error(`evolving list: cleaned orphan run ${run.runId} (no live lock, no worktree)`);
       continue;
     }
 

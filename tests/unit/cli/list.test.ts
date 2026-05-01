@@ -148,9 +148,11 @@ describe("listCommand", () => {
       writeFileSync(pathsA.lockFile, `${JSON.stringify(lockA)}\n`);
       writeLog(pathsA.logFile, [keepEntry(1, "first"), keepEntry(2, "second", 3)]);
 
-      // Run B: stale lock (PID 1 with a clearly nonexistent value) + no
-      // worktree → must NOT be cleaned (stale != none).
+      // Run B: stale lock (clearly nonexistent PID) + worktree present →
+      // kept alive; lock state surfaces as "stale" so the user can see the
+      // crashed process needs a manual `evolving uninstall`.
       const runB = "bbbb2222";
+      await addWorktree({ repoRoot: repo, runId: runB, baseBranch: "main" });
       const pathsB = resolveRunPaths(repo, runB);
       mkdirSync(pathsB.runDir, { recursive: true });
       const lockB = { pid: 2_147_483_646, startedAt: "2026-01-01T00:00:00Z", tag: runB };
@@ -173,6 +175,22 @@ describe("listCommand", () => {
       expect(out).toMatch(/\b3\b/);
       expect(out).toContain(runB);
       expect(out).toContain("stale");
+    });
+  });
+
+  test("auto-cleans an orphan with a stale lock and no worktree", async () => {
+    await withTempGitRepo(setupBase, async (repo) => {
+      const runId = "5ta1e000";
+      const paths = resolveRunPaths(repo, runId);
+      mkdirSync(paths.runDir, { recursive: true });
+      const stale = { pid: 2_147_483_646, startedAt: "2026-01-01T00:00:00Z", tag: runId };
+      writeFileSync(paths.lockFile, `${JSON.stringify(stale)}\n`);
+
+      const { io, lines } = captureIO();
+      await listCommand({ cwd: repo }, io);
+      expect(existsSync(paths.runDir)).toBe(false);
+      expect(stderr.some((l) => l.includes(`cleaned orphan run ${runId}`))).toBe(true);
+      expect(lines.join("\n")).toContain("no runs yet");
     });
   });
 
