@@ -28,6 +28,8 @@ if (command === "--version" || command === "-v") {
 
 const restArgs = args.slice(1);
 const tag = readFlagValue(restArgs, "--tag");
+const run = readFlagValue(restArgs, "--run");
+const label = readFlagValue(restArgs, "--label");
 const once = restArgs.includes("--once");
 const reinit = restArgs.includes("--reinit");
 const all = restArgs.includes("--all");
@@ -90,7 +92,7 @@ const dispatch = async (): Promise<never> => {
     process.exit(1);
   }
   if (command === "run") {
-    const r = await runCommand({ cwd, tag, once }, io);
+    const r = await runCommand({ cwd, tag, run, label, once }, io);
     if (r.kind === "ok") {
       io.print(`run complete: ${r.cyclesRan} cycle(s)`);
       process.exit(0);
@@ -103,7 +105,9 @@ const dispatch = async (): Promise<never> => {
       r.kind === "lock-held" ||
       r.kind === "branch-error" ||
       r.kind === "dirty-tree" ||
-      r.kind === "config-error"
+      r.kind === "config-error" ||
+      r.kind === "run-not-found" ||
+      r.kind === "run-ambiguous"
     ) {
       console.error(`run aborted: ${r.reason}`);
       process.exit(1);
@@ -141,8 +145,9 @@ function printHelp(): void {
       `      Scaffold config + prompts on the evolving/<tag> branch (default: main).\n` +
       `      --reinit overwrites evolving.config.json; prompt files are always preserved.\n` +
       `\n` +
-      `  evolving run [--tag <name>] [--once]\n` +
-      `      Run the cycle loop. --once exits after one cycle.\n` +
+      `  evolving run [--run <runId> | --label <name> | --tag <name>] [--once]\n` +
+      `      Run the cycle loop. Auto-resolves a single existing run when no\n` +
+      `      selector is passed. --once exits after one cycle.\n` +
       `\n` +
       `  evolving history [--tag <name>] [--all] [--since <cycle>]\n` +
       `      Show per-cycle outcomes — table + summary footer + sparklines.\n` +

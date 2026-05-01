@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -9,7 +9,14 @@ import type {
   AgentRuntime,
 } from "../../../src/agent-runtime/runtime.js";
 import { initCommand } from "../../../src/cli/init.js";
-import { makeProcessSignalHandler, runCommand } from "../../../src/cli/run.js";
+import {
+  makeProcessSignalHandler,
+  runCommand,
+  type SandboxFactoryArgs,
+} from "../../../src/cli/run.js";
+import { resolveRunPaths } from "../../../src/persistence/run-paths.js";
+import { createSandboxManager, type SandboxManager } from "../../../src/sandbox/manager.js";
+import { buildSandboxProfile } from "../../../src/sandbox/profile.js";
 import { assertInsideTmpdir, sanitizedGitEnv } from "../../helpers/temp-git-repo.js";
 
 function runSync(cwd: string, cmd: string, args: string[]): void {
@@ -24,12 +31,27 @@ function runSync(cwd: string, cmd: string, args: string[]): void {
   }
 }
 
+interface InitedRepo {
+  cwd: string;
+  /** runId of the single run created by init. */
+  runId: string;
+  /** Worktree root for that run. */
+  worktreeRoot: string;
+  /** Per-run state paths. */
+  paths: ReturnType<typeof resolveRunPaths>;
+}
+
+/**
+ * Captures the runId by stubbing crypto.randomBytes via init's seam. We pass
+ * a fixed id so the test can resolve the on-disk paths deterministically.
+ */
 async function withInitedRepo(
-  fn: (cwd: string) => Promise<void>,
-  opts: { tag?: string; testCommand?: string } = {},
+  fn: (repo: InitedRepo) => Promise<void>,
+  opts: { runId?: string; testCommand?: string } = {},
 ): Promise<void> {
   const cwd = mkdtempSync(join(tmpdir(), "evolving-cli-run-"));
   assertInsideTmpdir(cwd);
+  const runId = opts.runId ?? "abc12345";
   try {
     runSync(cwd, "git", ["init", "-q", "-b", "main"]);
     runSync(cwd, "git", ["config", "--local", "user.email", "t@t.local"]);
@@ -42,37 +64,49 @@ async function withInitedRepo(
     await initCommand(
       {
         cwd,
-        tag: opts.tag,
+        randomRunId: () => runId,
         prompts: {
           goal: () => Promise.resolve("test goal"),
           backend: () => Promise.resolve("claude-cli"),
           text: () => Promise.resolve(""),
           select: () => Promise.resolve(""),
         },
+        // Skip real sandbox spawn for setup-detect's setup command.
+        runSetup: async () => ({ exitCode: 0, stderr: "" }),
       },
       { print: () => {} },
     );
 
-    // Replace the default `npm test` command with a passing shell script.
+    const paths = resolveRunPaths(cwd, runId);
+    const worktreeRoot = paths.worktreeDir;
+
+    // The cycle now runs INSIDE the worktree. Write test.sh + the config-of-
+    // record there. evolving.config.json itself lives at the user repo root
+    // (run.ts reads it from opts.cwd) — only the testing.command targets the
+    // worktree's filesystem.
     const testScript = "test.sh";
     writeFileSync(
-      join(cwd, testScript),
+      join(worktreeRoot, testScript),
       `#!/bin/sh
 echo "5 pass"
 echo "All files | 95 |"
 exit 0
 `,
     );
-    runSync(cwd, "chmod", ["+x", testScript]);
+    runSync(worktreeRoot, "chmod", ["+x", testScript]);
+    runSync(worktreeRoot, "git", ["add", testScript]);
+    runSync(worktreeRoot, "git", ["commit", "-q", "-m", "test fixture"]);
+
+    // Update the config at the user repo root with the test command. This
+    // commit lands on `evolving/main` (the user's checkout post-init).
     const cfgPath = join(cwd, "evolving.config.json");
     const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
     cfg.testing.command = opts.testCommand ?? "sh test.sh";
     writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
-    // Commit the changes so the working tree stays clean.
-    runSync(cwd, "git", ["add", "."]);
-    runSync(cwd, "git", ["commit", "-q", "-m", "scaffold"]);
+    runSync(cwd, "git", ["add", "evolving.config.json"]);
+    runSync(cwd, "git", ["commit", "-q", "-m", "test command"]);
 
-    await fn(cwd);
+    await fn({ cwd, runId, worktreeRoot, paths });
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
@@ -100,10 +134,35 @@ function fakeIdleRuntime(): AgentRuntime {
 
 const noopSignals = () => () => {};
 
-describe("runCommand — preflight", () => {
-  test("aborts with branch-error when not on evolving/<tag>", async () => {
-    await withInitedRepo(async (cwd) => {
-      runSync(cwd, "git", ["checkout", "-q", "main"]);
+/**
+ * Test seam — synthesize a sandbox factory the run command will call. We
+ * route through `createSandboxManager` with the real profile so the cycle
+ * still works end-to-end on the test platform; the seam exists so other
+ * tests can spy on the args run.ts passes.
+ */
+function captureSandbox(
+  capture: { args?: SandboxFactoryArgs },
+  options: { network?: "allow" | "deny" } = {},
+) {
+  return (args: SandboxFactoryArgs): SandboxManager => {
+    capture.args = args;
+    const profile = buildSandboxProfile({
+      userRepoRoot: args.userRepoRoot,
+      worktreeRoot: args.worktreeRoot,
+      runId: args.runId,
+      network: options.network ?? args.network,
+      envPassthrough: [...args.envPassthrough],
+      homePath: tmpdir(),
+    });
+    return createSandboxManager({ profile });
+  };
+}
+
+describe("runCommand — preflight (run-path layout)", () => {
+  test("aborts with branch-error when worktree is not on evolving/<runId>", async () => {
+    await withInitedRepo(async ({ cwd, worktreeRoot, runId }) => {
+      // Detach the worktree HEAD so we're no longer on evolving/<runId>.
+      runSync(worktreeRoot, "git", ["checkout", "-q", "--detach"]);
       const { io } = captureIO();
       const r = await runCommand(
         { cwd, once: true },
@@ -115,14 +174,14 @@ describe("runCommand — preflight", () => {
       );
       expect(r.kind).toBe("branch-error");
       if (r.kind === "branch-error") {
-        expect(r.reason).toContain("evolving/main");
+        expect(r.reason).toContain(`evolving/${runId}`);
       }
     });
   });
 
-  test("aborts with dirty-tree when working tree has uncommitted changes", async () => {
-    await withInitedRepo(async (cwd) => {
-      writeFileSync(join(cwd, "scratch.txt"), "uncommitted");
+  test("aborts with dirty-tree when worktree has uncommitted changes", async () => {
+    await withInitedRepo(async ({ cwd, worktreeRoot }) => {
+      writeFileSync(join(worktreeRoot, "scratch.txt"), "uncommitted");
       const { io } = captureIO();
       const r = await runCommand(
         { cwd, once: true },
@@ -137,7 +196,7 @@ describe("runCommand — preflight", () => {
   });
 
   test("aborts with config-error when evolving.config.json is missing", async () => {
-    await withInitedRepo(async (cwd) => {
+    await withInitedRepo(async ({ cwd }) => {
       rmSync(join(cwd, "evolving.config.json"));
       runSync(cwd, "git", ["add", "-A"]);
       runSync(cwd, "git", ["commit", "-q", "-m", "remove config"]);
@@ -156,8 +215,8 @@ describe("runCommand — preflight", () => {
 });
 
 describe("runCommand — single-cycle (--once)", () => {
-  test("runs one idle cycle and writes it to the log", async () => {
-    await withInitedRepo(async (cwd) => {
+  test("runs one idle cycle and writes it to the run-dir log", async () => {
+    await withInitedRepo(async ({ cwd, paths }) => {
       const { io, lines } = captureIO();
       const r = await runCommand(
         { cwd, once: true },
@@ -170,9 +229,8 @@ describe("runCommand — single-cycle (--once)", () => {
       expect(r.kind).toBe("ok");
       if (r.kind === "ok") expect(r.cyclesRan).toBe(1);
 
-      const logPath = join(cwd, "evolving.log.jsonl");
-      expect(existsSync(logPath)).toBe(true);
-      const logged = readFileSync(logPath, "utf8").trim().split("\n");
+      expect(existsSync(paths.logFile)).toBe(true);
+      const logged = readFileSync(paths.logFile, "utf8").trim().split("\n");
       expect(logged).toHaveLength(1);
       const entry = JSON.parse(logged[0] ?? "{}");
       expect(entry.status).toBe("idle");
@@ -181,8 +239,8 @@ describe("runCommand — single-cycle (--once)", () => {
     });
   });
 
-  test("releases the lock on exit", async () => {
-    await withInitedRepo(async (cwd) => {
+  test("releases the run-dir lock on exit", async () => {
+    await withInitedRepo(async ({ cwd, paths }) => {
       const { io } = captureIO();
       await runCommand(
         { cwd, once: true },
@@ -192,14 +250,141 @@ describe("runCommand — single-cycle (--once)", () => {
           installSignalHandlers: noopSignals,
         },
       );
-      expect(existsSync(join(cwd, ".evolving/lock"))).toBe(false);
+      expect(existsSync(paths.lockFile)).toBe(false);
+    });
+  });
+});
+
+describe("runCommand — selector resolution", () => {
+  test("--run <runId> selects that run by id", async () => {
+    await withInitedRepo(async ({ cwd, runId, paths }) => {
+      const { io } = captureIO();
+      const r = await runCommand(
+        { cwd, run: runId, once: true },
+        {
+          print: io.print,
+          runtimeFactory: fakeIdleRuntime,
+          installSignalHandlers: noopSignals,
+        },
+      );
+      expect(r.kind).toBe("ok");
+      // The log was written under the selected run-dir.
+      expect(existsSync(paths.logFile)).toBe(true);
+    });
+  });
+
+  test("--label <name> selects the run with that label", async () => {
+    await withInitedRepo(async ({ cwd, paths }) => {
+      // Label the existing run.
+      writeFileSync(paths.labelFile, "perf\n");
+      const { io } = captureIO();
+      const r = await runCommand(
+        { cwd, label: "perf", once: true },
+        {
+          print: io.print,
+          runtimeFactory: fakeIdleRuntime,
+          installSignalHandlers: noopSignals,
+        },
+      );
+      expect(r.kind).toBe("ok");
+      expect(existsSync(paths.logFile)).toBe(true);
+    });
+  });
+
+  test("returns run-not-found for an unknown runId", async () => {
+    await withInitedRepo(async ({ cwd }) => {
+      const { io } = captureIO();
+      const r = await runCommand(
+        { cwd, run: "deadbeef", once: true },
+        {
+          print: io.print,
+          runtimeFactory: fakeIdleRuntime,
+          installSignalHandlers: noopSignals,
+        },
+      );
+      expect(r.kind).toBe("run-not-found");
+      if (r.kind === "run-not-found") {
+        expect(r.reason).toContain("deadbeef");
+      }
+    });
+  });
+
+  test("returns run-ambiguous when multiple runs exist and no selector is passed", async () => {
+    await withInitedRepo(async ({ cwd, runId }) => {
+      // Manually create a second run-dir alongside the first. We don't need
+      // a real worktree here — resolveRun reads from `.evolving/runs/`.
+      const secondRunId = "ffff0000";
+      mkdirSync(join(cwd, ".evolving/runs", secondRunId), { recursive: true });
+      const { io, lines } = captureIO();
+      const r = await runCommand(
+        { cwd, once: true },
+        {
+          print: io.print,
+          runtimeFactory: fakeIdleRuntime,
+          installSignalHandlers: noopSignals,
+        },
+      );
+      expect(r.kind).toBe("run-ambiguous");
+      if (r.kind === "run-ambiguous") {
+        expect(r.runs).toHaveLength(2);
+        const ids = r.runs.map((x) => x.runId).sort();
+        expect(ids).toEqual([runId, secondRunId].sort());
+      }
+      // The user sees both run options in the print stream.
+      expect(lines.some((l) => l.includes(runId))).toBe(true);
+      expect(lines.some((l) => l.includes(secondRunId))).toBe(true);
+    });
+  });
+
+  test("auto-resolves when exactly one run exists and no selector is passed", async () => {
+    await withInitedRepo(async ({ cwd, paths }) => {
+      const { io } = captureIO();
+      const r = await runCommand(
+        { cwd, once: true },
+        {
+          print: io.print,
+          runtimeFactory: fakeIdleRuntime,
+          installSignalHandlers: noopSignals,
+        },
+      );
+      expect(r.kind).toBe("ok");
+      // Auto-resolve picked the only run-dir.
+      expect(existsSync(paths.logFile)).toBe(true);
+    });
+  });
+
+  test("threads sandbox factory args (worktreeRoot + runId) and writes to run-dir log", async () => {
+    await withInitedRepo(async ({ cwd, runId, worktreeRoot, paths }) => {
+      const captured: { args?: SandboxFactoryArgs } = {};
+      const factory = captureSandbox(captured);
+      const { io } = captureIO();
+      const r = await runCommand(
+        { cwd, once: true },
+        {
+          print: io.print,
+          runtimeFactory: fakeIdleRuntime,
+          installSignalHandlers: noopSignals,
+          sandboxFactory: factory,
+        },
+      );
+
+      expect(r.kind).toBe("ok");
+      expect(captured.args).toBeDefined();
+      if (captured.args) {
+        expect(captured.args.userRepoRoot).toBe(cwd);
+        expect(captured.args.worktreeRoot).toBe(worktreeRoot);
+        expect(captured.args.runId).toBe(runId);
+      }
+      // The cycle wrote its log to the run-dir, confirming run.ts threaded
+      // the run-keyed logFile (toolsetPaths.logPath = paths.logFile).
+      expect(existsSync(paths.logFile)).toBe(true);
     });
   });
 });
 
 describe("runCommand — loop safety caps", () => {
   test("exits with stopped after maxCyclesWithoutProgress consecutive non-keep cycles", async () => {
-    await withInitedRepo(async (cwd) => {
+    await withInitedRepo(async ({ cwd }) => {
       // Tighten the cap to 2 so we don't burn time.
       const cfgPath = join(cwd, "evolving.config.json");
       const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
@@ -229,7 +414,7 @@ describe("runCommand — loop safety caps", () => {
   });
 
   test("exits with stopped when lifetime tokens hit safety.maxTotalTokens", async () => {
-    await withInitedRepo(async (cwd) => {
+    await withInitedRepo(async ({ cwd }) => {
       const cfgPath = join(cwd, "evolving.config.json");
       const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
       cfg.safety.maxTotalTokens = 50; // very small
@@ -257,15 +442,11 @@ describe("runCommand — loop safety caps", () => {
 });
 
 describe("runCommand — lockfile contention", () => {
-  test("aborts with lock-held when another live PID owns the lock", async () => {
-    await withInitedRepo(async (cwd) => {
-      // Stage a lock file pointing at the current process — we are alive,
-      // so isPidAlive returns true and the lock is rejected.
-      const lockPath = join(cwd, ".evolving/lock");
-      runSync(cwd, "mkdir", ["-p", join(cwd, ".evolving")]);
+  test("aborts with lock-held when another live PID owns the run-dir lock", async () => {
+    await withInitedRepo(async ({ cwd, runId, paths }) => {
       writeFileSync(
-        lockPath,
-        `${JSON.stringify({ pid: process.pid, startedAt: "x", tag: "main" })}\n`,
+        paths.lockFile,
+        `${JSON.stringify({ pid: process.pid, startedAt: "x", tag: runId })}\n`,
       );
       const { io } = captureIO();
       const r = await runCommand(
@@ -281,13 +462,11 @@ describe("runCommand — lockfile contention", () => {
   });
 
   test("recovers a stale lock (dead PID) with a warning and proceeds", async () => {
-    await withInitedRepo(async (cwd) => {
+    await withInitedRepo(async ({ cwd, runId, paths }) => {
       // PID 99999999 is very-likely-dead on any reasonable system.
-      const lockPath = join(cwd, ".evolving/lock");
-      runSync(cwd, "mkdir", ["-p", join(cwd, ".evolving")]);
       writeFileSync(
-        lockPath,
-        `${JSON.stringify({ pid: 99_999_999, startedAt: "x", tag: "main" })}\n`,
+        paths.lockFile,
+        `${JSON.stringify({ pid: 99_999_999, startedAt: "x", tag: runId })}\n`,
       );
       const { io, lines } = captureIO();
       const r = await runCommand(
@@ -306,11 +485,10 @@ describe("runCommand — lockfile contention", () => {
 
 describe("runCommand — coverage gaps from production paths", () => {
   test("surfaces a malformed-line count from loadHistory between iterations", async () => {
-    await withInitedRepo(async (cwd) => {
+    await withInitedRepo(async ({ cwd, paths }) => {
       // Pre-seed the log with one bad line. loadHistory counts it as
       // malformedSkipped; runCommand prints the count once per iteration.
-      const logPath = join(cwd, "evolving.log.jsonl");
-      writeFileSync(logPath, "{ this is not valid json\n");
+      writeFileSync(paths.logFile, "{ this is not valid json\n");
       const { io, lines } = captureIO();
       const r = await runCommand(
         { cwd, once: true },
@@ -326,7 +504,7 @@ describe("runCommand — coverage gaps from production paths", () => {
   });
 
   test("multi-cycle: a keep after a non-keep resets the consecutive-non-keep counter", async () => {
-    await withInitedRepo(async (cwd) => {
+    await withInitedRepo(async ({ cwd, worktreeRoot }) => {
       // Cycle 1: idle. Cycle 2: keep (resets counter to 0 — covers line 186).
       // Cycle 3: idle, idle, idle (3 in a row trips maxCyclesWithoutProgress=3).
       const cfgPath = join(cwd, "evolving.config.json");
@@ -345,11 +523,11 @@ describe("runCommand — coverage gaps from production paths", () => {
           const isWorkerCall = opts.tools.some((t) => t.name === "writeFile");
           const isGatekeeperCall = !isWorkerCall && opts.input.includes("## Task under review");
           if (isWorkerCall) {
-            // The Worker phase only fires on cycle 2 (cycle 1 was idle, cycles
-            // 3-5 are also idle). Make a real commit so DiffStats are valid.
-            writeFileSync(join(cwd, "feat.ts"), "x;\n");
-            runSync(cwd, "git", ["add", "feat.ts"]);
-            runSync(cwd, "git", ["commit", "-q", "-m", "feat"]);
+            // The Worker phase only fires on cycle 2. Make a real commit in
+            // the worktree so DiffStats are valid.
+            writeFileSync(join(worktreeRoot, "feat.ts"), "x;\n");
+            runSync(worktreeRoot, "git", ["add", "feat.ts"]);
+            runSync(worktreeRoot, "git", ["commit", "-q", "-m", "feat"]);
             return {
               output: JSON.stringify({ commitHash: "ignored", notes: "added x" }),
               tokensUsed: 100,
@@ -446,7 +624,7 @@ describe("runCommand — coverage gaps from production paths", () => {
     // function (after which `process` has no leftover SIGINT/SIGTERM listeners
     // from this run). We never actually fire the signal — that would kill
     // the test runner.
-    await withInitedRepo(async (cwd) => {
+    await withInitedRepo(async ({ cwd }) => {
       const sigintBefore = process.listenerCount("SIGINT");
       const sigtermBefore = process.listenerCount("SIGTERM");
       const { io } = captureIO();
@@ -469,7 +647,7 @@ describe("runCommand — coverage gaps from production paths", () => {
 
 describe("runCommand — signal handling", () => {
   test("SIGINT mid-run resets to checkpoint, releases lock, and stops the loop", async () => {
-    await withInitedRepo(async (cwd) => {
+    await withInitedRepo(async ({ cwd, paths }) => {
       let captured: { onSignal: (s: NodeJS.Signals) => Promise<void> } | null = null;
       const installSignals = (h: { onSignal: (s: NodeJS.Signals) => Promise<void> }) => {
         captured = h;
@@ -509,12 +687,12 @@ describe("runCommand — signal handling", () => {
       // next iteration check exited the while.
       expect(r.kind).toBe("ok");
       // Lock file was released by the handler (and again by `finally`).
-      expect(existsSync(join(cwd, ".evolving/lock"))).toBe(false);
+      expect(existsSync(paths.lockFile)).toBe(false);
     });
   });
 
   test("re-entrant signal: a second SIGINT does not race a second reset", async () => {
-    await withInitedRepo(async (cwd) => {
+    await withInitedRepo(async ({ cwd }) => {
       let captured: { onSignal: (s: NodeJS.Signals) => Promise<void> } | null = null;
       const installSignals = (h: { onSignal: (s: NodeJS.Signals) => Promise<void> }) => {
         captured = h;
@@ -546,5 +724,75 @@ describe("runCommand — signal handling", () => {
       const received = lines.filter((l) => l.includes("received SIGINT"));
       expect(received).toHaveLength(1);
     });
+  });
+});
+
+describe("runCommand — legacy --tag fallback", () => {
+  test("falls back to legacy main when --tag is passed and no run-dir matches", async () => {
+    // Set up a repo with NO `.evolving/runs/` (zero runs). The default
+    // resolution path `--tag main` should still work — this is the strangler
+    // shape until Task 33 removes the legacy branch.
+    const cwd = mkdtempSync(join(tmpdir(), "evolving-cli-run-legacy-"));
+    assertInsideTmpdir(cwd);
+    try {
+      runSync(cwd, "git", ["init", "-q", "-b", "main"]);
+      runSync(cwd, "git", ["config", "--local", "user.email", "t@t.local"]);
+      runSync(cwd, "git", ["config", "--local", "user.name", "T"]);
+      runSync(cwd, "git", ["config", "--local", "commit.gpgsign", "false"]);
+      writeFileSync(join(cwd, "README.md"), "seed");
+      runSync(cwd, "git", ["add", "README.md"]);
+      runSync(cwd, "git", ["commit", "-q", "-m", "seed"]);
+      runSync(cwd, "git", ["checkout", "-q", "-b", "evolving/main"]);
+
+      // Hand-roll a minimal evolving.config.json — no init, so no runs.
+      writeFileSync(
+        join(cwd, "evolving.config.json"),
+        JSON.stringify(
+          {
+            version: 1,
+            goal: "test",
+            boundaries: {
+              protectedPaths: [],
+              allowedFileExtensions: [".ts"],
+              allowDelete: false,
+              allowedCommands: [],
+              testFilePatterns: ["**/*.test.ts"],
+            },
+            testing: { command: "true", coverageThreshold: 0 },
+            runtime: {
+              backend: "claude-cli",
+              timeoutMinutes: 15,
+              timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
+            },
+            safety: {
+              maxCyclesWithoutProgress: 1,
+              maxTokensPerCycle: 100_000,
+              maxTotalTokens: 1_000_000,
+            },
+            retrospect: { windowSize: 20 },
+            metrics: {},
+          },
+          null,
+          2,
+        ),
+      );
+      runSync(cwd, "git", ["add", "evolving.config.json"]);
+      runSync(cwd, "git", ["commit", "-q", "-m", "config"]);
+
+      const { io } = captureIO();
+      const r = await runCommand(
+        { cwd, tag: "main", once: true },
+        {
+          print: io.print,
+          runtimeFactory: fakeIdleRuntime,
+          installSignalHandlers: noopSignals,
+        },
+      );
+      // The legacy log path lives at `cwd/evolving.log.jsonl`.
+      expect(r.kind).toBe("ok");
+      expect(existsSync(join(cwd, "evolving.log.jsonl"))).toBe(true);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 });
