@@ -570,7 +570,19 @@ Only one evolving process can run **per tag** per repository at a time. Differen
       "scout": 3,
       "worker": 9,
       "gatekeeper": 3
+    },
+    "network": "allow",            // "allow" | "deny" — sandbox network policy. Optional; default "allow".
+    "env": {
+      "passthrough": ["PATH", "HOME"]  // env vars forwarded into the sandbox by name. Optional; default [].
     }
+  },
+  "setup": {                       // Optional. Skipped entirely when omitted.
+    "command": "bun install",
+    "markerFile": "bun.lock",      // Re-run setup when this file's hash changes.
+    "installedSentinel": "node_modules"  // Re-run setup when this path is missing.
+  },
+  "diff": {                        // Optional. Falls back to boundaries.testFilePatterns then a built-in default.
+    "testFilePatterns": ["**/*.test.ts", "**/*.spec.ts", "**/tests/**"]
   },
   "safety": {
     "maxCyclesWithoutProgress": 5,
@@ -601,7 +613,7 @@ Metric commands spawn through the per-cycle [sandbox](./sandbox.md), the same is
 - `loc` — computed via `tokei` (preferred) with `cloc` as fallback. If neither is on PATH, the orchestrator logs `"LOC metric unavailable — brew install tokei to enable"` once per run and omits the metric.
 - Coverage remains in the `tests.*.coverage` path of the log entry; `evolving history` renders it as one of the metric sparklines for uniform display.
 
-`boundaries.testFilePatterns` is consumed by the [diff classifier](./decisions/002-diff-classifier.md) to separate code changes from test changes. Language-specific assertion regexes are built in per detected language and not configurable from this file.
+Test-file globs are consumed by the [diff classifier](./decisions/002-diff-classifier.md) to separate code changes from test changes. Consumers resolve them via the `getTestFilePatterns(config)` helper, which prefers `diff.testFilePatterns`, falls back to `boundaries.testFilePatterns`, and finally to a built-in default. Language-specific assertion regexes are built in per detected language and not configurable from this file.
 
 ### Enforcement Model
 

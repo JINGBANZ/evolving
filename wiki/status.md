@@ -168,7 +168,6 @@ Order is roughly the next chunks we'd take in, but not strict — pick what unbl
 
 If anything in the wiki currently disagrees with `src/`, list it here so a future chunk can reconcile rather than discovering it by accident. Empty is the goal state.
 
-- `wiki/specification.md` §10 does not yet document the optional `setup`, `runtime.network`, `runtime.env`, and `diff` Config fields, nor the `getTestFilePatterns` resolution helper. The schema accepts them today (`src/schema/config.ts`), but consumer behaviour (defaults, network policy enforcement, sandbox env passthrough) lands in Section 5+. To be reconciled in the wiki sweep that closes the section which wires the new fields end-to-end.
 - Sandbox layer (macOS): `sandbox-exec` does not enforce `fsRead.deny` on credential roots
   (`~/.ssh`, `~/.aws`, `~/.config/gh`) — reads of `~/.ssh/id_rsa` from inside the sandbox
   return the file content. Symlink canonicalization (S-R4-5) is also unenforced — a symlink
