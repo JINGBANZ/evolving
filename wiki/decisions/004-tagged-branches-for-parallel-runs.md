@@ -1,6 +1,6 @@
 # 004. Tagged branch naming (`evolving/<run-tag>`) for parallel runs
 
-**Status:** accepted
+**Status:** superseded by [016](./016-random-suffixed-runs.md)
 
 ## Context
 

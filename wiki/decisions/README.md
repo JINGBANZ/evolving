@@ -66,3 +66,6 @@ When a decision is reversed, write a new ADR that supersedes the old one. Update
 - [012 — Metric commands cannot be shell pipelines; user-config `loc` is not a thing](./012-no-compound-metric-commands.md)
 - [013 — The `ai-sdk` runtime backend uses Vercel AI SDK in-process, not a subagent CLI](./013-ai-sdk-runtime.md)
 - [014 — Typed `crashReason` taxonomy alongside human `error` and `learnings`](./014-typed-crash-reason.md)
+- [015 — Worktree-isolated agent operation replaces tool-level safety boundaries](./015-worktree-sandbox-architecture.md)
+- [016 — Random-suffixed worktree branches for parallel runs (supersedes 004)](./016-random-suffixed-runs.md)
+- [017 — `@anthropic-ai/sandbox-runtime` for OS process isolation](./017-asrt-process-sandbox.md)
