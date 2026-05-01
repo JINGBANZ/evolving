@@ -1,20 +1,144 @@
 # Sandbox
 
-The sandbox is the second of two layers that confine a cycle's blast radius. Layer one is the **worktree partition**: every cycle runs on a dedicated `evolving/<tag>` branch, with `git reset --hard` to the cycle checkpoint on `discard` / `crash` so untracked work outside the worktree survives but speculative changes inside vanish. Layer two — described on this page — is a **process sandbox** that wraps every tool spawn so the Worker's child processes can only read and write paths the cycle is allowed to touch, regardless of what the agent or its subprocesses try to do.
+The sandbox is the second of two layers that confine a cycle's blast radius. Layer one is the **per-run worktree**: every run lives on a dedicated `evolving/<runId>` branch checked out at `<userRepo>/.evolving/worktrees/<runId>/`, with `git reset --hard <checkpoint>` + `git clean -fd .` inside the worktree on `discard` / `crash` so untracked work outside the worktree survives but speculative changes inside vanish. Layer two — described on this page — is a **process sandbox** that wraps every spawned subprocess so the agent's child processes can only read and write paths the cycle is allowed to touch, regardless of what the agent or its subprocesses try to do.
 
 The two layers are independent and both load-bearing. The worktree layer protects the user's repository state from a misbehaving cycle; the process sandbox protects the user's *machine* — credentials, SSH keys, sibling repositories — from a tool spawn that escapes the cwd via symlinks, shell expansion, or a maliciously-crafted argv. Defeating one layer doesn't defeat the other.
 
-## Implementation
+The model is documented in [decisions/015](./decisions/015-worktree-sandbox-architecture.md) (boundaries collapse), [decisions/016](./decisions/016-random-suffixed-runs.md) (worktree per run), and [decisions/017](./decisions/017-asrt-process-sandbox.md) (ASRT as the OS-level enforcement layer).
 
-The sandbox layer lives under [`src/sandbox/`](../src/sandbox/) and is built around the [Agent Sandbox Runtime](https://github.com/anthropics/agent-sandbox-runtime) (ASRT) — a cross-platform wrapper that drives `bwrap` on Linux and `sandbox-exec` on macOS from a single profile shape.
+## Two-layer model at a glance
 
-- [`src/sandbox/profile.ts`](../src/sandbox/profile.ts) — `buildSandboxProfile(inputs)` returns a `SandboxProfile` (deny / allow lists for filesystem reads, writes, exec, network) per the rules in spec §10. Pure — no I/O, no platform branching. The profile is the single source of truth that both Linux and macOS enforcement targets are derived from.
-- [`src/sandbox/manager.ts`](../src/sandbox/manager.ts) — `createSandboxManager({ profile, ... })` returns a `SandboxManager` that lazy-initializes ASRT on first spawn and exposes a `spawn()` method the tool layer uses in place of raw `child_process.spawn`. Owns the macOS-specific `TMPDIR` remap so per-cycle temp files stay inside the worktree.
-- [`src/sandbox/preflight.ts`](../src/sandbox/preflight.ts) — `sandboxPreflight()` confirms the host can run the sandbox before the cycle starts: `bwrap` on `PATH` for Linux, `sandbox-exec` for macOS, refusal on Windows. Failure aborts the run cleanly rather than silently spawning unsandboxed children.
-- [`src/sandbox/violations.ts`](../src/sandbox/violations.ts) — `summarizeViolations(events, ctx)` collapses the ASRT event stream into the `ViolationSummary` shape spec §5 attaches to a `CycleEntry`: total count plus the top-5 ranked denied paths, with credential roots (`~/.ssh`, `~/.aws`, etc.) collapsed before ranking so a single leaky tool can't crowd the list.
+| Layer | Mechanism | Enforcement | What it stops |
+|------|-----------|-------------|---------------|
+| **1 — Worktree partition** | `git worktree add -B evolving/<runId>` per run; agent's `cwd` is the worktree root | filesystem layout + `git reset --hard` on cycle resolve | Agent commits / mutations bleeding into the user's main checkout. Cross-run interference (each run has its own index, HEAD, working tree). |
+| **2 — Process sandbox (ASRT)** | `bwrap` on Linux/WSL2, `sandbox-exec` on macOS — driven from a shared `SandboxProfile` | OS kernel | Path-level access outside the worktree (sibling repos, `$HOME` files, system config). Credential reads. Network exfiltration (when `network: "deny"`). Env-var leakage of secrets. |
 
-## Enforcement principle
+Bare-repo plant detection is a small additional cycle-boundary check (filesystem-layer, not sandbox): `HEAD`, `objects`, `refs`, `packed-refs`, `index`, `config`, `description`, `info`, `branches`, `hooks` at the worktree root are refused, the `.git` pointer file is verified to point at `<userRepo>/.git/worktrees/<runId>`, and top-level symlinks must resolve inside the worktree. See [`src/git/worktree.ts`](../src/git/worktree.ts) `scrubBareRepoPlants` and the cycle preflight phase in [specification.md §6](./specification.md).
 
-The deny / allow rules are **allowlist-by-default**: every path outside the explicit allow set is denied. The allow list is built from the cycle's worktree, the configured prompts directory, and a small set of process-level necessities (the Bun binary, the resolved `node_modules`, the user's installed git tooling). The deny list adds explicit credential roots as defense-in-depth — they would already be denied by allowlist-only enforcement, but naming them keeps the `ViolationSummary` ranking honest when ranking heuristics need a hint about which paths matter most.
+## Per-platform install
 
-The full deny / allow tables, plus the spec rev 5 path classifications, live in [spec §10](./specification.md#10-configuration-schema). Spec [§5](./specification.md#5-log-entry-schema) describes the `ViolationSummary` shape that this layer emits.
+ASRT (`@anthropic-ai/sandbox-runtime`) is a regular npm dependency — no separate install. It dispatches to a platform-native binary at runtime; that binary must be present on the host. `evolving init` runs a preflight check and exits with a clear hint if the platform requirements aren't met.
+
+| Platform | Required binary | Additional check | Install hint |
+|----------|----------------|------------------|--------------|
+| **Linux (incl. WSL2)** | `bwrap` (bubblewrap) on `PATH` | `/proc/sys/kernel/unprivileged_userns_clone == 1` | `apt install bubblewrap` / `dnf install bubblewrap`. The kernel flag is enabled on most consumer distros; corp distros may disable it — ask sysadmin. |
+| **macOS** | `sandbox-exec` (built in) | none | Built into macOS; no install. |
+| **Windows native** | unsupported in v1 | — | Use WSL2. |
+
+Preflight is implemented in [`src/sandbox/preflight.ts`](../src/sandbox/preflight.ts) and runs as the first step of `evolving init` — see [specification.md §11](./specification.md) for the init phase order.
+
+## Filesystem policy
+
+The profile is built by [`src/sandbox/profile.ts`](../src/sandbox/profile.ts) (`buildSandboxProfile(inputs) → SandboxProfile`) — a pure function that takes the user repo root, the worktree root, the run id, the network policy, the env passthrough list, and the user's `$HOME`, and produces the deny / allow lists below. No I/O, no platform branching; the profile is the single source of truth that both Linux and macOS enforcement targets are derived from.
+
+### Filesystem read
+
+**Allow:**
+- `/` — read-only access to the system (so binaries can run, libs can load, `/etc/resolv.conf` is reachable for DNS).
+- `<userRepoRoot>` — read-only access to the user's repo (so git operations resolve refs, the agent can read sibling files for context).
+- `<worktreeRoot>` — read-write access to the run's worktree (the agent's `cwd`).
+- `<worktreeRoot>/.home` — read-write; the rewritten `$HOME` (see Environment).
+
+**Deny** (under `<userHome>`):
+- `~/.ssh/`
+- `~/.aws/`
+- `~/.config/gh/`
+- `~/.netrc`
+- `~/.gitconfig`
+- `~/.npmrc`
+- `~/.docker/config.json`
+
+> **Known drift (macOS):** the `sandbox-exec` profile we generate does not currently enforce `fsRead.deny` on credential roots — reads of `~/.ssh/id_rsa` from inside the sandbox return file content. Symlink canonicalization (S-R4-5) is also unenforced. Tripwire integration tests at `tests/integration/sandbox/sandbox-spawn.test.ts` fail under `EVOLVING_E2E=1` on macOS. Likely root cause: profile-to-ASRT translation in `src/sandbox/manager.ts`'s `profileToAsrtConfig`. macOS users should treat credential deny as best-effort until this is fixed; the worktree partition still confines mutations regardless.
+
+### Filesystem write
+
+**Allow:**
+- `<worktreeRoot>` — the agent's working tree.
+- `<worktreeRoot>/.home/` — rewritten `$HOME`.
+- `<userRepo>/.git/objects/` — so commits the agent makes inside the worktree can write objects to the shared object database.
+- `<userRepo>/.git/refs/heads/evolving/<runId>` — the run's branch ref, pre-created at `git worktree add` time as a loose ref (S-R4-1) so the bind matches a real file rather than a `packed-refs` entry.
+- `<userRepo>/.git/refs/stash` and `<userRepo>/.git/logs/refs/stash` — covers the case where a tool stashes during cycle work (S-R4-4).
+- A precise enumeration of per-worktree state files under `<userRepo>/.git/worktrees/<runId>/`: `HEAD`, `index`, `ORIG_HEAD`, `FETCH_HEAD`, `MERGE_HEAD`, `MERGE_MSG`, `COMMIT_EDITMSG`, `logs`. Anything else under that dir (in particular `config.worktree`, `commondir`, `gitdir`) is read-only by default — see B-R4-1.
+
+**Deny:**
+- `<userRepo>/.git/config` — so the agent can't add a remote, hijack credential helpers, or change `core.*` knobs.
+- `<userRepo>/.git/hooks/` — so the agent can't install a malicious post-checkout / pre-push hook.
+- `<userRepo>/.git/info/`, `<userRepo>/.git/packed-refs`, `<userRepo>/.git/refs/heads/*` (except `evolving/<runId>`), `<userRepo>/.git/refs/tags/`, `<userRepo>/.git/refs/remotes/` — so the agent can't rewrite other branches, smuggle a tag, or fabricate a remote ref.
+- `<worktreeRoot>/.git` (the pointer file) — so the agent can't rewire the worktree's gitdir.
+- `<userRepo>/.git/worktrees/<runId>/{config.worktree, commondir, gitdir}` — explicit re-deny under the per-worktree allow set.
+
+Implementation: read-only bind-mounts on Linux (kernel-level, symlink-race resistant); canonicalized-subpath deny rules on macOS.
+
+## Network
+
+`runtime.network` in `evolving.config.json` is `"allow"` (default) or `"deny"`. v2 will support per-host allow / deny lists.
+
+- **`"allow"`** — the agent's process tree has unrestricted network access. Required for `npm install`, `pip install`, `cargo fetch` and similar in setup or test phases. ASRT routes the connection via an always-allow `SandboxAskCallback` (the static `allowedDomains` array is empty because there's no schema-valid wildcard).
+- **`"deny"`** — Linux: `--unshare-net` closes the network namespace and abstract Unix sockets along with it. macOS: the sandbox-exec profile denies network access. Use this for projects that don't need network during cycles.
+
+> **Residual risk when `network: "allow"`:** Linux abstract-namespace Unix sockets aren't closed by filesystem rules (they live in a separate namespace). With `network: "allow"`, an agent could in principle reach a localhost service exposed via an abstract socket (e.g. an SSH agent at `@/tmp/.X11-unix/...`-style addresses). Users running evolving in environments with sensitive abstract-socket services should use `network: "deny"`.
+
+## Environment
+
+`$HOME` is rewritten to `<worktreeRoot>/.home/` — a fresh empty directory created at sandbox spawn. The agent's child processes see an empty home, so configuration discovery (`~/.config/...`, `~/.cache/...`) lands in the worktree, not the user's real home.
+
+The default env allow-set is `PATH`, `LANG`, `LC_*`, `TERM`. Plus, on macOS only, `TMPDIR` is set to `<worktreeRoot>/.tmp/` so toolchains that consult `$TMPDIR` instead of `/tmp` keep their temp files inside the worktree.
+
+The default scrub patterns drop variables matching:
+- `*_TOKEN`, `*_KEY`, `*_SECRET`, `*PASSWORD*`
+- `AWS_*`, `GH_*`
+- `GITHUB_TOKEN`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`
+
+Users opt specific variables back in via `runtime.env.passthrough: ["FOO_BAR", ...]`. The orchestrator's own credentials (e.g. the runtime backend's API key) flow to the orchestrator process from the user's shell; the orchestrator never passes them into the sandbox env.
+
+> **Note on the implementation.** The profile-side `scrubPatterns` field is informational; the sandbox manager uses an allowlist-by-default env filter (`filterEnv` in [`src/sandbox/manager.ts`](../src/sandbox/manager.ts)). Allowlist is strictly stronger than denylist — the patterns above describe the variables that *would* be scrubbed if a denylist were the enforcement, and remain useful as a self-document of the threat model.
+
+## Process / IPC / resources
+
+What ASRT covers vs. what we accept as residual risk:
+
+- **PID namespace.** Linux: `--unshare-pid --new-session` — the agent's processes can't see or signal processes outside the sandbox tree. macOS: `process-info*` denied for non-self PIDs.
+- **IPC namespace.** Linux: `--unshare-ipc` denies SysV IPC and POSIX message queues. macOS: `ipc-posix-shm*` denied for non-allowlist resources.
+- **Abstract Unix sockets** (Linux): closed by `--unshare-net` when `network: "deny"`; reachable when `network: "allow"` (residual risk above).
+- **ptrace.** Not blocked by default on either platform. Within the sandbox PID namespace, an agent can `ptrace` its own children — fine, this is just the agent debugging its own subprocess. PID namespace isolation prevents agent → orchestrator ptrace.
+- **rlimits** (CPU, memory, fds). Not enforced by ASRT. v2 candidate. The per-phase wall-clock timeout is the only resource cap today; an agent fork-bombing or memory-exhausting itself takes down its own sandbox tree but not the orchestrator (separate process).
+- **Capabilities** (Linux). bwrap drops all capabilities except those needed for user-namespace operation; the agent has no `CAP_*` privileges.
+
+## Violation surfacing
+
+Every blocked operation generates a `SandboxViolationEvent` from ASRT (`{ line, command?, encodedCommand?, timestamp }`). The orchestrator collects events for the cycle and runs them through [`src/sandbox/violations.ts`](../src/sandbox/violations.ts) (`summarizeViolations(events, ctx) → ViolationSummary`):
+
+- Paths under the user's `$HOME` are rewritten to `~/<rel>`.
+- Paths matching `~/.ssh/`, `~/.aws/`, `~/.config/gh/` collapse to the credential root so sibling filenames don't leak into the log.
+- Counts are tallied; the top 5 by count appear in `topDeniedPaths`, with `total` showing the full count.
+
+The summary attaches to the cycle's `CycleEntry.violations` field. Two consumers:
+
+1. **`evolving history`** renders an extra column when any cycle in the window has violations: `<total>: <top denied path>` per row.
+2. **`evolving sandbox-violations [--run <runId> | --label <name>] [--cycle <n>] [--since <cycle>]`** pretty-prints the per-cycle raw event log so a user whose Makefile or build script tries to read a sandboxed path can diagnose the failure without parsing JSON.
+
+> **Known drift:** the orchestrator does not yet write `<runDir>/violations/<cycle>.jsonl`. `evolving sandbox-violations` reads that path correctly but reports "no violations recorded" until the writer lands. Tracked under `wiki/status.md` "Known drift".
+
+## Backend independence
+
+The sandbox wraps `runCommand` invocations regardless of which runtime backend produced the tool call. Both `claude-cli` and `ai-sdk` flow through [`src/agent-runtime/run-agent.ts`](../src/agent-runtime/run-agent.ts), which dispatches tool calls to our tool implementations ([`src/tool/run-command.ts`](../src/tool/run-command.ts) etc.), which in turn spawn through ASRT. The LLM-side SDK has no path to bypass this — it can only emit tool-call structured output that our orchestrator then executes.
+
+Orchestrator-owned spawns (the test runner, metric runners, the setup command at init) use the same sandbox config — defense in depth, plus surfaces ASRT violations consistently in the log.
+
+## Risks the model accepts
+
+- **`git push` to a remote the agent configures itself.** When `network: "allow"`, an agent could in principle add a remote and push. Mitigated by: no remote configured by default; `<userRepo>/.git/config` is deny-write (closes hijacking the user's existing remote); `config.worktree` is deny-write (closes `git config --worktree remote.origin.url`); after the env scrub, no credentials are reachable for an authenticated push. With `network: "deny"`, push is impossible. Documented in README.
+- **Tampered-HEAD self-DOS** (N-R4-3). The agent can rewrite `<userRepo>/.git/worktrees/<runId>/HEAD` (it's read-write in the allow-set) to `ref: refs/heads/main`. The next agent commit attempts to update `refs/heads/main`, which is read-only-bound, so the commit fails. Self-DOS only — no escalation past the sandbox boundary. Surfaces as a `crash` with `phase: "worker"` and a tool-error about ref permissions; the next cycle's `git reset --hard <checkpoint>` rewrites HEAD back.
+- **ASRT pre-1.0 stability.** Currently `0.0.49` under the `anthropic-experimental` namespace. We pin to a specific version, manually audit upgrade diffs, and hold our own Zod schema for the policy we feed in (so a breaking config change surfaces as a Zod error at our build time, not a silent runtime escape). Same package Claude Code ships in production; volatility is bounded. See [decisions/017](./decisions/017-asrt-process-sandbox.md).
+- **Sandbox bypasses are real.** Codex CLI hit GHSA-w5fx-fh39-j5rw at v0.38.0 — a real sandbox-bypass CVE. Sandboxes are defense-in-depth, not perfect.
+- **Linux corp distros disable unprivileged user namespaces.** Preflight refuses with a clear message; no silent fallback.
+- **macOS credential-deny gap.** See "Filesystem read" above. Tracked drift; the worktree partition still confines mutations.
+
+## Cross-references
+
+- Cycle-lifecycle integration: [specification.md §6](./specification.md) — preflight, setup-staleness, cycle reset semantics.
+- Log entry surface: [specification.md §5](./specification.md) — `ViolationSummary` schema, `crashReason` taxonomy ([decisions/014](./decisions/014-typed-crash-reason.md)).
+- Configuration: [specification.md §10](./specification.md) — `runtime.network`, `runtime.env.passthrough`.
+- The boundaries collapse: [decisions/015](./decisions/015-worktree-sandbox-architecture.md) — why TS-layer `boundaries` is gone.
+- Run identification: [decisions/016](./decisions/016-random-suffixed-runs.md) — `runId` keys all on-disk paths and branch names.
+- ASRT package choice: [decisions/017](./decisions/017-asrt-process-sandbox.md) — alternatives (custom seccomp, Docker), pinned-version posture.
