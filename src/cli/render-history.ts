@@ -6,7 +6,7 @@
  * the returned string.
  */
 
-import type { CycleEntry } from "../schema/log-entry.js";
+import type { CycleEntry, ViolationSummary } from "../schema/log-entry.js";
 
 export interface RenderHistoryOptions {
   /** Show every cycle. Overrides the default 50-cycle window. */
@@ -23,7 +23,8 @@ export function renderHistory(entries: CycleEntry[], opts: RenderHistoryOptions)
   const filtered = filterEntries(entries, opts);
   if (filtered.length === 0) return "no cycles yet — run `evolving run` to get started.\n";
 
-  const table = renderTable(filtered);
+  const showViolations = filtered.some((e) => e.violations !== undefined);
+  const table = renderTable(filtered, showViolations);
   const footer = renderFooter(filtered);
   const sparks = renderSparklines(filtered);
 
@@ -42,22 +43,37 @@ function filterEntries(entries: CycleEntry[], opts: RenderHistoryOptions): Cycle
   return result;
 }
 
-function renderTable(entries: CycleEntry[]): string {
-  const header = "Cycle  Status   Duration  Tokens  Coverage  Task";
-  const sep =
-    "-----  -------  --------  ------  --------  --------------------------------------------";
-  const rows = entries.map(renderRow);
+const VIOLATIONS_COL_WIDTH = 24;
+
+function renderTable(entries: CycleEntry[], showViolations: boolean): string {
+  const violationsHeader = showViolations
+    ? `  ${"Violations".padEnd(VIOLATIONS_COL_WIDTH, " ")}`
+    : "";
+  const violationsSep = showViolations ? `  ${"-".repeat(VIOLATIONS_COL_WIDTH)}` : "";
+  const header = `Cycle  Status   Duration  Tokens  Coverage${violationsHeader}  Task`;
+  const sep = `-----  -------  --------  ------  --------${violationsSep}  --------------------------------------------`;
+  const rows = entries.map((e) => renderRow(e, showViolations));
   return [header, sep, ...rows].join("\n");
 }
 
-function renderRow(entry: CycleEntry): string {
+function renderRow(entry: CycleEntry, showViolations: boolean): string {
   const cycle = String(entry.cycle).padStart(5, " ");
   const status = entry.status.padEnd(7, " ");
   const duration = formatDuration(entry.duration_s).padEnd(8, " ");
   const tokens = formatTokens(totalTokens(entry)).padEnd(6, " ");
   const coverage = renderCoverage(entry).padEnd(8, " ");
+  const violations = showViolations
+    ? `  ${renderViolations(entry.violations).padEnd(VIOLATIONS_COL_WIDTH, " ")}`
+    : "";
   const task = renderTask(entry);
-  return `${cycle}  ${status}  ${duration}  ${tokens}  ${coverage}  ${task}`;
+  return `${cycle}  ${status}  ${duration}  ${tokens}  ${coverage}${violations}  ${task}`;
+}
+
+function renderViolations(v: ViolationSummary | undefined): string {
+  if (v === undefined) return "";
+  const top = v.topDeniedPaths[0];
+  if (!top) return String(v.total);
+  return `${v.total}: ${top.path}`;
 }
 
 function totalTokens(e: CycleEntry): number {

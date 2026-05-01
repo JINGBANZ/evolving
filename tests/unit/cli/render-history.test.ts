@@ -35,6 +35,7 @@ function keep(args: {
   baselineCov?: number;
   postWorkCov?: number;
   metrics?: CycleEntry["metrics"];
+  violations?: CycleEntry["violations"];
 }): CycleEntry {
   return {
     cycle: args.cycle,
@@ -52,6 +53,7 @@ function keep(args: {
       postWork: args.postWorkCov !== undefined ? snap(args.postWorkCov) : undefined,
     },
     metrics: args.metrics,
+    violations: args.violations,
   };
 }
 
@@ -289,6 +291,78 @@ describe("renderHistory — filters", () => {
     expect(out).toMatch(/\bt1\b/);
     expect(out).toMatch(/\bt60\b/);
     expect(out).toContain("60 cycles shown");
+  });
+});
+
+describe("renderHistory — violations column", () => {
+  test("column omitted entirely when no entry has violations", () => {
+    const entries = [keep({ cycle: 1, task: "t1" }), keep({ cycle: 2, task: "t2" })];
+    const out = renderHistory(entries, {});
+    expect(out).not.toContain("Violations");
+  });
+
+  test("column appears when at least one entry has violations; format is `<count>: <top.path>`", () => {
+    const entries = [
+      keep({
+        cycle: 1,
+        task: "t1",
+        violations: {
+          total: 3,
+          topDeniedPaths: [
+            { path: "/etc/passwd", count: 2, syscallCategory: "read" },
+            { path: "/usr/bin/foo", count: 1, syscallCategory: "exec" },
+          ],
+        },
+      }),
+      keep({ cycle: 2, task: "t2" }),
+    ];
+    const out = renderHistory(entries, {});
+    expect(out).toContain("Violations");
+    expect(out).toContain("3: /etc/passwd");
+  });
+
+  test("entry with no violations renders an empty cell when the column is shown", () => {
+    const entries = [
+      keep({
+        cycle: 1,
+        task: "t1",
+        violations: {
+          total: 1,
+          topDeniedPaths: [{ path: "/secret", count: 1, syscallCategory: "read" }],
+        },
+      }),
+      keep({ cycle: 2, task: "t2" }),
+    ];
+    const out = renderHistory(entries, {});
+    const lines = out.split("\n");
+    // Find the row for cycle 2 (no violations) — should not contain "/secret"
+    // and should not show a count for itself.
+    const row2 = lines.find((l) => /^\s*2\s+keep/.test(l));
+    expect(row2).toBeDefined();
+    if (row2) {
+      expect(row2).not.toContain("/secret");
+      expect(row2).not.toMatch(/\d+:\s/); // no `<count>: ` formatted cell
+    }
+  });
+
+  test("falls back to bare count when topDeniedPaths is empty", () => {
+    const entries = [
+      keep({
+        cycle: 1,
+        task: "t1",
+        violations: { total: 5, topDeniedPaths: [] },
+      }),
+    ];
+    const out = renderHistory(entries, {});
+    expect(out).toContain("Violations");
+    // Cell shows just "5" with no colon since there's no top path.
+    const lines = out.split("\n");
+    const row = lines.find((l) => /^\s*1\s+keep/.test(l));
+    expect(row).toBeDefined();
+    if (row) {
+      expect(row).toMatch(/\s5\s/);
+      expect(row).not.toMatch(/5:/);
+    }
   });
 });
 

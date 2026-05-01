@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { historyCommand } from "../../../src/cli/history.js";
+import { resolveRunPaths } from "../../../src/persistence/run-paths.js";
 import type { CycleEntry } from "../../../src/schema/log-entry.js";
 
 function withTempDir(fn: (cwd: string) => Promise<void>): Promise<void> {
@@ -105,6 +106,97 @@ describe("historyCommand", () => {
       await historyCommand({ cwd, all: true }, io2);
       const out2 = l2.join("\n");
       expect(out2).toContain("60 cycles shown");
+    });
+  });
+
+  test("--run <id> reads from the run-keyed log file", async () => {
+    await withTempDir(async (cwd) => {
+      const runId = "abc12345";
+      const paths = resolveRunPaths(cwd, runId);
+      mkdirSync(paths.runDir, { recursive: true });
+      writeLog(paths.logFile, [keepEntry(1, "run-task")]);
+
+      const { io, lines } = captureIO();
+      const r = await historyCommand({ cwd, run: runId }, io);
+      expect(r.kind).toBe("ok");
+      const out = lines.join("\n");
+      expect(out).toContain("run-task");
+    });
+  });
+
+  test("--label <name> resolves and reads from the labeled run's log file", async () => {
+    await withTempDir(async (cwd) => {
+      const runId = "abcdef01";
+      const paths = resolveRunPaths(cwd, runId);
+      mkdirSync(paths.runDir, { recursive: true });
+      writeFileSync(paths.labelFile, "perf\n");
+      writeLog(paths.logFile, [keepEntry(1, "labeled-task")]);
+
+      const { io, lines } = captureIO();
+      const r = await historyCommand({ cwd, label: "perf" }, io);
+      expect(r.kind).toBe("ok");
+      const out = lines.join("\n");
+      expect(out).toContain("labeled-task");
+    });
+  });
+
+  test("auto-resolves when exactly one run-dir exists and no selector is passed", async () => {
+    await withTempDir(async (cwd) => {
+      const runId = "deadbeef";
+      const paths = resolveRunPaths(cwd, runId);
+      mkdirSync(paths.runDir, { recursive: true });
+      writeLog(paths.logFile, [keepEntry(1, "auto-task")]);
+
+      const { io, lines } = captureIO();
+      const r = await historyCommand({ cwd }, io);
+      expect(r.kind).toBe("ok");
+      const out = lines.join("\n");
+      expect(out).toContain("auto-task");
+    });
+  });
+
+  test("returns run-not-found when --run points at a nonexistent runId", async () => {
+    await withTempDir(async (cwd) => {
+      // Need at least one run-dir so we don't hit the strangler fall-back.
+      const paths = resolveRunPaths(cwd, "abcdef02");
+      mkdirSync(paths.runDir, { recursive: true });
+
+      const { io } = captureIO();
+      const r = await historyCommand({ cwd, run: "deadbeef" }, io);
+      expect(r.kind).toBe("run-not-found");
+      if (r.kind === "run-not-found") {
+        expect(r.reason).toContain("deadbeef");
+      }
+    });
+  });
+
+  test("returns run-ambiguous when multiple runs exist and no selector is passed", async () => {
+    await withTempDir(async (cwd) => {
+      mkdirSync(resolveRunPaths(cwd, "11111111").runDir, { recursive: true });
+      mkdirSync(resolveRunPaths(cwd, "22222222").runDir, { recursive: true });
+
+      const { io, lines } = captureIO();
+      const r = await historyCommand({ cwd }, io);
+      expect(r.kind).toBe("run-ambiguous");
+      if (r.kind === "run-ambiguous") {
+        expect(r.runs).toHaveLength(2);
+      }
+      // Ambiguous reason should be printed for the user.
+      expect(lines.some((l) => l.includes("11111111"))).toBe(true);
+      expect(lines.some((l) => l.includes("22222222"))).toBe(true);
+    });
+  });
+
+  test("falls back to legacy main when --tag is passed and no run-dir matches", async () => {
+    await withTempDir(async (cwd) => {
+      const logPath = join(cwd, "evolving.log.jsonl");
+      writeLog(logPath, [keepEntry(1, "legacy-tag-task")]);
+
+      const { io, lines } = captureIO();
+      const r = await historyCommand({ cwd, tag: "main" }, io);
+      expect(r.kind).toBe("ok");
+      const out = lines.join("\n");
+      expect(out).toContain("legacy-tag-task");
     });
   });
 
