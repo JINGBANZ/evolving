@@ -169,6 +169,13 @@ Order is roughly the next chunks we'd take in, but not strict — pick what unbl
 
 If anything in the wiki currently disagrees with `src/`, list it here so a future chunk can reconcile rather than discovering it by accident. Empty is the goal state.
 
+- Several wiki sections still describe the legacy `evolving/<tag>` model that
+  predates the worktree-sandbox migration — `architecture.md` §4 (orchestrator
+  branch wording), §7 (state & persistence table), §8 (safety-model branch
+  bullet), §11 (a non-goal bullet that names `evolving/<tag>`); `specification.md`
+  §9 (concurrency lockfile path + payload) and §10 (config-table verifier line).
+  The CLI surface itself is fully migrated — these are isolated stale prose
+  pockets to clean up in a follow-up sweep.
 - Sandbox layer (macOS): `sandbox-exec` does not enforce `fsRead.deny` on credential roots
   (`~/.ssh`, `~/.aws`, `~/.config/gh`) — reads of `~/.ssh/id_rsa` from inside the sandbox
   return the file content. Symlink canonicalization (S-R4-5) is also unenforced — a symlink

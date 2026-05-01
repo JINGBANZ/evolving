@@ -734,7 +734,7 @@ One sparkline per configured scalar metric (coverage + anything in `config.metri
 - Task column is the Scout's `what` for keep/discard, `null` for idle, and a parenthesized error summary for crash.
 - Sparklines use Unicode block characters; each char covers an equal-sized window of the shown range.
 - Default shows the last 50 cycles; `--all` shows everything; `--since <cycle>` filters from a cycle number.
-- `--tag <name>` selects which tag's log to read (default `main`). Cross-tag comparison is not supported in v1.
+- `--run <runId>` or `--label <name>` selects which run's log to read; with no selector, auto-resolves the single-run case and prints all options when ambiguous.
 
 ---
 
