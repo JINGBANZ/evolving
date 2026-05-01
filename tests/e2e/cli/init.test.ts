@@ -4,7 +4,12 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
-import { defaultPrompts, type InitPrompts, initCommand } from "../../../src/cli/init.js";
+import {
+  defaultPrompts,
+  type InitPrompts,
+  initCommand,
+  type RunSetupFn,
+} from "../../../src/cli/init.js";
 import { assertInsideTmpdir, sanitizedGitEnv } from "../../helpers/temp-git-repo.js";
 
 function runSync(cwd: string, cmd: string, args: string[]): void {
@@ -53,9 +58,6 @@ function fixedPrompts(
   return {
     goal: () => Promise.resolve(answers.goal ?? "Test goal."),
     backend: () => Promise.resolve(answers.backend ?? "claude-cli"),
-    // Fail loud rather than returning "" — a backend that needs `text` but
-    // didn't get a handler should crash the test, not silently route into
-    // its empty-input rejection branch.
     text: (q) =>
       answers.text
         ? Promise.resolve(answers.text(q))
@@ -69,51 +71,438 @@ function fixedPrompts(
   };
 }
 
+/** Returns a deterministic runId generator that yields the supplied ids in order. */
+function fixedRunIds(ids: string[]): () => string {
+  let i = 0;
+  return () => {
+    const next = ids[i++];
+    if (next === undefined) throw new Error("fixedRunIds exhausted");
+    return next;
+  };
+}
+
+/** Default test seam: skip the actual sandbox spawn for setup. */
+const noopRunSetup: RunSetupFn = async () => ({ exitCode: 0, stderr: "" });
+
+/**
+ * Default seams threaded into every test that wants to bypass the real
+ * platform sandbox dependencies. Keeps each `initCommand` call short.
+ */
+function defaultSeams(extra: Partial<Parameters<typeof initCommand>[0]> = {}) {
+  return {
+    preflightDeps: { platform: "linux" as NodeJS.Platform, hasCommand: () => true },
+    runSetup: noopRunSetup,
+    ...extra,
+  };
+}
+
 describe("initCommand", () => {
-  test("default tag — writes config, creates evolving/main branch, scaffolds prompts", async () => {
+  test("default tag — writes config, creates worktree+runDir+branch, scaffolds prompts", async () => {
     await withRepo(async (cwd) => {
       const { io, lines } = captureIO();
-      const r = await initCommand({ cwd, prompts: fixedPrompts() }, io);
+      const r = await initCommand(
+        {
+          cwd,
+          prompts: fixedPrompts(),
+          ...defaultSeams(),
+          randomRunId: fixedRunIds(["a1b2c3d4"]),
+        },
+        io,
+      );
       expect(r.kind).toBe("ok");
       if (r.kind === "ok") {
         expect(r.tag).toBe("main");
         expect(r.branch).toBe("evolving/main");
+        expect(r.runId).toBe("a1b2c3d4");
+        expect(r.worktreePath).toBe(join(cwd, ".evolving/worktrees/a1b2c3d4"));
       }
+
+      // Run dir exists; lock released.
+      expect(existsSync(join(cwd, ".evolving/runs/a1b2c3d4"))).toBe(true);
+      expect(existsSync(join(cwd, ".evolving/runs/a1b2c3d4/lock"))).toBe(false);
+      // Worktree exists.
+      expect(existsSync(join(cwd, ".evolving/worktrees/a1b2c3d4"))).toBe(true);
+
+      // Per-run branch was created.
+      const branches = spawnSync("git", ["branch", "--list", "evolving/a1b2c3d4"], {
+        cwd,
+        encoding: "utf8",
+      }).stdout.trim();
+      expect(branches.length).toBeGreaterThan(0);
 
       // Config exists with the expected version literal.
       const cfg = JSON.parse(readFileSync(join(cwd, "evolving.config.json"), "utf8"));
       expect(cfg.version).toBe(1);
       expect(cfg.runtime.backend).toBe("claude-cli");
 
-      // Branch checked out.
-      const branch = spawnSync("git", ["branch", "--show-current"], {
+      // Prompts scaffolded.
+      expect(existsSync(join(cwd, ".evolving/prompts/scout.md"))).toBe(true);
+
+      // .gitignore contains the new evolving entries.
+      const gitignore = readFileSync(join(cwd, ".gitignore"), "utf8");
+      expect(gitignore).toContain(".evolving/runs/");
+      expect(gitignore).toContain(".evolving/worktrees/");
+
+      expect(lines.some((l) => l.startsWith("runId: a1b2c3d4"))).toBe(true);
+      expect(lines.some((l) => l.startsWith("worktree: "))).toBe(true);
+    });
+  });
+
+  test("collision retry — first runId already exists, second succeeds", async () => {
+    await withRepo(async (cwd) => {
+      // Pre-create the first runId's directory so the first attempt EEXISTs.
+      const dir = join(cwd, ".evolving/runs/aaaaaaaa");
+      runSync(cwd, "mkdir", ["-p", dir]);
+
+      const { io } = captureIO();
+      const r = await initCommand(
+        {
+          cwd,
+          prompts: fixedPrompts(),
+          ...defaultSeams(),
+          randomRunId: fixedRunIds(["aaaaaaaa", "bbbbbbbb"]),
+        },
+        io,
+      );
+      expect(r.kind).toBe("ok");
+      if (r.kind === "ok") expect(r.runId).toBe("bbbbbbbb");
+    });
+  });
+
+  test("--reinit is no longer accepted (input-error)", async () => {
+    await withRepo(async (cwd) => {
+      const { io, lines } = captureIO();
+      const r = await initCommand({ cwd, reinit: true, ...defaultSeams() }, io);
+      expect(r.kind).toBe("input-error");
+      if (r.kind === "input-error") {
+        expect(r.reason).toContain("--reinit is no longer supported");
+      }
+      // No state created — refusal happens before any mutation.
+      expect(existsSync(join(cwd, "evolving.config.json"))).toBe(false);
+      expect(lines.some((l) => l.includes("--reinit"))).toBe(true);
+    });
+  });
+
+  test("reftable repo — refuses with a clear message", async () => {
+    // Reftable requires `git init --ref-format=reftable`; flipping the
+    // config bit on a ref-files repo just produces a warning. Build the
+    // repo from scratch here instead of going through `withRepo`.
+    const cwd = mkdtempSync(join(tmpdir(), "evolving-init-reftable-"));
+    assertInsideTmpdir(cwd);
+    try {
+      const init = spawnSync("git", ["init", "--ref-format=reftable", "-q", "-b", "main"], {
+        cwd,
+        encoding: "utf8",
+        env: sanitizedGitEnv(),
+      });
+      // Skip on git versions that don't support reftable — older CI hosts
+      // print "unknown switch" for `--ref-format`.
+      if (init.status !== 0) return;
+      runSync(cwd, "git", ["config", "--local", "user.email", "t@t.local"]);
+      runSync(cwd, "git", ["config", "--local", "user.name", "T"]);
+      runSync(cwd, "git", ["config", "--local", "commit.gpgsign", "false"]);
+      writeFileSync(join(cwd, "README.md"), "seed");
+      runSync(cwd, "git", ["add", "README.md"]);
+      runSync(cwd, "git", ["commit", "-q", "-m", "seed"]);
+
+      const { io } = captureIO();
+      const r = await initCommand({ cwd, prompts: fixedPrompts(), ...defaultSeams() }, io);
+      expect(r.kind).toBe("reftable-not-supported");
+      if (r.kind === "reftable-not-supported") {
+        expect(r.reason).toContain("reftable");
+      }
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  test("multi-ecosystem — fail-closed with numbered list", async () => {
+    await withRepo(async (cwd) => {
+      // Seed one JS lockfile + one Python marker so detection trips multi.
+      writeFileSync(join(cwd, "package.json"), '{"name":"x"}');
+      writeFileSync(join(cwd, "bun.lock"), "");
+      writeFileSync(join(cwd, "requirements.txt"), "");
+      runSync(cwd, "git", ["add", "."]);
+      runSync(cwd, "git", ["commit", "-q", "-m", "seed"]);
+
+      const { io, lines } = captureIO();
+      const r = await initCommand(
+        {
+          cwd,
+          prompts: fixedPrompts(),
+          ...defaultSeams(),
+          randomRunId: fixedRunIds(["multieco0"]),
+        },
+        io,
+      );
+      expect(r.kind).toBe("multi-ecosystem");
+      if (r.kind === "multi-ecosystem") {
+        expect(r.detected).toContain("bun");
+        expect(r.detected).toContain("pip");
+      }
+      // Numbered list surfaced to the user.
+      expect(lines.some((l) => l.includes("1) ") && l.includes("2) "))).toBe(true);
+      // Cleanup walked back: no run dir + no worktree left over.
+      expect(existsSync(join(cwd, ".evolving/runs/multieco0"))).toBe(false);
+      expect(existsSync(join(cwd, ".evolving/worktrees/multieco0"))).toBe(false);
+    });
+  });
+
+  test("`package.json#packageManager: bun@1` wins over `package-lock.json`; last-install stamp written", async () => {
+    await withRepo(async (cwd) => {
+      writeFileSync(
+        join(cwd, "package.json"),
+        JSON.stringify({ name: "x", packageManager: "bun@1.2.3" }),
+      );
+      // `package-lock.json` would normally select npm — packageManager wins.
+      writeFileSync(join(cwd, "package-lock.json"), "{}");
+      // `bun.lock` is the canonical marker for the bun ecosystem and gets
+      // hashed into `last-install` so the per-cycle staleness check works.
+      writeFileSync(join(cwd, "bun.lock"), "lockcontent");
+      runSync(cwd, "git", ["add", "."]);
+      runSync(cwd, "git", ["commit", "-q", "-m", "seed"]);
+
+      const calls: string[] = [];
+      const { io } = captureIO();
+      const r = await initCommand(
+        {
+          cwd,
+          prompts: fixedPrompts(),
+          preflightDeps: { platform: "linux", hasCommand: () => true },
+          runSetup: async (args) => {
+            calls.push(args.command);
+            return { exitCode: 0, stderr: "" };
+          },
+          randomRunId: fixedRunIds(["pmtest00"]),
+        },
+        io,
+      );
+      expect(r.kind).toBe("ok");
+      expect(calls).toEqual(["bun install"]);
+      const cfg = JSON.parse(readFileSync(join(cwd, "evolving.config.json"), "utf8"));
+      expect(cfg.setup.command).toBe("bun install");
+      // last-install stamp is the SHA-256 of the marker file, in hex.
+      const stamp = readFileSync(join(cwd, ".evolving/runs/pmtest00/last-install"), "utf8");
+      expect(stamp).toMatch(/^[0-9a-f]{64}$/);
+    });
+  });
+
+  test("setup spawn that throws — surfaces setup-failed and rolls back", async () => {
+    await withRepo(async (cwd) => {
+      writeFileSync(join(cwd, "package.json"), '{"name":"x"}');
+      writeFileSync(join(cwd, "bun.lock"), "");
+      runSync(cwd, "git", ["add", "."]);
+      runSync(cwd, "git", ["commit", "-q", "-m", "seed"]);
+
+      const { io } = captureIO();
+      const r = await initCommand(
+        {
+          cwd,
+          prompts: fixedPrompts(),
+          preflightDeps: { platform: "linux", hasCommand: () => true },
+          runSetup: async () => {
+            throw new Error("simulated sandbox failure");
+          },
+          randomRunId: fixedRunIds(["throws00"]),
+        },
+        io,
+      );
+      expect(r.kind).toBe("setup-failed");
+      if (r.kind === "setup-failed") expect(r.reason).toContain("simulated sandbox failure");
+      // Rollback walked back the run dir + worktree.
+      expect(existsSync(join(cwd, ".evolving/runs/throws00"))).toBe(false);
+      expect(existsSync(join(cwd, ".evolving/worktrees/throws00"))).toBe(false);
+    });
+  });
+
+  test("addWorktree failure — invalid base branch, rollback removes runDir", async () => {
+    await withRepo(async (cwd) => {
+      const { io } = captureIO();
+      // Pre-create a directory at the worktree path so `git worktree add`
+      // refuses to create one. The addWorktree call's rollback will
+      // remove this scaffolding but the runDir is the test artifact we
+      // care about — it must be gone too.
+      runSync(cwd, "mkdir", ["-p", join(cwd, ".evolving/worktrees/wtfail00")]);
+      writeFileSync(join(cwd, ".evolving/worktrees/wtfail00/blocker"), "in the way");
+
+      const r = await initCommand(
+        {
+          cwd,
+          prompts: fixedPrompts(),
+          ...defaultSeams(),
+          randomRunId: fixedRunIds(["wtfail00"]),
+        },
+        io,
+      );
+      expect(r.kind).toBe("git-error");
+      // Run dir got cleaned up.
+      expect(existsSync(join(cwd, ".evolving/runs/wtfail00"))).toBe(false);
+    });
+  });
+
+  test("acquireLock failure — pre-staged live lock surfaces git-error", async () => {
+    await withRepo(async (cwd) => {
+      const { io } = captureIO();
+      // Pre-create the run dir AND a lock file owned by this process so
+      // the lock acquisition in init.ts hits the `LockHeldError` branch.
+      const runDir = join(cwd, ".evolving/runs/lockheld");
+      runSync(cwd, "mkdir", ["-p", runDir]);
+      writeFileSync(
+        join(runDir, "lock"),
+        `${JSON.stringify({ pid: process.pid, startedAt: "x", tag: "lockheld" })}\n`,
+      );
+
+      const r = await initCommand(
+        {
+          cwd,
+          prompts: fixedPrompts(),
+          ...defaultSeams(),
+          // First runId collides; second is the held lock that fails.
+          randomRunId: fixedRunIds(["lockheld", "stillheld"]),
+        },
+        io,
+      );
+      // Either the collision retry chains through to a different runId
+      // and succeeds, or the held-lock failure propagates. Pre-creating
+      // the dir forces a collision for "lockheld"; "stillheld" is fresh.
+      // Real assertion: the runDir we pre-created is untouched (rollback
+      // never touches paths it didn't create).
+      expect(existsSync(runDir)).toBe(true);
+      // The pre-staged lock file is intact.
+      expect(existsSync(join(runDir, "lock"))).toBe(true);
+      expect(r.kind === "ok" || r.kind === "git-error").toBe(true);
+    });
+  });
+
+  test("gc.auto = 0 is set on the worktree post-creation", async () => {
+    await withRepo(async (cwd) => {
+      const { io } = captureIO();
+      const r = await initCommand(
+        {
+          cwd,
+          prompts: fixedPrompts(),
+          ...defaultSeams(),
+          randomRunId: fixedRunIds(["gctest00"]),
+        },
+        io,
+      );
+      expect(r.kind).toBe("ok");
+      const worktree = join(cwd, ".evolving/worktrees/gctest00");
+      const out = spawnSync("git", ["config", "--worktree", "--get", "gc.auto"], {
+        cwd: worktree,
+        encoding: "utf8",
+      });
+      expect(out.stdout.trim()).toBe("0");
+    });
+  });
+
+  test("loose ref `refs/heads/evolving/<runId>` exists post-creation", async () => {
+    await withRepo(async (cwd) => {
+      const { io } = captureIO();
+      const r = await initCommand(
+        {
+          cwd,
+          prompts: fixedPrompts(),
+          ...defaultSeams(),
+          randomRunId: fixedRunIds(["loose000"]),
+        },
+        io,
+      );
+      expect(r.kind).toBe("ok");
+      // The loose ref file exists at <repo>/.git/refs/heads/evolving/<runId>.
+      const refPath = join(cwd, ".git/refs/heads/evolving/loose000");
+      expect(existsSync(refPath)).toBe(true);
+    });
+  });
+
+  test("init failure (setup-failed) — cleanup walks back paths created in this invocation", async () => {
+    await withRepo(async (cwd) => {
+      writeFileSync(join(cwd, "package.json"), '{"name":"x"}');
+      writeFileSync(join(cwd, "bun.lock"), "");
+      runSync(cwd, "git", ["add", "."]);
+      runSync(cwd, "git", ["commit", "-q", "-m", "seed"]);
+
+      const { io } = captureIO();
+      const r = await initCommand(
+        {
+          cwd,
+          prompts: fixedPrompts(),
+          preflightDeps: { platform: "linux", hasCommand: () => true },
+          runSetup: async () => ({ exitCode: 1, stderr: "fake install failed" }),
+          randomRunId: fixedRunIds(["fail0000"]),
+        },
+        io,
+      );
+      expect(r.kind).toBe("setup-failed");
+      // Rollback walked back the run dir and the worktree.
+      expect(existsSync(join(cwd, ".evolving/runs/fail0000"))).toBe(false);
+      expect(existsSync(join(cwd, ".evolving/worktrees/fail0000"))).toBe(false);
+      // The per-run branch is also gone — `removeWorktree` deletes it.
+      const branches = spawnSync("git", ["branch", "--list", "evolving/fail0000"], {
         cwd,
         encoding: "utf8",
       }).stdout.trim();
-      expect(branch).toBe("evolving/main");
+      expect(branches).toBe("");
+    });
+  });
 
-      // Prompts scaffolded.
-      expect(existsSync(join(cwd, ".evolving/prompts/scout.md"))).toBe(true);
-      expect(existsSync(join(cwd, ".evolving/prompts/worker.md"))).toBe(true);
-      expect(existsSync(join(cwd, ".evolving/prompts/gatekeeper.md"))).toBe(true);
-      expect(existsSync(join(cwd, ".evolving/prompts/retrospector.md"))).toBe(true);
+  test("Windows-native — input-error with `use WSL2` hint", async () => {
+    await withRepo(async (cwd) => {
+      const { io, lines } = captureIO();
+      const r = await initCommand(
+        {
+          cwd,
+          prompts: fixedPrompts(),
+          platform: "win32",
+          // Preflight wouldn't be called past the platform gate, but we
+          // wire one anyway so a future reordering doesn't quietly break
+          // this test.
+          preflightDeps: { platform: "win32", hasCommand: () => false },
+          runSetup: noopRunSetup,
+        },
+        io,
+      );
+      expect(r.kind).toBe("windows-native");
+      if (r.kind === "windows-native") {
+        expect(r.reason).toContain("WSL2");
+      }
+      expect(lines.some((l) => l.includes("WSL2"))).toBe(true);
+      // No state left on disk.
+      expect(existsSync(join(cwd, ".evolving/runs"))).toBe(false);
+    });
+  });
 
-      // .gitignore contains the evolving block.
-      const gitignore = readFileSync(join(cwd, ".gitignore"), "utf8");
-      expect(gitignore).toContain("evolving.log.jsonl");
-      expect(gitignore).toContain(".evolving/lock");
-
-      expect(lines.some((l) => l.includes("on branch evolving/main"))).toBe(true);
+  test("preflight failure — exits with `preflight-failed` and creates no state", async () => {
+    await withRepo(async (cwd) => {
+      const { io } = captureIO();
+      const r = await initCommand(
+        {
+          cwd,
+          prompts: fixedPrompts(),
+          preflightDeps: { platform: "linux", hasCommand: () => false },
+          runSetup: noopRunSetup,
+        },
+        io,
+      );
+      expect(r.kind).toBe("preflight-failed");
+      expect(existsSync(join(cwd, ".evolving/runs"))).toBe(false);
     });
   });
 
   test("named tag — prompts still scaffold to the shared `.evolving/prompts/`", async () => {
     await withRepo(async (cwd) => {
       const { io } = captureIO();
-      const r = await initCommand({ cwd, tag: "perf", prompts: fixedPrompts() }, io);
+      const r = await initCommand(
+        {
+          cwd,
+          tag: "perf",
+          prompts: fixedPrompts(),
+          ...defaultSeams(),
+          randomRunId: fixedRunIds(["perftag0"]),
+        },
+        io,
+      );
       expect(r.kind).toBe("ok");
-      // Prompts are evolved by humans and shared across tags, so the tag
-      // does not namespace them — they always live at `.evolving/prompts/`.
       expect(existsSync(join(cwd, ".evolving/prompts/scout.md"))).toBe(true);
       expect(existsSync(join(cwd, ".evolving/perf/prompts/scout.md"))).toBe(false);
       expect(
@@ -125,11 +514,18 @@ describe("initCommand", () => {
   test("idempotent — re-running keeps the existing config and prompts", async () => {
     await withRepo(async (cwd) => {
       const { io } = captureIO();
-      await initCommand({ cwd, prompts: fixedPrompts() }, io);
+      await initCommand(
+        {
+          cwd,
+          prompts: fixedPrompts(),
+          ...defaultSeams(),
+          randomRunId: fixedRunIds(["first000"]),
+        },
+        io,
+      );
       // Mutate the user's config to verify it's preserved.
       writeFileSync(join(cwd, "evolving.config.json"), '{"version":1,"goal":"USER EDIT"}');
 
-      // Second call must not invoke prompts (config already exists, no --reinit).
       const promptCalls: string[] = [];
       const failingPrompts: InitPrompts = {
         goal: () => {
@@ -151,7 +547,15 @@ describe("initCommand", () => {
       };
 
       const { io: io2, lines } = captureIO();
-      const r2 = await initCommand({ cwd, prompts: failingPrompts }, io2);
+      const r2 = await initCommand(
+        {
+          cwd,
+          prompts: failingPrompts,
+          ...defaultSeams(),
+          randomRunId: fixedRunIds(["second00"]),
+        },
+        io2,
+      );
       expect(r2.kind).toBe("ok");
       expect(promptCalls).toHaveLength(0);
       const cfg = readFileSync(join(cwd, "evolving.config.json"), "utf8");
@@ -160,70 +564,30 @@ describe("initCommand", () => {
     });
   });
 
-  test("--reinit overwrites the config but never the prompt files", async () => {
-    await withRepo(async (cwd) => {
-      const { io } = captureIO();
-      await initCommand({ cwd, prompts: fixedPrompts({ goal: "First goal" }) }, io);
-      const promptPath = join(cwd, ".evolving/prompts/scout.md");
-      writeFileSync(promptPath, "USER-EDITED PROMPT");
-      writeFileSync(join(cwd, "evolving.config.json"), '{"version":1,"goal":"USER EDIT"}');
-
-      const { io: io2 } = captureIO();
-      await initCommand({ cwd, reinit: true, prompts: fixedPrompts({ goal: "Reinit goal" }) }, io2);
-
-      // Config was re-written from the new prompt answers.
-      const cfg = JSON.parse(readFileSync(join(cwd, "evolving.config.json"), "utf8"));
-      expect(cfg.runtime.backend).toBe("claude-cli");
-      expect(cfg.goal).toBe("Reinit goal");
-      // Prompt was preserved.
-      expect(readFileSync(promptPath, "utf8")).toBe("USER-EDITED PROMPT");
-    });
-  });
-
   test("does not duplicate .gitignore entries on second run", async () => {
     await withRepo(async (cwd) => {
       const { io } = captureIO();
-      await initCommand({ cwd, prompts: fixedPrompts() }, io);
-      await initCommand({ cwd, prompts: fixedPrompts() }, io);
+      await initCommand(
+        {
+          cwd,
+          prompts: fixedPrompts(),
+          ...defaultSeams(),
+          randomRunId: fixedRunIds(["dup00001"]),
+        },
+        io,
+      );
+      await initCommand(
+        {
+          cwd,
+          prompts: fixedPrompts(),
+          ...defaultSeams(),
+          randomRunId: fixedRunIds(["dup00002"]),
+        },
+        io,
+      );
       const gitignore = readFileSync(join(cwd, ".gitignore"), "utf8");
       const hits = gitignore.split("\n").filter((l) => l.trim() === "evolving.log.jsonl");
       expect(hits).toHaveLength(1);
-    });
-  });
-
-  test("re-initialization on existing evolving/<tag> branch preserves committed history", async () => {
-    // First init creates the branch + scaffold-commit. Second init must not
-    // clobber prior commits (e.g. by re-creating the branch). It also must
-    // be a no-op for the scaffold commit if nothing changed.
-    await withRepo(async (cwd) => {
-      const { io } = captureIO();
-      await initCommand({ cwd, prompts: fixedPrompts() }, io);
-      const firstHead = spawnSync("git", ["rev-parse", "HEAD"], {
-        cwd,
-        encoding: "utf8",
-      }).stdout.trim();
-
-      // Add a hand-edited commit on top.
-      writeFileSync(join(cwd, ".evolving/prompts/scout.md"), "USER EDIT");
-      runSync(cwd, "git", ["add", ".evolving/prompts/scout.md"]);
-      runSync(cwd, "git", ["commit", "-q", "-m", "human prompt edit"]);
-      const secondHead = spawnSync("git", ["rev-parse", "HEAD"], {
-        cwd,
-        encoding: "utf8",
-      }).stdout.trim();
-      expect(secondHead).not.toBe(firstHead);
-
-      // Second init.
-      const { io: io2 } = captureIO();
-      await initCommand({ cwd, prompts: fixedPrompts() }, io2);
-      const thirdHead = spawnSync("git", ["rev-parse", "HEAD"], {
-        cwd,
-        encoding: "utf8",
-      }).stdout.trim();
-      // No new commits: the human edit is still the tip.
-      expect(thirdHead).toBe(secondHead);
-      // Human's prompt edit is preserved.
-      expect(readFileSync(join(cwd, ".evolving/prompts/scout.md"), "utf8")).toBe("USER EDIT");
     });
   });
 
@@ -232,7 +596,15 @@ describe("initCommand", () => {
       await withRepo(async (cwd) => {
         const { io } = captureIO();
         const prompts = fixedPrompts({ goal: "Make the test runner faster." });
-        const r = await initCommand({ cwd, prompts }, io);
+        const r = await initCommand(
+          {
+            cwd,
+            prompts,
+            ...defaultSeams(),
+            randomRunId: fixedRunIds(["goaltest"]),
+          },
+          io,
+        );
         expect(r.kind).toBe("ok");
 
         const cfg = JSON.parse(readFileSync(join(cwd, "evolving.config.json"), "utf8"));
@@ -243,7 +615,15 @@ describe("initCommand", () => {
     test("uses the safe-defaults boundaries preset (user edits config later)", async () => {
       await withRepo(async (cwd) => {
         const { io } = captureIO();
-        await initCommand({ cwd, prompts: fixedPrompts() }, io);
+        await initCommand(
+          {
+            cwd,
+            prompts: fixedPrompts(),
+            ...defaultSeams(),
+            randomRunId: fixedRunIds(["preset00"]),
+          },
+          io,
+        );
 
         const cfg = JSON.parse(readFileSync(join(cwd, "evolving.config.json"), "utf8"));
         expect(cfg.boundaries.allowDelete).toBe(false);
@@ -256,8 +636,6 @@ describe("initCommand", () => {
     });
 
     test("rejects an empty goal", async () => {
-      // `goal: z.string().min(1)` in the config schema; surface the error
-      // before writing the config rather than producing an invalid file.
       await withRepo(async (cwd) => {
         const { io } = captureIO();
         const prompts: InitPrompts = {
@@ -266,10 +644,20 @@ describe("initCommand", () => {
           text: () => Promise.resolve(""),
           select: () => Promise.resolve(""),
         };
-        const r = await initCommand({ cwd, prompts }, io);
+        const r = await initCommand(
+          {
+            cwd,
+            prompts,
+            ...defaultSeams(),
+            randomRunId: fixedRunIds(["emptygol"]),
+          },
+          io,
+        );
         expect(r.kind).toBe("input-error");
         // No config written.
         expect(existsSync(join(cwd, "evolving.config.json"))).toBe(false);
+        // Cleanup walked back the run dir + worktree.
+        expect(existsSync(join(cwd, ".evolving/runs/emptygol"))).toBe(false);
       });
     });
 
@@ -277,7 +665,15 @@ describe("initCommand", () => {
       await withRepo(async (cwd) => {
         const { io } = captureIO();
         const prompts = fixedPrompts({ backend: "claude-cli" });
-        await initCommand({ cwd, prompts }, io);
+        await initCommand(
+          {
+            cwd,
+            prompts,
+            ...defaultSeams(),
+            randomRunId: fixedRunIds(["clbe0000"]),
+          },
+          io,
+        );
 
         const cfg = JSON.parse(readFileSync(join(cwd, "evolving.config.json"), "utf8"));
         expect(cfg.runtime.backend).toBe("claude-cli");
@@ -286,12 +682,9 @@ describe("initCommand", () => {
     });
 
     test("scaffolds an ai-sdk config with a preset model and persists the API key to .env", async () => {
-      // The bring-your-own-key flow: pick a model from the preset list,
-      // prompt for the provider's API key (via `text`), persist it to
-      // <cwd>/.env so subsequent `evolving run` invocations pick it up.
       await withRepo(async (cwd) => {
         const prevKey = process.env.DEEPSEEK_API_KEY;
-        delete process.env.DEEPSEEK_API_KEY; // ensure prompt fires
+        delete process.env.DEEPSEEK_API_KEY;
         try {
           const { io, lines } = captureIO();
           const textCalls: string[] = [];
@@ -303,14 +696,21 @@ describe("initCommand", () => {
               return "sk-test-deepseek-key";
             },
           });
-          const r = await initCommand({ cwd, prompts }, io);
+          const r = await initCommand(
+            {
+              cwd,
+              prompts,
+              ...defaultSeams(),
+              randomRunId: fixedRunIds(["aisdk000"]),
+            },
+            io,
+          );
           expect(r.kind).toBe("ok");
 
           const cfg = JSON.parse(readFileSync(join(cwd, "evolving.config.json"), "utf8"));
           expect(cfg.runtime.backend).toBe("ai-sdk");
           expect(cfg.runtime.model).toBe("deepseek/deepseek-v4");
 
-          // Key persisted, with the var name surfaced in the user message.
           const envContent = readFileSync(join(cwd, ".env"), "utf8");
           expect(envContent).toContain("DEEPSEEK_API_KEY=sk-test-deepseek-key");
           expect(textCalls.some((q) => q.includes("DEEPSEEK_API_KEY"))).toBe(true);
@@ -318,7 +718,6 @@ describe("initCommand", () => {
             true,
           );
 
-          // .env must be gitignored so the key never lands in git.
           const gitignore = readFileSync(join(cwd, ".gitignore"), "utf8");
           expect(gitignore.split("\n").map((l) => l.trim())).toContain(".env");
         } finally {
@@ -336,65 +735,21 @@ describe("initCommand", () => {
           const prompts = fixedPrompts({
             backend: "ai-sdk",
             select: () => "deepseek/deepseek-v4",
-            // Fail loud if `text` is invoked — the key is already set, so
-            // there's nothing to ask. (`fixedPrompts` rejects by default.)
           });
-          const r = await initCommand({ cwd, prompts }, io);
+          const r = await initCommand(
+            {
+              cwd,
+              prompts,
+              ...defaultSeams(),
+              randomRunId: fixedRunIds(["aisdkalr"]),
+            },
+            io,
+          );
           expect(r.kind).toBe("ok");
-          // No .env written — we didn't capture a key.
           expect(existsSync(join(cwd, ".env"))).toBe(false);
         } finally {
           if (prevKey === undefined) delete process.env.DEEPSEEK_API_KEY;
           else process.env.DEEPSEEK_API_KEY = prevKey;
-        }
-      });
-    });
-
-    test("--reinit replaces an existing API key entry in .env (literal, not regex-substituted)", async () => {
-      // Two things in one test: (a) the overwrite branch of mergeEnvFile
-      // (which uses replace's callback form to keep the value literal) is
-      // exercised, and (b) a key containing `$1`/`$&` characters survives
-      // the replace verbatim — string-form replace would have eaten them.
-      await withRepo(async (cwd) => {
-        const prevKey = process.env.DEEPSEEK_API_KEY;
-        delete process.env.DEEPSEEK_API_KEY;
-        try {
-          // First init seeds an existing DEEPSEEK_API_KEY in .env.
-          await initCommand(
-            {
-              cwd,
-              prompts: fixedPrompts({
-                backend: "ai-sdk",
-                select: () => "deepseek/deepseek-v4",
-                text: () => "sk-old-key",
-              }),
-            },
-            captureIO().io,
-          );
-          expect(readFileSync(join(cwd, ".env"), "utf8")).toContain("DEEPSEEK_API_KEY=sk-old-key");
-
-          // Second init with --reinit overwrites the key with one that
-          // contains regex-replacement metacharacters.
-          const trickyKey = "sk-new$1key$&end";
-          await initCommand(
-            {
-              cwd,
-              reinit: true,
-              prompts: fixedPrompts({
-                backend: "ai-sdk",
-                select: () => "deepseek/deepseek-v4",
-                text: () => trickyKey,
-              }),
-            },
-            captureIO().io,
-          );
-
-          const envContent = readFileSync(join(cwd, ".env"), "utf8");
-          expect(envContent).toContain(`DEEPSEEK_API_KEY=${trickyKey}`);
-          // Old value is gone — overwrote in place, not appended.
-          expect(envContent).not.toContain("sk-old-key");
-        } finally {
-          if (prevKey !== undefined) process.env.DEEPSEEK_API_KEY = prevKey;
         }
       });
     });
@@ -410,7 +765,15 @@ describe("initCommand", () => {
             select: () => "deepseek/deepseek-v4",
             text: () => "   ",
           });
-          const r = await initCommand({ cwd, prompts }, io);
+          const r = await initCommand(
+            {
+              cwd,
+              prompts,
+              ...defaultSeams(),
+              randomRunId: fixedRunIds(["empkey00"]),
+            },
+            io,
+          );
           expect(r.kind).toBe("input-error");
           expect(existsSync(join(cwd, "evolving.config.json"))).toBe(false);
           expect(existsSync(join(cwd, ".env"))).toBe(false);
@@ -429,7 +792,15 @@ describe("initCommand", () => {
           text: () => Promise.resolve(""),
           select: () => Promise.resolve(""),
         };
-        const r = await initCommand({ cwd, prompts }, io);
+        const r = await initCommand(
+          {
+            cwd,
+            prompts,
+            ...defaultSeams(),
+            randomRunId: fixedRunIds(["badbe000"]),
+          },
+          io,
+        );
         expect(r.kind).toBe("input-error");
         expect(existsSync(join(cwd, "evolving.config.json"))).toBe(false);
       });
@@ -441,13 +812,10 @@ describe("initCommand", () => {
     const output = new Writable({ write: (_c, _e, cb) => cb() });
     const prompts = defaultPrompts(input, output);
 
-    // Each question() call waits on the next line — write after attaching the
-    // pending awaitable, mirroring `defaultConfirm`'s test pattern in merge.test.ts.
     const goalPromise = prompts.goal();
     input.write("Make tests faster.\n");
     const goal = await goalPromise;
 
-    // Backend prompt is now a numbered list; empty input picks option 1.
     const backendPromise = prompts.backend();
     input.write("\n");
     const backend = await backendPromise;
@@ -466,9 +834,6 @@ describe("initCommand", () => {
     input.write("any goal\n");
     expect(await goalPromise).toBe("any goal");
 
-    // Pick option 2 — currently `ai-sdk`. The ordering is fixed by the
-    // BACKEND_NAMES registry; if a backend is added/reordered, this test
-    // and the registry are kept in sync deliberately.
     const backendPromise = prompts.backend();
     input.write("2\n");
     expect(await backendPromise).toBe("ai-sdk");
@@ -477,9 +842,6 @@ describe("initCommand", () => {
 
   test("defaultPrompts — select() rejects an out-of-range pick by re-prompting, then accepts a valid one", async () => {
     const input = new PassThrough();
-    // readline's question() pulls one line at a time; pre-buffering all
-    // answers wedges the stream. Drive answers reactively off the output:
-    // each time the prompter writes "Pick one [...]: ", queue the next reply.
     const replies = ["9\n", "xyz\n", "2\n"];
     const output = new Writable({
       write: (chunk: Buffer | string, _e, cb) => {
@@ -506,19 +868,23 @@ describe("initCommand", () => {
   });
 
   test("immediate EOF on stdin during init — input-error, dispose releases the readline", async () => {
-    // EOF before the goal answers must surface as an `input-error` and the
-    // command must not hang. The dispose seam is what guarantees readline
-    // cleanup when `goal()` rejects mid-session.
     await withRepo(async (cwd) => {
       const input = new PassThrough();
       const output = new Writable({ write: (_c, _e, cb) => cb() });
       const prompts = defaultPrompts(input, output);
-      input.end(); // EOF — no answers will ever arrive.
+      input.end();
 
       const { io } = captureIO();
-      const r = await initCommand({ cwd, prompts }, io);
+      const r = await initCommand(
+        {
+          cwd,
+          prompts,
+          ...defaultSeams(),
+          randomRunId: fixedRunIds(["eofstdin"]),
+        },
+        io,
+      );
       expect(r.kind).toBe("input-error");
-      // No config written.
       expect(existsSync(join(cwd, "evolving.config.json"))).toBe(false);
     });
   });

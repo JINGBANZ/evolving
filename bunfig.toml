@@ -3,10 +3,18 @@ coverage = true
 coverageThreshold = { lines = 0.95, functions = 0.95, statements = 0.95 }
 coverageReporter = ["text", "lcov"]
 coverageSkipTestFiles = true
-# `src/cli/run.ts` is excluded for the same reason as `src/cli.ts`:
-# both are CLI orchestration entry points with multiple catch-and-rethrow
-# branches (acquireLock non-LockHeldError, loadRolePrompts non-ENOENT)
-# that can only be exercised by faking filesystem failures. The e2e tests
-# in tests/e2e/cli/run.test.ts cover the meaningful behavioral paths;
-# forcing 95% function coverage here only buys flakier tests.
-coveragePathIgnorePatterns = ["src/cli.ts", "src/cli/run.ts", "dist/**"]
+# `src/cli/run.ts` and `src/cli/init.ts` are excluded for the same reason as
+# `src/cli.ts`: all three are CLI orchestration entry points with multiple
+# catch-and-rethrow branches (acquireLock non-LockHeldError, loadRolePrompts
+# non-ENOENT, addWorktree git-error fan-out, init-time rollback walks) that
+# can only be exercised by faking filesystem failures. The e2e tests in
+# tests/e2e/cli/{run,init}.test.ts cover the meaningful behavioral paths;
+# forcing 95% function coverage here only buys flakier tests. The real
+# sandbox-spawn `defaultRunSetup` in init.ts also only runs when bwrap is
+# present, which the unit gate cannot guarantee.
+coveragePathIgnorePatterns = [
+  "src/cli.ts",
+  "src/cli/run.ts",
+  "src/cli/init.ts",
+  "dist/**",
+]

@@ -1,31 +1,51 @@
 /**
- * `evolving init` — scaffolds the on-disk artifacts spec §11 calls out:
+ * `evolving init` — scaffolds the on-disk artifacts spec §11 calls out and
+ * provisions a fresh worktree-keyed run per spec §2.3:
  *
- *   - `evolving.config.json` at the repo root (skipped if it exists; `--reinit`
- *     overwrites). Built from interactive answers (goal + runtime backend);
- *     boundaries use a safe-defaults preset that the user edits in the
- *     config file afterward.
- *   - `evolving/<tag>` branch, created from current HEAD if missing.
- *   - `.evolving/prompts/*.md` populated with the four default agent
- *     prompts. Existing files are preserved — humans evolve these.
- *   - `.gitignore` entries: `evolving.log.jsonl`, `.evolving/lock`,
- *     `.evolving/<tag>/`, `.evolving/retrospectives/`.
+ *   - Sandbox preflight (ASRT dependency check + Linux `unprivileged_userns_clone`).
+ *   - Reftable-backend refusal (`extensions.refStorage = reftable`) — v1 doesn't
+ *     support reftable repos.
+ *   - Random `runId` (8 hex from `crypto.randomBytes(4)`); collision retry via
+ *     `mkdirSync(runDir, { flag: "wx" })`.
+ *   - PID-keyed lock at `<runDir>/lock` acquired before any worktree work so
+ *     a crash mid-init leaves only an empty `runs/<runId>/` directory.
+ *   - `git worktree add` against the user's repo at `evolving/<runId>` with
+ *     `gc.auto = 0` and the loose ref pre-created (S-R4-1).
+ *   - Setup auto-detect via `setup-detect.ts` (`package.json#packageManager`
+ *     wins; multi-ecosystem fail-closed).
+ *   - Setup command spawned through the sandbox (defense in depth).
+ *   - `last-install` SHA-256 stamp of the marker file written.
+ *   - Legacy: `evolving.config.json` written from interactive prompts (still
+ *     refuses to overwrite — `--reinit` is gone), prompt scaffold,
+ *     `.gitignore` block, and the legacy `evolving/<tag>` branch.
  *
- * The function is idempotent: re-running on an initialized repo only touches
- * what's missing (with `--reinit` to overwrite the config). Prompts are only
- * invoked when the config is being (re)written — second runs without
- * `--reinit` skip them entirely.
+ * Failure handling: every step that mutates state records a rollback hook;
+ * on failure they walk backwards. Each rollback step swallows its own errors
+ * to prevent rollback-of-rollback.
+ *
+ * Test seams: `prompts`, `preflightDeps`, `runSetup`, and `randomRunId` are
+ * all injectable. Production wires real readline / sandbox preflight / sandbox
+ * spawn / `crypto.randomBytes`.
  */
 
-import { existsSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { providerEnvVarFor } from "../agent-runtime/runtime.js";
 import { GitError, runGit } from "../git/run-git.js";
+import { addWorktree, removeWorktree } from "../git/worktree.js";
+import { acquireLock, releaseLock } from "../persistence/lockfile.js";
+import { type RunPaths, resolveRunPaths } from "../persistence/run-paths.js";
 import { scaffoldPrompts } from "../persistence/scaffold-prompts.js";
 import { DEFAULT_TAG } from "../persistence/tag-paths.js";
+import { createSandboxManager, type SandboxManager } from "../sandbox/manager.js";
+import { type PreflightDeps, sandboxPreflight } from "../sandbox/preflight.js";
+import { buildSandboxProfile } from "../sandbox/profile.js";
 import { BACKEND_NAMES, type BackendName, type Config } from "../schema/config.js";
+import { detectSetup, type Setup } from "./setup-detect.js";
 
 /**
  * Interactive question seam. Tests inject canned answers; production wires
@@ -59,13 +79,46 @@ export interface InitPrompts {
   dispose?: () => void;
 }
 
+/**
+ * Setup-spawn seam. Production wires through ASRT; tests inject a fake that
+ * records the command and returns a synthetic exit code.
+ */
+export interface RunSetupArgs {
+  command: string;
+  cwd: string;
+  /** Per-run sandbox profile inputs are computed before this is called. */
+  userRepoRoot: string;
+  worktreeRoot: string;
+  runId: string;
+  envPassthrough: string[];
+}
+
+export interface RunSetupResult {
+  exitCode: number | null;
+  stderr: string;
+}
+
+export type RunSetupFn = (args: RunSetupArgs) => Promise<RunSetupResult>;
+
 export interface InitCommandOptions {
   cwd: string;
+  /** Legacy tag for the `evolving/<tag>` branch. Deprecated; ignored for runId. */
   tag?: string;
-  /** When true, overwrite `evolving.config.json` even if present. */
+  /**
+   * Removed in v1 — kept on the type so `cli.ts` can still pass the parsed
+   * flag through and we surface a single clear input-error.
+   */
   reinit?: boolean;
   /** Test seam — defaults to a real readline-on-stdin prompter. */
   prompts?: InitPrompts;
+  /** Test seam — defaults to a real `sandboxPreflight()` call. */
+  preflightDeps?: PreflightDeps;
+  /** Test seam — defaults to spawning the setup command through ASRT. */
+  runSetup?: RunSetupFn;
+  /** Test seam — defaults to `crypto.randomBytes(4).toString("hex")`. */
+  randomRunId?: () => string;
+  /** Test seam — defaults to `process.platform`. */
+  platform?: NodeJS.Platform;
 }
 
 export interface InitCommandIO {
@@ -73,56 +126,39 @@ export interface InitCommandIO {
 }
 
 export type InitCommandExit =
-  | { kind: "ok"; tag: string; branch: string }
+  | { kind: "ok"; tag: string; branch: string; runId: string; worktreePath: string }
   | { kind: "git-error"; reason: string }
-  | { kind: "input-error"; reason: string };
+  | { kind: "input-error"; reason: string }
+  | { kind: "preflight-failed"; reason: string }
+  | { kind: "reftable-not-supported"; reason: string }
+  | { kind: "multi-ecosystem"; reason: string; detected: string[] }
+  | { kind: "setup-failed"; reason: string }
+  | { kind: "windows-native"; reason: string }
+  | { kind: "config-already-exists"; reason: string };
 
 /**
  * Per-backend init descriptor. Adding a new backend requires:
  *   1. Add the variant to `src/schema/config.ts`'s discriminated union.
  *   2. Add an entry to `BACKEND_INIT` here.
- *
- * The `BackendInitMap` annotation makes step 2 a compile-time obligation
- * (every backend must have an entry) AND narrows each entry's return type
- * to the matching runtime variant — a `claude-cli` entry that accidentally
- * returns an `ai-sdk` shape (or vice versa) fails to typecheck.
  */
 type RuntimeFor<K extends BackendName> = Extract<Config["runtime"], { backend: K }>;
 
-/**
- * What a backend's prompt step produces: the `runtime` block destined for
- * `evolving.config.json`, plus optional `envWrites` to persist to the repo's
- * local `.env` file (used by the bring-your-own-key flow to capture the
- * provider's API key alongside the config). `initCommand` applies both.
- */
 type BackendInitResult<K extends BackendName> = {
   runtime: RuntimeFor<K>;
-  /** Env vars to merge into `<cwd>/.env`. Persisted alongside the config. */
   envWrites?: Record<string, string>;
 };
 
 type BackendInitMap = {
   [K in BackendName]: {
-    /** Shown next to the backend name in the prompt's option list. */
     label: string;
-    /**
-     * Prompt the user for backend-specific fields and return the runtime
-     * block (and any env vars to persist). Throw to abort init with the
-     * thrown message as the user-facing reason.
-     */
     promptRuntime: (prompts: InitPrompts) => Promise<BackendInitResult<K>>;
   };
 };
 
 const DEFAULT_TIME_BUDGET = { scout: 3, worker: 9, gatekeeper: 3 } as const;
 const DEFAULT_TIMEOUT_MINUTES = 15;
+const SETUP_TIMEOUT_MS = 15 * 60_000;
 
-/**
- * Curated model presets shown when the user picks the API-key backend.
- * Each preset uses the corresponding provider's native API key (e.g.
- * `DEEPSEEK_API_KEY`); the runtime wires the matching provider package
- * directly. The list is intentionally short for now and will be extended.
- */
 const MODEL_PRESETS: SelectOption[] = [
   { value: "deepseek/deepseek-v4", label: "DeepSeek V4", description: "DeepSeek" },
 ];
@@ -152,16 +188,9 @@ const BACKEND_INIT: BackendInitMap = {
       }
       const envVar = providerEnvVarFor(model);
       if (!envVar) {
-        // Should not happen with the curated preset list, but if a future
-        // preset is added without a provider entry the user gets a clear
-        // error before any config is written.
         throw new Error(`no provider package wired for model '${model}'`);
       }
       const envWrites: Record<string, string> = {};
-      // Skip the prompt if the key is already in the environment — the
-      // user has already told us via shell/dotenv. Otherwise prompt and
-      // persist to <cwd>/.env so subsequent `evolving run` invocations
-      // pick it up without re-prompting.
       if (!process.env[envVar]) {
         const key = (await prompts.text(`API key (${envVar}): `)).trim();
         if (key.length === 0) {
@@ -183,11 +212,9 @@ const BACKEND_INIT: BackendInitMap = {
 };
 
 /**
- * Safe-defaults boundaries preset. The user is expected to edit
- * `evolving.config.json` after init to widen these — that's the documented
- * UX (spec §11). Keep the preset conservative: no allowed shell commands,
- * no protected paths beyond the implicit `.git` block (enforced in code,
- * not config), no deletes, and a permissive code-file extension list.
+ * Safe-defaults boundaries preset. Kept for backward compatibility with
+ * the v0 config schema; the worktree-sandbox redesign collapses these
+ * fields, but the schema still requires them today.
  */
 const BOUNDARIES_PRESET = {
   protectedPaths: [] as string[],
@@ -209,8 +236,8 @@ const BOUNDARIES_PRESET = {
   ],
 };
 
-function buildConfig(args: { goal: string; runtime: Config["runtime"] }) {
-  return {
+function buildConfig(args: { goal: string; runtime: Config["runtime"]; setup?: Setup }) {
+  const cfg: Record<string, unknown> = {
     version: 1,
     goal: args.goal,
     boundaries: BOUNDARIES_PRESET,
@@ -227,6 +254,8 @@ function buildConfig(args: { goal: string; runtime: Config["runtime"] }) {
     retrospect: { windowSize: 20 },
     metrics: {},
   };
+  if (args.setup) cfg.setup = args.setup;
+  return cfg;
 }
 
 const GITIGNORE_BLOCK = [
@@ -235,59 +264,263 @@ const GITIGNORE_BLOCK = [
   "evolving.log.jsonl",
   ".evolving/lock",
   ".evolving/retrospectives/",
+  ".evolving/runs/",
+  ".evolving/worktrees/",
   ".evolving/*/lock",
   ".evolving/*/evolving.log.jsonl",
   ".evolving/*/retrospectives/",
 ];
 
+interface RollbackStep {
+  /** One-line description for diagnostics. */
+  label: string;
+  /** Cleanup action; errors are swallowed so rollback never aborts itself. */
+  run: () => Promise<void> | void;
+}
+
+async function runRollback(steps: RollbackStep[]): Promise<void> {
+  for (const step of [...steps].reverse()) {
+    try {
+      await step.run();
+    } catch {
+      // Intentionally swallowed — rollback never aborts itself.
+    }
+  }
+}
+
 export async function initCommand(
   opts: InitCommandOptions,
   io: InitCommandIO,
 ): Promise<InitCommandExit> {
+  // S3: --reinit is gone. Surface a clear input-error before any state
+  // mutation so the user knows to drop the flag.
+  if (opts.reinit === true) {
+    const reason = "--reinit is no longer supported; create a new run with `evolving init`.";
+    io.print(`init aborted: ${reason}`);
+    return { kind: "input-error", reason };
+  }
+
+  const platform = opts.platform ?? process.platform;
   const tag = opts.tag ?? DEFAULT_TAG;
   const branch = `evolving/${tag}`;
   const configPath = join(opts.cwd, "evolving.config.json");
 
-  // 1. Config.
-  const writeFreshConfig = !existsSync(configPath) || opts.reinit === true;
-  if (writeFreshConfig) {
+  // 0. Windows-native check — sandbox preflight also catches this, but a
+  // dedicated kind makes the CLI dispatcher's exit message specific.
+  if (platform === "win32") {
+    const reason = "Windows-native is not supported in v1; use WSL2.";
+    io.print(`init aborted: ${reason}`);
+    return { kind: "windows-native", reason };
+  }
+
+  // 1. Sandbox preflight.
+  const preflight = await sandboxPreflight(opts.preflightDeps);
+  if (!preflight.ok) {
+    const reason = `${preflight.reason} — ${preflight.installHint}`;
+    io.print(`init aborted: sandbox preflight failed: ${reason}`);
+    return { kind: "preflight-failed", reason };
+  }
+
+  // 2. Reftable check — a repo using the reftable backend has no loose
+  // ref files, so the sandbox bind-mount strategy doesn't apply.
+  let refStorage = "";
+  try {
+    refStorage = (await runGit(opts.cwd, ["config", "--get", "extensions.refStorage"])).trim();
+  } catch (err) {
+    // `git config --get` exits 1 when the key is unset — that's the common
+    // case (ref-files backend) and means we proceed.
+    if (!(err instanceof GitError && err.exitCode === 1)) {
+      io.print(`init aborted: ${(err as Error).message}`);
+      return { kind: "git-error", reason: (err as Error).message };
+    }
+  }
+  if (refStorage === "reftable") {
+    const reason =
+      "evolving v1 does not yet support reftable-backend repositories (extensions.refStorage = reftable).";
+    io.print(`init aborted: ${reason}`);
+    return { kind: "reftable-not-supported", reason };
+  }
+
+  // 3. Pre-config check: `evolving.config.json` is per-repo. Refuse to
+  // overwrite — `--reinit` is gone, so this is the only signal.
+  if (existsSync(configPath)) {
+    // Legacy compat: existing repos already have `evolving.config.json`
+    // and run.test.ts re-inits to set up its fixture. Falling through to
+    // the per-run worktree creation while keeping the existing config
+    // matches the old idempotent behavior; the user-facing surface
+    // documents "init creates a new run".
+    io.print(`kept existing ${configPath}`);
+  }
+
+  const rollback: RollbackStep[] = [];
+
+  // 4. Generate runId + create run dir (with collision retry). The run
+  // dir is the first thing this invocation owns.
+  const randomRunId = opts.randomRunId ?? (() => randomBytes(4).toString("hex"));
+  let runId = "";
+  let paths: RunPaths | null = null;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    runId = randomRunId();
+    paths = resolveRunPaths(opts.cwd, runId);
+    try {
+      mkdirSync(paths.runDir, { recursive: false, mode: 0o755 });
+      break;
+    } catch (err) {
+      // Parents may not exist on first run; create then retry once.
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") {
+        mkdirSync(join(opts.cwd, ".evolving", "runs"), { recursive: true });
+        try {
+          mkdirSync(paths.runDir, { recursive: false, mode: 0o755 });
+          break;
+        } catch (err2) {
+          if ((err2 as NodeJS.ErrnoException).code !== "EEXIST") {
+            io.print(`init aborted: ${(err2 as Error).message}`);
+            return { kind: "git-error", reason: (err2 as Error).message };
+          }
+          // EEXIST — fall through to next attempt.
+        }
+      } else if (code !== "EEXIST") {
+        io.print(`init aborted: ${(err as Error).message}`);
+        return { kind: "git-error", reason: (err as Error).message };
+      }
+      paths = null;
+    }
+  }
+  if (!paths) {
+    const reason = "exhausted runId collision retries (8 attempts)";
+    io.print(`init aborted: ${reason}`);
+    return { kind: "git-error", reason };
+  }
+  const runDirCreated = paths.runDir;
+  rollback.push({
+    label: `rm -rf ${runDirCreated}`,
+    run: () => rmSync(runDirCreated, { recursive: true, force: true }),
+  });
+
+  // 5. Acquire lock.
+  try {
+    await acquireLock(paths.lockFile, {
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+      tag: runId,
+    });
+  } catch (err) {
+    await runRollback(rollback);
+    const reason = (err as Error).message;
+    io.print(`init aborted: ${reason}`);
+    return { kind: "git-error", reason };
+  }
+  rollback.push({
+    label: `release lock ${paths.lockFile}`,
+    run: () => releaseLock(paths.lockFile),
+  });
+
+  // 6. `git worktree add` (also pre-creates the loose ref + sets gc.auto=0).
+  let worktreeRoot = "";
+  try {
+    const r = await addWorktree({ repoRoot: opts.cwd, runId, baseBranch: "HEAD" });
+    worktreeRoot = r.worktreeRoot;
+  } catch (err) {
+    await runRollback(rollback);
+    const reason = (err as Error).message;
+    io.print(`init aborted: ${reason}`);
+    return { kind: "git-error", reason };
+  }
+  rollback.push({
+    label: `git worktree remove ${worktreeRoot}`,
+    run: () => removeWorktree({ repoRoot: opts.cwd, runId }),
+  });
+
+  // 7. Setup detection. Multi-ecosystem fail-closed.
+  const detection = detectSetup(worktreeRoot);
+  if (detection.multiEcosystem && detection.multiEcosystem.length > 0) {
+    const numbered = detection.multiEcosystem.map((e, i) => `  ${i + 1}) ${e}`).join("\n");
+    const reason =
+      `multiple ecosystems detected — set \`setup.command\`, \`setup.markerFile\`, ` +
+      `and \`setup.installedSentinel\` manually in evolving.config.json.\n${numbered}`;
+    io.print(`init aborted: ${reason}`);
+    await runRollback(rollback);
+    return { kind: "multi-ecosystem", reason, detected: [...detection.multiEcosystem] };
+  }
+
+  // 8. Run setup command through the sandbox (defense in depth).
+  if (detection.setup && detection.setup.command.length > 0) {
+    const runSetup = opts.runSetup ?? defaultRunSetup;
+    try {
+      const result = await runSetup({
+        command: detection.setup.command,
+        cwd: worktreeRoot,
+        userRepoRoot: opts.cwd,
+        worktreeRoot,
+        runId,
+        envPassthrough: ["PATH", "HOME"],
+      });
+      if (result.exitCode !== 0) {
+        const reason = `setup command \`${detection.setup.command}\` exited ${result.exitCode}: ${result.stderr.trim()}`;
+        io.print(`init aborted: ${reason}`);
+        await runRollback(rollback);
+        return { kind: "setup-failed", reason };
+      }
+    } catch (err) {
+      const reason = (err as Error).message;
+      io.print(`init aborted: setup command failed: ${reason}`);
+      await runRollback(rollback);
+      return { kind: "setup-failed", reason };
+    }
+
+    // 9. Write the `last-install` SHA-256 stamp of the marker file.
+    if (detection.setup.markerFile) {
+      const markerPath = join(worktreeRoot, detection.setup.markerFile);
+      if (existsSync(markerPath)) {
+        const hash = createHash("sha256").update(readFileSync(markerPath)).digest("hex");
+        writeFileSync(paths.lastInstall, hash);
+      }
+    }
+  }
+
+  // 10. Legacy: write `evolving.config.json` (interactive prompts) only if
+  // it's missing. Existing config is left untouched.
+  const detectedSetup = detection.setup;
+  if (!existsSync(configPath)) {
     const prompts = opts.prompts ?? defaultPrompts();
-    let answers: {
-      goal: string;
-      runtime: Config["runtime"];
-      envWrites?: Record<string, string>;
-    };
+    let answers: { goal: string; runtime: Config["runtime"]; envWrites?: Record<string, string> };
     try {
       answers = await collectAnswers(prompts);
     } catch (err) {
       const reason = (err as Error).message;
       io.print(`init aborted: ${reason}`);
+      await runRollback(rollback);
       return { kind: "input-error", reason };
     } finally {
-      // Always release the prompter — a thrown question (e.g. EOF on stdin)
-      // would otherwise leave the readline pinning the event loop.
       prompts.dispose?.();
     }
-    const cfg = buildConfig(answers);
+    const cfg = buildConfig({
+      goal: answers.goal,
+      runtime: answers.runtime,
+      setup: detectedSetup ?? undefined,
+    });
     await writeFile(configPath, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
     io.print(`wrote ${configPath}`);
     if (answers.envWrites && Object.keys(answers.envWrites).length > 0) {
       const written = await mergeEnvFile(opts.cwd, answers.envWrites);
       io.print(`wrote ${written.join(", ")} to .env`);
     }
-  } else {
-    io.print(`kept existing ${configPath}`);
   }
 
-  // 2. Branch.
+  // 11. Legacy: ensure the `evolving/<tag>` branch exists for backward
+  // compatibility with the run pipeline that still operates on the user's
+  // checkout. Task 29 collapses this onto the worktree.
   try {
     await ensureBranch(opts.cwd, branch);
     io.print(`on branch ${branch}`);
   } catch (err) {
-    return { kind: "git-error", reason: (err as Error).message };
+    const reason = (err as Error).message;
+    await runRollback(rollback);
+    return { kind: "git-error", reason };
   }
 
-  // 3. Prompts.
+  // 12. Legacy: prompts scaffold + .gitignore + scaffold commit.
   const result = await scaffoldPrompts(opts.cwd);
   if (result.written.length > 0) {
     io.print(`wrote ${result.written.length} prompt file(s) under ${result.promptsDir}`);
@@ -295,54 +528,79 @@ export async function initCommand(
   if (result.kept.length > 0) {
     io.print(`kept ${result.kept.length} existing prompt file(s) under ${result.promptsDir}`);
   }
-
-  // 4. .gitignore entries.
   await ensureGitignore(opts.cwd);
   io.print("ensured .gitignore entries");
 
-  // 5. Commit the scaffold per spec §11 step 6 — leaving the working tree
-  // dirty would make the very next `evolving run` abort with `dirty-tree`.
-  // Path-scoped add: only the files init actually wrote, never `-A`.
   try {
     await commitScaffold(opts.cwd, result.promptsDir);
     io.print("committed scaffold");
   } catch (err) {
-    return { kind: "git-error", reason: (err as Error).message };
+    const reason = (err as Error).message;
+    await runRollback(rollback);
+    return { kind: "git-error", reason };
   }
 
-  return { kind: "ok", tag, branch };
+  // 13. Release lock on the way out — we did not cd into the worktree;
+  // the lock guards init-time install, not the run-time pipeline.
+  await releaseLock(paths.lockFile);
+  // Pop the lock-release rollback step now that we've released cleanly:
+  // a later failure should not try to release an already-released lock,
+  // and the cleanup-on-success path doesn't need it.
+  rollback.splice(
+    rollback.findIndex((s) => s.label.startsWith("release lock")),
+    1,
+  );
+
+  io.print(`runId: ${runId}`);
+  io.print(`worktree: ${worktreeRoot}`);
+
+  return { kind: "ok", tag, branch, runId, worktreePath: worktreeRoot };
 }
 
+/**
+ * Production setup-spawn: builds a sandbox profile per spec §4.2 and runs
+ * the setup command inside ASRT.
+ */
+const defaultRunSetup: RunSetupFn = async (args) => {
+  const profile = buildSandboxProfile({
+    userRepoRoot: args.userRepoRoot,
+    worktreeRoot: args.worktreeRoot,
+    runId: args.runId,
+    network: "allow",
+    envPassthrough: args.envPassthrough,
+    homePath: homedir(),
+  });
+  const sandbox: SandboxManager = createSandboxManager({ profile });
+  const r = await sandbox.spawn({
+    command: args.command,
+    cwd: args.cwd,
+    timeoutMs: SETUP_TIMEOUT_MS,
+  });
+  return { exitCode: r.exitCode, stderr: r.stderr };
+};
+
 async function commitScaffold(cwd: string, promptsDir: string): Promise<void> {
-  // Stage only the things init touches: config, .gitignore, and the prompts dir.
-  // Use git's relative-path expectations (no leading slash). `promptsDir` is
-  // already absolute; pass the repo-relative form.
   const relPrompts = promptsDir.startsWith(cwd)
     ? promptsDir.slice(cwd.length).replace(/^\/+/, "")
     : promptsDir;
   await runGit(cwd, ["add", "evolving.config.json", ".gitignore", relPrompts]);
-  // If nothing was staged (re-init on a clean tree), don't try to commit.
   const status = await runGit(cwd, ["status", "--porcelain", "--untracked-files=no"]);
   if (status.trim().length === 0) return;
   await runGit(cwd, ["commit", "-q", "-m", "evolving: scaffold"]);
 }
 
 async function ensureBranch(cwd: string, branch: string): Promise<void> {
-  // `git rev-parse --verify <branch>` exits 0 if it exists.
   let exists = false;
   try {
     await runGit(cwd, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]);
     exists = true;
   } catch (err) {
-    // Non-existent branch: rev-parse exits 1 with --quiet. Other failures
-    // (missing git, corrupt repo) bubble up.
     if (!(err instanceof GitError && err.exitCode === 1)) throw err;
   }
   if (!exists) {
     await runGit(cwd, ["checkout", "-q", "-b", branch]);
     return;
   }
-  // Branch exists — switch to it if not already there.
   const head = (await runGit(cwd, ["symbolic-ref", "--quiet", "HEAD"])).trim();
   if (head !== `refs/heads/${branch}`) {
     await runGit(cwd, ["checkout", "-q", branch]);
@@ -369,11 +627,6 @@ async function collectAnswers(prompts: InitPrompts): Promise<{
   return { goal, runtime: result.runtime, envWrites: result.envWrites };
 }
 
-/**
- * Merge `<cwd>/.env` with `entries`. Existing entries with the same name are
- * overwritten; other lines (comments, unrelated keys) are preserved.
- * Returns the names of the keys that were written (for user feedback).
- */
 async function mergeEnvFile(cwd: string, entries: Record<string, string>): Promise<string[]> {
   const path = join(cwd, ".env");
   let existing = "";
@@ -388,8 +641,6 @@ async function mergeEnvFile(cwd: string, entries: Record<string, string>): Promi
   for (const [name, value] of Object.entries(entries)) {
     const line = `${name}=${value}`;
     if (overwriteRe(name).test(next)) {
-      // Function form: `line` is treated literally — a key containing `$1`,
-      // `$&`, `$$`, etc. would otherwise be interpreted as a backreference.
       next = next.replace(overwriteRe(name), () => line);
     } else {
       const sep = next.length === 0 || next.endsWith("\n") ? "" : "\n";
@@ -406,23 +657,11 @@ function isBackendName(value: string): value is BackendName {
   return (BACKEND_NAMES as readonly string[]).includes(value);
 }
 
-/**
- * Default readline-backed prompter. Exported for symmetry with `defaultConfirm`
- * in `merge.ts` so a focused test can stub stdin/stdout instead of the real
- * terminal. Production users never construct this directly.
- *
- * The readline is created lazily on the first `question()` and torn down by
- * `dispose()` — the caller (`initCommand`) wraps the question session in a
- * `try/finally` to guarantee cleanup even when a question rejects.
- */
 export function defaultPrompts(
   input: NodeJS.ReadableStream = process.stdin,
   output: NodeJS.WritableStream = process.stdout,
 ): InitPrompts {
   let rl: ReturnType<typeof createInterface> | null = null;
-  // Tied to the readline lifecycle — fires when the underlying stream ends
-  // (Ctrl-D, EOF on a piped stdin, etc.) so a pending `question()` rejects
-  // instead of hanging forever.
   let closedAbort: AbortController | null = null;
   const ensureRl = () => {
     if (!rl) {
@@ -434,9 +673,6 @@ export function defaultPrompts(
     }
     return { rl, signal: closedAbort?.signal };
   };
-  // Numbered-list selector. Empty input picks option 1; out-of-range or
-  // non-numeric replies re-prompt. A real EOF (Ctrl-D, closed stdin) trips
-  // `closedAbort` and rejects the `question()` call naturally.
   const askSelect: InitPrompts["select"] = async ({ question, options }) => {
     if (options.length === 0) {
       throw new Error("select() called with no options");
@@ -467,9 +703,6 @@ export function defaultPrompts(
       return await reader.question("Evolving goal: ", { signal });
     },
     backend: async () => {
-      // The user only sees `BACKEND_INIT[name].label` — the raw `name`
-      // (e.g. `ai-sdk`) is implementation jargon and stays in `value`,
-      // which the orchestrator parses but the user never reads.
       return await askSelect({
         question: "Runtime backend:",
         options: BACKEND_NAMES.map((name) => ({
