@@ -24,7 +24,7 @@ function withTempDir(fn: (dir: string) => Promise<void> | void): Promise<void> {
 const sampleData = {
   pid: process.pid,
   startedAt: "2026-04-25T12:00:00Z",
-  tag: "main",
+  runId: "main",
 };
 
 // Sanity: confirm the dead-PID fixture used in stale-replacement tests really
@@ -53,7 +53,7 @@ describe("acquireLock / releaseLock", () => {
   test("creates parent dir as needed", async () => {
     await withTempDir(async (dir) => {
       const path = join(dir, ".evolving", "perf", "lock");
-      await acquireLock(path, { ...sampleData, tag: "perf" });
+      await acquireLock(path, { ...sampleData, runId: "perf" });
       expect(existsSync(path)).toBe(true);
     });
   });

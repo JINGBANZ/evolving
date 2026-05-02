@@ -54,7 +54,7 @@ Before writing, the Worker performs brief internal reasoning — list the files 
 
 Can run tests during development as a fast feedback loop to self-correct before handing off. The orchestrator re-runs tests independently after — the Worker's test results are for its own iteration, not for the final verdict.
 
-**Permissions:** Read + write + limited command execution. Write access filtered by protected paths.
+**Permissions:** Read + write + command execution inside the per-run [worktree + ASRT sandbox](./sandbox.md). Writes outside the worktree, network egress (when `runtime.network: "deny"`), and credential reads are kernel-blocked.
 
 ### Gatekeeper
 
@@ -301,7 +301,7 @@ Every commit clears [Biome](https://biomejs.dev) (format + lint, recommended rul
 2. **Measurable, discardable, repeatable.** Every cycle is an atomic unit with a clear outcome.
 3. **If it's derivable, don't persist it.** Minimal state on disk.
 4. **The human evolves the prompts. The agent evolves the project.**
-5. **Enforce, don't suggest.** Safety-critical boundaries (protected paths, allowed commands, branch safety, token budgets) are enforced programmatically at the tool level — agents cannot bypass them. Quality rules (binary success criteria, simplification bias, anti-overfitting) are enforced by the Gatekeeper as adversarial review. Safety failures corrupt state; quality failures cost a cycle. The mechanism matches the blast radius.
+5. **Enforce, don't suggest.** Safety-critical boundaries (worktree partition, ASRT process sandbox, branch safety, token budgets) are enforced programmatically at the OS or tool level — agents cannot bypass them. Quality rules (binary success criteria, simplification bias, anti-overfitting) are enforced by the Gatekeeper as adversarial review. Safety failures corrupt state; quality failures cost a cycle. The mechanism matches the blast radius.
 6. **Scoped context, not accumulated context.** Each agent gets only what it needs.
 7. **The system writes no code until it can verify that code.** Tests first, always.
 8. **Fully autonomous.** No human handoff. If a task fails, move on.

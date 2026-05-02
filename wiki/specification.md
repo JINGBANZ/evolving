@@ -650,7 +650,7 @@ The CLI dispatcher verifies `cwd` is inside a git work tree before invoking any 
 6. **Setup auto-detection.** Inspect the worktree root: a `package.json#packageManager` value (e.g. `"bun@1.x"`) wins over any lockfile present; otherwise the first matching lockfile / marker file selects the ecosystem (`bun.lock` → bun, `pnpm-lock.yaml` → pnpm, `package-lock.json` → npm, `Pipfile.lock` → pipenv, `poetry.lock` → poetry, `Gemfile.lock` → bundler, etc.). Multiple unrelated ecosystems (e.g. bun + poetry) fail-closed and ask the user to set `setup` manually.
 7. **Setup spawn.** Run the detected install command (e.g. `bun install --frozen-lockfile`, `npm ci`, `pipenv install`) through the per-cycle sandbox. Non-zero exit aborts and rolls back the worktree.
 8. **Last-install stamp.** Write `<runDir>/last-install` with the SHA-256 of the marker file (e.g. `bun.lock`) so the cycle's setup-staleness check can detect future drift.
-9. **Config + prompts scaffold.** When `evolving.config.json` is missing, prompt the user for the **evolving goal**, a **runtime backend** (Claude Code subprocess or bring-your-own API key), and — for the API-key backend — a **model** from a curated preset list plus the matching provider's API key (e.g. `DEEPSEEK_API_KEY`) unless it is already in `process.env`. The key is persisted to `<userRepoRoot>/.env`. The detected `setup` block is written into the config alongside the boundaries preset, the runtime block, and the safety / retrospect / metrics defaults. Empty/whitespace goal, unknown backend values, and an empty API key are rejected at prompt time. `.evolving/prompts/` is scaffolded with default agent system prompts (existing files are kept — humans evolve them).
+9. **Config + prompts scaffold.** When `evolving.config.json` is missing, prompt the user for the **evolving goal**, a **runtime backend** (Claude Code subprocess or bring-your-own API key), and — for the API-key backend — a **model** from a curated preset list plus the matching provider's API key (e.g. `DEEPSEEK_API_KEY`) unless it is already in `process.env`. The key is persisted to `<userRepoRoot>/.env`. The detected `setup` block is written into the config alongside the runtime block and the safety / retrospect / metrics defaults. Empty/whitespace goal, unknown backend values, and an empty API key are rejected at prompt time. `.evolving/prompts/` is scaffolded with default agent system prompts (existing files are kept — humans evolve them).
 10. **Gitignore.** Ensure `.env`, `evolving.log.jsonl`, `.evolving/lock`, `.evolving/runs/`, `.evolving/worktrees/`, and `.evolving/retrospectives/` are in `.gitignore`.
 11. **Release lock.** Commit the scaffold on `evolving/<runId>`, release the lock, and print the `runId` and worktree path.
 
@@ -660,7 +660,7 @@ Per-run state and the run's worktree live under `.evolving/`:
 
 ```
 project/
-├── evolving.config.json          # shared across runs: goal, boundaries, runtime, settings
+├── evolving.config.json          # shared across runs: goal, runtime, setup, safety, retrospect, metrics
 └── .evolving/
     ├── prompts/                  # system prompts (human-editable; shared across runs)
     │   ├── scout.md

@@ -4,11 +4,11 @@
 
 ## Context
 
-The Worker has write access to the entire codebase modulo `boundaries.protectedPaths`. Test files are necessarily *not* protected — the system has to be able to add and refactor tests as the project evolves.
+The Worker has write access to the entire per-run worktree, including its test files — refactoring tests is part of normal evolution.
 
 This creates a reward-hacking surface: the Worker can satisfy a success criterion of the form "test X passes" by **weakening or deleting test X** in the same commit as the feature change. Without a semantic signal, a cycle that adds 50 lines of feature code while quietly removing five assertions in the same test file looks identical, from the Gatekeeper's view, to one that adds the feature and strengthens the test.
 
-The orchestrator already enforces structural safety (protected paths, command allowlist, branch safety). It does not yet enforce any *semantic* signal about what the Worker did to tests vs code.
+The orchestrator enforces structural safety (the worktree partition + ASRT process sandbox; see [decisions/015](./015-worktree-sandbox-architecture.md), branch safety). It does not on its own enforce any *semantic* signal about what the Worker did to tests vs code.
 
 ## Decision
 
@@ -16,7 +16,7 @@ Add a deterministic, orchestrator-side **diff classifier** that runs after the W
 
 The classifier is pure logic, independent of any LLM, and is an orchestrator-side helper — no agent calls it directly.
 
-See [specification.md §5](../specification.md#5-log-entry-schema) for the `DiffStats` shape, [§10](../specification.md#10-configuration-schema) for `boundaries.testFilePatterns`, and [§14](../specification.md#14-default-agent-prompt-contents) for the Gatekeeper's test-integrity rule.
+See [specification.md §5](../specification.md#5-log-entry-schema) for the `DiffStats` shape, [§10](../specification.md#10-configuration-schema) for `diff.testFilePatterns`, and [§14](../specification.md#14-default-agent-prompt-contents) for the Gatekeeper's test-integrity rule.
 
 ### Implementation split
 

@@ -128,6 +128,12 @@ function filterEnv(
     TERM: source.TERM ?? "xterm-256color",
     HOME: profile.env.home,
   };
+  // `LC_*` locale variables come along with `LANG` per the documented allow
+  // set in `wiki/sandbox.md`. Forward every present `LC_*` verbatim — these
+  // are non-secret locale category overrides (LC_ALL, LC_CTYPE, LC_TIME…).
+  for (const [key, val] of Object.entries(source)) {
+    if (key.startsWith("LC_") && val != null) out[key] = val;
+  }
   if (platform === "darwin") {
     out.TMPDIR = profile.env.home.replace(/\.home$/, ".tmp");
   }

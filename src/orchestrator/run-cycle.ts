@@ -30,7 +30,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
@@ -51,6 +51,7 @@ import { runGit } from "../git/run-git.js";
 import { BareRepoPlantError, scrubBareRepoPlants } from "../git/worktree.js";
 import { createSandboxManager, type SandboxManager } from "../sandbox/manager.js";
 import { buildSandboxProfile } from "../sandbox/profile.js";
+import { parseAsrtEvent, summarizeViolations } from "../sandbox/violations.js";
 import { type Config, getTestFilePatterns } from "../schema/config.js";
 import type {
   CrashEntry,
@@ -61,6 +62,7 @@ import type {
   KeepEntry,
   ScalarStats,
   TestSnapshot,
+  ViolationSummary,
 } from "../schema/log-entry.js";
 import type { TestResult } from "../schema/test-result.js";
 import { runBuiltinLoc } from "./builtin-metrics.js";
@@ -90,9 +92,9 @@ export interface CycleDeps {
   /**
    * The git worktree the cycle operates inside. When supplied, the cycle
    * scrubs bare-repo plants on entry (preflight) and before every
-   * orchestrator-side git invocation. When absent, scrubs and the setup
-   * phase are skipped — the strangler shape used by tests that drive the
-   * cycle against a plain git repo at `cwd`.
+   * orchestrator-side git invocation. When absent, scrubs are skipped —
+   * the shape used by tests that drive the cycle against a plain git
+   * repo at `cwd`.
    */
   worktreeRoot?: string;
   /**
@@ -110,6 +112,14 @@ export interface CycleDeps {
    */
   sandbox?: SandboxManager;
   /**
+   * Per-run violations directory: `<runDir>/violations/`. When supplied, the
+   * cycle writes the raw ASRT event log for this cycle to
+   * `<violationsDir>/<cycleNumber>.jsonl` and populates the persisted log
+   * entry's `violations` summary (spec §5 / §11). Optional so tests that
+   * don't exercise the persistence side can omit it.
+   */
+  violationsDir?: string;
+  /**
    * Optional logging hook for metric evaluation. Called once per metric per
    * sample (baseline + post-work) with the value + reason for any null.
    * Enables `evolving run` to surface "metric is misconfigured" vs
@@ -120,6 +130,91 @@ export interface CycleDeps {
 
 /** Wall-clock cap on `setup.command`. Generous because cold installs can be slow. */
 const SETUP_TIMEOUT_MS = 15 * 60 * 1000;
+
+/**
+ * Take a baseline snapshot of the sandbox's violation count so the cycle
+ * can compute the delta of events ASRT recorded during this cycle. Returns
+ * the count *before* the cycle starts; the resolver subtracts it from the
+ * post-cycle count to read just this cycle's events.
+ *
+ * Duck-type-tolerant: returns 0 when the injected store does not expose
+ * `getCount` / `getViolations` — test fakes legitimately omit them.
+ */
+export function snapshotViolationBaseline(sandbox: SandboxManager): number {
+  try {
+    const store = sandbox.violations() as unknown as { getCount?: () => number };
+    if (typeof store?.getCount !== "function") return 0;
+    return store.getCount();
+  } catch {
+    return 0;
+  }
+}
+
+interface ViolationStoreShape {
+  getCount?: () => number;
+  getViolations?: () => Array<{
+    line: string;
+    command?: string;
+    encodedCommand?: string;
+    timestamp: Date | string;
+  }>;
+}
+
+/**
+ * Read the events emitted during this cycle, persist them as one JSONL
+ * file under `<violationsDir>/<cycle>.jsonl` (spec §11), and return a
+ * `ViolationSummary` for `CycleEntry.violations` (spec §5). Raw ASRT
+ * events are parsed via {@link parseAsrtEvent} and the summary is built
+ * by {@link summarizeViolations} so the credential-root collapse logic
+ * (`~/.ssh/`, `~/.aws/`, `~/.config/gh/`) lives in one place. Returns
+ * `undefined` when no violations occurred (or when the injected store
+ * doesn't implement the expected methods, as test fakes deliberately
+ * don't), so the entry can omit the optional field.
+ */
+export function resolveViolations(
+  sandbox: SandboxManager,
+  baselineCount: number,
+  cycleNumber: number,
+  violationsDir: string | undefined,
+): ViolationSummary | undefined {
+  let store: ViolationStoreShape;
+  try {
+    store = sandbox.violations() as unknown as ViolationStoreShape;
+  } catch {
+    return undefined;
+  }
+  if (typeof store?.getCount !== "function" || typeof store?.getViolations !== "function") {
+    return undefined;
+  }
+  const total = store.getCount() - baselineCount;
+  if (total <= 0) return undefined;
+  // ASRT's store is a tail; `getViolations()` returns the most recent
+  // events first. We slice out exactly this cycle's contribution.
+  const all = store.getViolations();
+  const events = all.slice(0, total);
+
+  if (violationsDir) {
+    try {
+      mkdirSync(violationsDir, { recursive: true });
+      const path = join(violationsDir, `${cycleNumber}.jsonl`);
+      const lines = events.map((e) =>
+        JSON.stringify({
+          timestamp: e.timestamp instanceof Date ? e.timestamp.toISOString() : String(e.timestamp),
+          line: e.line,
+          ...(e.command ? { command: e.command } : {}),
+          ...(e.encodedCommand ? { encodedCommand: e.encodedCommand } : {}),
+        }),
+      );
+      appendFileSync(path, `${lines.join("\n")}\n`);
+    } catch {
+      // Best-effort persistence — never fail a cycle for an observability
+      // write. The summary still flows into the log entry.
+    }
+  }
+
+  const parsed = events.map((e) => parseAsrtEvent(e));
+  return summarizeViolations(parsed, { homePath: homedir() });
+}
 
 export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
   const startedAt = Date.now();
@@ -135,6 +230,12 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
   // by the Worker's `runCommand` via `baseRunDeps`. ASRT initializes lazily
   // on first `spawn`, so constructing it up-front is free.
   const sandbox = deps.sandbox ?? buildCycleSandbox(deps);
+  // Capture the violation-store count *before* the cycle's first spawn so
+  // we can compute exactly this cycle's events at every return site below.
+  // ASRT's store is process-global (singleton); the delta is what's ours.
+  const violationsBaseline = snapshotViolationBaseline(sandbox);
+  const finalizeViolations = (): ViolationSummary | undefined =>
+    resolveViolations(sandbox, violationsBaseline, deps.cycleNumber, deps.violationsDir);
 
   let checkpoint: string;
   try {
@@ -160,6 +261,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       null,
       undefined,
       undefined,
+      finalizeViolations(),
     );
   }
 
@@ -201,6 +303,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
         null,
         baselineSnap,
         undefined,
+        finalizeViolations(),
       );
     }
     const baselineMetrics = await runMetrics({
@@ -233,6 +336,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
         null,
         baselineSnap,
         undefined,
+        finalizeViolations,
       );
     }
     if (scoutResult.output.kind === "idle") {
@@ -243,6 +347,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
         tokenTotals,
         baselineSnap,
         scoutResult.output.confusions,
+        finalizeViolations(),
       );
     }
     task = scoutResult.output.what;
@@ -256,6 +361,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
         task,
         baselineSnap,
         undefined,
+        finalizeViolations(),
       );
     }
 
@@ -278,6 +384,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
         task,
         baselineSnap,
         undefined,
+        finalizeViolations,
         () => safelyScrubThenReset(deps, checkpoint),
       );
     }
@@ -294,6 +401,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
         task,
         baselineSnap,
         undefined,
+        finalizeViolations(),
       );
     }
 
@@ -360,6 +468,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
         task,
         baselineSnap,
         postWorkSnap,
+        finalizeViolations,
         () => safelyScrubThenReset(deps, checkpoint),
       );
     }
@@ -374,6 +483,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
         task,
         baselineSnap,
         postWorkSnap,
+        finalizeViolations(),
       );
     }
 
@@ -398,6 +508,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
         diffStats,
         metrics: scalarStats,
         learnings: gateResult.output.learnings,
+        violations: finalizeViolations(),
       });
     }
     await scrubIfWorktree(deps);
@@ -413,6 +524,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       diffStats,
       metrics: scalarStats,
       learnings: gateResult.output.learnings,
+      violations: finalizeViolations(),
     });
   } catch (err) {
     // Catch-all: any unexpected exception during the loop. Reset so the
@@ -426,6 +538,8 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
         // The scrub may itself fail (e.g. agent planted a HEAD between
         // the catch and now). Swallow — `safeReset` is best-effort and
         // leaving the crash entry intact is more useful than masking it.
+        // The next cycle's preflight scrub will surface the same plant
+        // and resolve as `phase: "preflight"`, so the signal is not lost.
       }
     }
     await safeReset(deps.cwd, checkpoint);
@@ -438,6 +552,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       task,
       baselineSnap,
       postWorkSnap,
+      finalizeViolations(),
     );
   }
 }
@@ -559,25 +674,28 @@ function baseRunDeps(deps: CycleDeps, sandbox: SandboxManager): RunAgentBase {
 }
 
 /**
- * Construct the per-cycle sandbox the Worker's `runCommand` routes through.
- * Strangler-transitional: until the worktree-sandbox plan finishes Section 4,
- * `cwd` doubles as both the user-repo root and the worktree root — there is
- * no separate worktree on disk yet. The sandbox profile's `userRepoRoot ===
- * worktreeRoot` codepath is benign: writes to cwd are allowed, and the
- * per-worktree git plumbing paths under `userGit/worktrees/<runId>/` simply
- * don't exist yet (the deny rules pointing at them are no-ops). Tasks 23–27
- * tighten this once `runCycle` receives a real `RunPaths`.
+ * Default per-cycle sandbox builder. Production callers (`cli/run.ts`) always
+ * thread a `SandboxManager` they constructed from real `RunPaths`, so this
+ * fallback only fires from tests that drive `runCycle` against a plain repo
+ * at `cwd` without a separate worktree on disk. In that test shape, `cwd`
+ * doubles as both the user-repo root and the worktree root — the sandbox
+ * profile's `userRepoRoot === worktreeRoot` codepath is benign because writes
+ * to `cwd` are allowed and the per-worktree git plumbing paths under
+ * `userGit/worktrees/<runId>/` simply don't exist (deny rules are no-ops).
  *
- * `runId` is derived from `cycleNumber` for stable per-cycle scoping; ASRT
- * never persists this value, it only flows into deny-list path construction.
+ * When `deps.worktreeRoot`/`deps.runId` are supplied (the production shape),
+ * the profile reflects the real layout. When they're absent, `cwd` is used
+ * for both and a synthetic `cycle-N` runId is generated for deny-list path
+ * construction (ASRT does not persist this value).
  */
 function buildCycleSandbox(deps: CycleDeps): SandboxManager {
   const network = deps.config.runtime.network ?? "allow";
   const envPassthrough = deps.config.runtime.env?.passthrough ?? [];
+  const userRepoRoot = deps.worktreeRoot ? dirname(dirname(dirname(deps.worktreeRoot))) : deps.cwd;
   const profile = buildSandboxProfile({
-    userRepoRoot: deps.cwd,
-    worktreeRoot: deps.cwd,
-    runId: `cycle-${deps.cycleNumber}`,
+    userRepoRoot,
+    worktreeRoot: deps.worktreeRoot ?? deps.cwd,
+    runId: deps.runId ?? `cycle-${deps.cycleNumber}`,
     network,
     envPassthrough,
     homePath: homedir(),
@@ -631,6 +749,13 @@ interface BaseEntryFields {
     worker?: readonly string[];
     gatekeeper?: readonly string[];
   };
+  /**
+   * Sandbox-violation summary for this cycle; resolved at every return
+   * site via `finalizeViolations()`. Undefined when zero violations were
+   * recorded — the entry omits the field rather than writing a zero
+   * record (spec §5).
+   */
+  violations?: ViolationSummary | undefined;
 }
 
 function commonFields(
@@ -643,6 +768,7 @@ function commonFields(
   tokens: { scout: number; worker: number; gatekeeper: number };
   tests?: { baseline?: TestSnapshot; postWork?: TestSnapshot };
   confusions?: { scout?: string[]; worker?: string[]; gatekeeper?: string[] };
+  violations?: ViolationSummary;
 } {
   const tests =
     fields.baselineSnap || fields.postWorkSnap
@@ -659,6 +785,7 @@ function commonFields(
     tokens: fields.tokenTotals,
     ...(tests ? { tests } : {}),
     ...(confusions ? { confusions } : {}),
+    ...(fields.violations ? { violations: fields.violations } : {}),
   };
 }
 
@@ -729,6 +856,7 @@ function idleEntryOf(
   tokenTotals: { scout: number; worker: number; gatekeeper: number },
   baselineSnap: TestSnapshot | undefined,
   scoutConfusions: readonly string[] | undefined,
+  violations: ViolationSummary | undefined,
 ): IdleEntry {
   return {
     ...commonFields(deps, {
@@ -737,6 +865,7 @@ function idleEntryOf(
       baselineSnap,
       postWorkSnap: undefined,
       confusionsByPhase: scoutConfusions ? { scout: scoutConfusions } : undefined,
+      violations,
     }),
     status: "idle",
     learnings,
@@ -752,10 +881,17 @@ function crashEntry(
   task: string | null,
   baselineSnap: TestSnapshot | undefined,
   postWorkSnap: TestSnapshot | undefined,
+  violations: ViolationSummary | undefined,
 ): CrashEntry {
   const { reason, learnings } = synthesizeCrashLearnings(phase, cause);
   return {
-    ...commonFields(deps, { startedAt, tokenTotals, baselineSnap, postWorkSnap }),
+    ...commonFields(deps, {
+      startedAt,
+      tokenTotals,
+      baselineSnap,
+      postWorkSnap,
+      violations,
+    }),
     status: "crash",
     task,
     phase,
@@ -779,10 +915,21 @@ function crashEntryFromException(
   task: string | null,
   baselineSnap: TestSnapshot | undefined,
   postWorkSnap: TestSnapshot | undefined,
+  violations: ViolationSummary | undefined,
 ): CrashEntry {
   const message = err instanceof Error ? err.message : String(err);
   const cause: CrashCause = { kind: "runtime_error", message };
-  return crashEntry(deps, phase, cause, startedAt, tokenTotals, task, baselineSnap, postWorkSnap);
+  return crashEntry(
+    deps,
+    phase,
+    cause,
+    startedAt,
+    tokenTotals,
+    task,
+    baselineSnap,
+    postWorkSnap,
+    violations,
+  );
 }
 
 /**
@@ -806,11 +953,25 @@ async function crashFromAgent(
   task: string | null,
   baselineSnap: TestSnapshot | undefined,
   postWorkSnap: TestSnapshot | undefined,
+  resolveViolationsFn: () => ViolationSummary | undefined,
   cleanup?: () => Promise<void>,
 ): Promise<CrashEntry> {
   if (cleanup) await safeRun(cleanup);
   const cause: CrashCause = agentResultToCause(result);
-  return crashEntry(deps, phase, cause, startedAt, tokenTotals, task, baselineSnap, postWorkSnap);
+  // Resolve violations *after* cleanup runs — the reset itself may emit
+  // events worth surfacing in the crash entry.
+  const violations = resolveViolationsFn();
+  return crashEntry(
+    deps,
+    phase,
+    cause,
+    startedAt,
+    tokenTotals,
+    task,
+    baselineSnap,
+    postWorkSnap,
+    violations,
+  );
 }
 
 function agentResultToCause(
@@ -899,10 +1060,10 @@ async function safeRun(fn: () => Promise<void>): Promise<void> {
 /**
  * Wrapper around {@link scrubBareRepoPlants}. Skips the scrub when the
  * cycle is driven against a plain repo at `cwd` (no worktree deps
- * supplied) — that's the strangler shape used by tests that pre-date the
- * worktree-sandbox migration. Returns a promise for await-correctness;
- * the underlying scrub does only synchronous fs reads but is declared
- * async, so we mirror its shape to preserve typings.
+ * supplied) — the shape used by tests that drive the cycle against a
+ * plain git repo without a separate worktree on disk. Returns a promise
+ * for await-correctness; the underlying scrub does only synchronous fs
+ * reads but is declared async, so we mirror its shape to preserve typings.
  */
 async function scrubIfWorktree(deps: CycleDeps): Promise<void> {
   if (!deps.worktreeRoot || !deps.runId) return;

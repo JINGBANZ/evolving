@@ -119,6 +119,12 @@ export async function addWorktree(opts: {
     //    here (it's a global, repo-level switch — running it on every
     //    `addWorktree` is a no-op once set). Without this, git rejects
     //    `--worktree` once a second worktree exists.
+    //
+    //    Note: this `extensions.worktreeConfig=true` write is a
+    //    repo-wide config change that *intentionally persists* across
+    //    `evolving uninstall` — once the user's repo opts in to
+    //    per-worktree config, leaving it on is harmless and avoids
+    //    flapping the bit on every run-create / run-delete cycle.
     await runGit(repoRoot, ["config", "extensions.worktreeConfig", "true"]);
     await runGit(worktreeRoot, ["config", "--worktree", "gc.auto", "0"]);
   } catch (err) {

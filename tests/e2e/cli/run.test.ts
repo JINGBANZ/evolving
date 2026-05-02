@@ -446,7 +446,7 @@ describe("runCommand — lockfile contention", () => {
     await withInitedRepo(async ({ cwd, runId, paths }) => {
       writeFileSync(
         paths.lockFile,
-        `${JSON.stringify({ pid: process.pid, startedAt: "x", tag: runId })}\n`,
+        `${JSON.stringify({ pid: process.pid, startedAt: "x", runId })}\n`,
       );
       const { io } = captureIO();
       const r = await runCommand(
@@ -466,7 +466,7 @@ describe("runCommand — lockfile contention", () => {
       // PID 99999999 is very-likely-dead on any reasonable system.
       writeFileSync(
         paths.lockFile,
-        `${JSON.stringify({ pid: 99_999_999, startedAt: "x", tag: runId })}\n`,
+        `${JSON.stringify({ pid: 99_999_999, startedAt: "x", runId })}\n`,
       );
       const { io, lines } = captureIO();
       const r = await runCommand(

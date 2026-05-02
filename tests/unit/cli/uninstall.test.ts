@@ -47,7 +47,7 @@ describe("uninstallCommand", () => {
       await addWorktree({ repoRoot: repo, runId, baseBranch: "main" });
       const paths = resolveRunPaths(repo, runId);
       mkdirSync(paths.runDir, { recursive: true });
-      const lock = { pid: process.pid, startedAt: "2026-01-01T00:00:00Z", tag: runId };
+      const lock = { pid: process.pid, startedAt: "2026-01-01T00:00:00Z", runId };
       writeFileSync(paths.lockFile, `${JSON.stringify(lock)}\n`);
 
       const { io } = captureIO();
@@ -70,7 +70,7 @@ describe("uninstallCommand", () => {
       await addWorktree({ repoRoot: repo, runId, baseBranch: "main" });
       const paths = resolveRunPaths(repo, runId);
       mkdirSync(paths.runDir, { recursive: true });
-      const lock = { pid: 2_147_483_646, startedAt: "2026-01-01T00:00:00Z", tag: runId };
+      const lock = { pid: 2_147_483_646, startedAt: "2026-01-01T00:00:00Z", runId };
       writeFileSync(paths.lockFile, `${JSON.stringify(lock)}\n`);
 
       const { io, lines } = captureIO();

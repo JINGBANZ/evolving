@@ -55,7 +55,7 @@ When a decision is reversed, write a new ADR that supersedes the old one. Update
 - [001 — Drop the Planner; pipeline becomes Scout → Worker → Gatekeeper](./001-drop-planner.md)
 - [002 — Add a deterministic diff classifier as a test-weakening guard](./002-diff-classifier.md)
 - [003 — `learnings` is a required field on every cycle log entry](./003-unified-learnings-field.md)
-- [004 — Tagged branch naming (`evolving/<run-tag>`) for parallel runs](./004-tagged-branches-for-parallel-runs.md)
+- [004 — Tagged branch naming (`evolving/<run-tag>`) for parallel runs](./004-tagged-branches-for-parallel-runs.md) (superseded by 016)
 - [005 — Scalar metrics as secondary Gatekeeper signals](./005-scalar-metrics.md)
 - [006 — Runtime adapter disables Claude Code built-in tools; exposes the spec's toolset via an in-process MCP server](./006-runtime-adapter.md)
 - [007 — Defer streaming tool-event parsing and the Worker loop detector to v2](./007-defer-streaming-and-loop-detector.md)

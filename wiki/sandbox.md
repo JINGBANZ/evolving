@@ -15,6 +15,8 @@ The model is documented in [decisions/015](./decisions/015-worktree-sandbox-arch
 
 Bare-repo plant detection is a small additional cycle-boundary check (filesystem-layer, not sandbox): `HEAD`, `objects`, `refs`, `packed-refs`, `index`, `config`, `description`, `info`, `branches`, `hooks` at the worktree root are refused, the `.git` pointer file is verified to point at `<userRepo>/.git/worktrees/<runId>`, and top-level symlinks must resolve inside the worktree. See [`src/git/worktree.ts`](../src/git/worktree.ts) `scrubBareRepoPlants` and the cycle preflight phase in [specification.md §6](./specification.md).
 
+**Phase-serialization invariant.** Each agent phase (Scout, Worker, Gatekeeper) runs in its own sandbox process tree and the orchestrator awaits process termination (or kills on timeout) before transitioning to the next phase. **No agent process is alive during an orchestrator-side git invocation or scrub.** This is what makes the scrub-then-git pattern race-free: an agent that could run concurrently with `runCycle`'s git calls could plant after a scrub but before the git command. The invariant is enforced by `runCycle`'s `await` chain — agent runtimes that don't terminate within their wall-clock budget are SIGTERM'd, then SIGKILL'd, before the orchestrator continues.
+
 ## Per-platform install
 
 ASRT (`@anthropic-ai/sandbox-runtime`) is a regular npm dependency — no separate install. It dispatches to a platform-native binary at runtime; that binary must be present on the host. `evolving init` runs a preflight check and exits with a clear hint if the platform requirements aren't met.
@@ -116,8 +118,6 @@ The summary attaches to the cycle's `CycleEntry.violations` field. Two consumers
 
 1. **`evolving history`** renders an extra column when any cycle in the window has violations: `<total>: <top denied path>` per row.
 2. **`evolving sandbox-violations [--run <runId> | --label <name>] [--cycle <n>] [--since <cycle>]`** pretty-prints the per-cycle raw event log so a user whose Makefile or build script tries to read a sandboxed path can diagnose the failure without parsing JSON.
-
-> **Known drift:** the orchestrator does not yet write `<runDir>/violations/<cycle>.jsonl`. `evolving sandbox-violations` reads that path correctly but reports "no violations recorded" until the writer lands. Tracked under `wiki/status.md` "Known drift".
 
 ## Backend independence
 

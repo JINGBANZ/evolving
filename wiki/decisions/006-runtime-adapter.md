@@ -9,7 +9,7 @@
 The v1 backend for `AgentRuntime` ([specification.md §2](../specification.md#2-agent-runtime-interface)) shells out to the Claude Code CLI. Claude Code ships built-in tools — `Read`, `Edit`, `Write`, `Bash`, `Grep`, `Glob`, `Agent` — whose behavior conflicts with the Tool Layer Contract in [specification.md §3](../specification.md#3-tool-permissions-per-agent) in several load-bearing places:
 
 - **Bash** truncates output at ~30k characters and discards the tail. §3's `runCommand` requires head + marker + spill-to-temp-file so the agent can re-read the tail when it matters. §3 explicitly forbids blind head+tail truncation.
-- **Bash** permissions use wildcard patterns (e.g., `Bash(npm run *)`). §3 requires exact-match against `allowedCommands` and unconditional rejection of compound commands, regardless of allowlist.
+- **Bash** spawns outside the per-cycle [`SandboxManager`](../sandbox.md), which is where filesystem and network policy is enforced (bwrap on Linux/WSL2, sandbox-exec on macOS). §3 requires every spawn to flow through ASRT so the worktree partition + credential-deny set apply uniformly.
 - **Grep** / **Glob** surface no `wasTruncated` signal. §3's `searchFiles` / `listFiles` require it so the agent can refine a query when truncated.
 - **Read** applies a 2000-line default cap and surfaces no signal about it. §3's `readFile` pages explicitly: every response includes a `lines X-Y of Z` header so any truncation is addressable — a default `limit` is allowed for ergonomics, but the agent always knows whether it reached EOF.
 - **Edit** / **Write** can be restricted by `permissions.deny`, but `cat > file` inside Bash bypasses those rules. §10 layer-1 framework-disallowed invariants need to live inside the tool body itself, not in editable config.
@@ -23,7 +23,7 @@ The `claude-cli` backend disables every Claude Code built-in tool and exposes th
 ## Alternatives considered
 
 - **Use Claude Code's built-ins as-is and relax the spec.** Rejected: the Tool Layer Contract is load-bearing for safety — spill-to-file guards against mid-diff truncation; exact-match + compound rejection guards against shell injection; framework-disallowed writes guard `.git/`. Softening those to match Claude Code's defaults weakens the system.
-- **Layer `permissions.deny` rules to approximate the spec without disabling built-ins.** Rejected: Bash leaks through `cat > file` / `cp` / `mv`, and the spec's exact-match requirement does not translate to wildcard permissions. The approximation leaks at exactly the places the invariants matter most.
+- **Layer `permissions.deny` rules to approximate the spec without disabling built-ins.** Rejected: Bash spawns outside ASRT, so `cat > file` / `cp` / `mv` bypass the OS-level worktree partition and credential-deny set entirely. The approximation leaks at exactly the places the invariants matter most.
 - **Reuse one long-lived Claude Code session across all three phases, via subagent dispatch with per-subagent `tools` palettes.** Saves per-cycle boot overhead (community reports ~50k tokens per subprocess boot). Couples the phases' invariants — tool palettes, system prompts, permissions — through Claude Code's subagent model instead of through explicit `AgentRuntime.run()` arguments, so the orchestrator can no longer specify a phase entirely at its call site. Deferred as an internal optimization of the `claude-cli` adapter; revisit if subscription rate limits or observed token economics force it.
 
 ## Consequences

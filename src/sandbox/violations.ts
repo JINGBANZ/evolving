@@ -2,10 +2,10 @@
  * Pure summarizer: collapses a list of project-internal {@link ViolationEvent}s
  * into the {@link ViolationSummary} shape consumed by cycle log entries.
  *
- * Note: ASRT (`@anthropic-ai/sandbox-runtime`) emits raw `SandboxViolationEvent`
- * objects (`{ line, command?, encodedCommand?, timestamp }`). Parsing those into
- * the structured shape here is a separate concern handled by the integration
- * layer; this module is intentionally upstream-agnostic.
+ * ASRT (`@anthropic-ai/sandbox-runtime`) emits raw `SandboxViolationEvent`
+ * objects (`{ line, command?, encodedCommand?, timestamp }`). The orchestrator
+ * (`runCycle`'s `resolveViolations`) parses those into the structured shape
+ * here via {@link parseAsrtEvent} and then calls {@link summarizeViolations}.
  *
  * Display rules (per spec §10):
  *   - Paths under `homePath` whose first segment matches a credential root
@@ -28,6 +28,88 @@ export interface ViolationEvent {
   ts: string;
   argv?: string[];
   pid?: number;
+}
+
+export interface AsrtRawEvent {
+  line: string;
+  command?: string;
+  encodedCommand?: string;
+  timestamp: Date | string;
+}
+
+/**
+ * Parse one raw ASRT violation event into the project's `ViolationEvent`
+ * shape. macOS sandbox-exec lines look like
+ *
+ *   `<process>(pid) deny(N) <action> <path-or-resource>`
+ *
+ * (after ASRT strips the leading `Sandbox: ` prefix). Linux bwrap deny
+ * messages are less structured — they're stderr from bwrap with a path
+ * embedded somewhere. We look for the first absolute-path or hostname-
+ * shaped token in the line; if none exists, the entire line becomes the
+ * `path` field so the cycle log still surfaces the offender even when
+ * the parser can't extract a structured target. No throws; this is a
+ * best-effort heuristic over a documented-but-loose upstream format.
+ */
+export function parseAsrtEvent(raw: AsrtRawEvent): ViolationEvent {
+  const line = raw.line.trim();
+  const ts = raw.timestamp instanceof Date ? raw.timestamp.toISOString() : String(raw.timestamp);
+  const category = categorizeFromLine(line);
+  const path = extractPath(line, category);
+  // The syscall slot carries the macOS action keyword when present (e.g.
+  // `file-read-data`), or the sniffed category otherwise — readers cluster
+  // on `crashReason` / `category`, so this is informational.
+  const syscall = extractAction(line) ?? category;
+  const event: ViolationEvent = { syscall, path, category, ts };
+  if (raw.command) {
+    event.argv = [raw.command];
+  }
+  return event;
+}
+
+function categorizeFromLine(line: string): ViolationEvent["category"] {
+  const l = line.toLowerCase();
+  if (
+    l.includes("network") ||
+    l.includes("inet") ||
+    l.includes("connect") ||
+    l.includes("remote tcp") ||
+    l.includes("remote udp")
+  ) {
+    return "network";
+  }
+  if (l.includes("exec") || l.includes("process-exec")) return "exec";
+  if (l.includes("write") || l.includes("create") || l.includes("unlink") || l.includes("delete")) {
+    return "write";
+  }
+  if (l.includes("read") || l.includes("open") || l.includes("stat")) return "read";
+  return "other";
+}
+
+function extractAction(line: string): string | undefined {
+  const m = line.match(
+    /\b(file-(?:read|write|create|delete|ioctl)[-\w]*|process-exec\*?|network-(?:outbound|bind|inbound)\*?|mach-lookup|ipc-posix-shm\*?)\b/,
+  );
+  return m?.[1];
+}
+
+function extractPath(line: string, category: ViolationEvent["category"]): string {
+  // Network events frequently carry a `remote tcp "host:port"` or
+  // `remote udp "host:port"` token; surface the host in that case.
+  if (category === "network") {
+    const remote = line.match(/remote\s+(?:tcp|udp)\s+"?([^":\s]+)/);
+    if (remote?.[1]) return remote[1];
+  }
+  // First absolute-path token wins. Strip surrounding quotes/parens that
+  // sandbox-exec emits around `(allow file-write* (subpath "/path"))`-shaped
+  // detail lines.
+  const abs = line.match(/(?:^|[\s("])(\/[^\s")]+)/);
+  if (abs?.[1]) return abs[1];
+  // Last-ditch fallback: pass the whole line through as the path. The
+  // summarizer will treat it as an opaque key — sibling lines collapse on
+  // exact match, which is still useful for grouping high-frequency
+  // failures.
+  return line;
 }
 
 const COLLAPSE_ROOTS = [".ssh", ".aws", ".config/gh"];

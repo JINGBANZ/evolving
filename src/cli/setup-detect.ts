@@ -160,10 +160,13 @@ const ECOSYSTEMS: EcosystemDef[] = [
   },
   {
     name: "rust",
-    markers: ["Cargo.lock"],
-    build: () => ({
+    // Prefer `Cargo.lock` when present (binary crates / committed lockfile);
+    // fall back to `Cargo.toml` for library crates that don't commit a
+    // lockfile per spec §3.1.
+    markers: ["Cargo.lock", "Cargo.toml"],
+    build: (root) => ({
       command: "cargo fetch",
-      markerFile: "Cargo.lock",
+      markerFile: existsSync(join(root, "Cargo.lock")) ? "Cargo.lock" : "Cargo.toml",
       installedSentinel: "target",
     }),
   },

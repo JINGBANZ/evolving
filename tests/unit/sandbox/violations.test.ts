@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ViolationEvent } from "../../../src/sandbox/violations.js";
-import { summarizeViolations } from "../../../src/sandbox/violations.js";
+import { parseAsrtEvent, summarizeViolations } from "../../../src/sandbox/violations.js";
 import { violationSummary } from "../../../src/schema/log-entry.js";
 
 const ev = (
@@ -139,5 +139,77 @@ describe("summarizeViolations", () => {
     ];
     const s = summarizeViolations(events, { homePath: "/Users/x" });
     expect(() => violationSummary.parse(s)).not.toThrow();
+  });
+});
+
+describe("parseAsrtEvent", () => {
+  const ts = new Date("2026-05-01T12:34:56.000Z");
+
+  test("extracts the path from a macOS sandbox-exec file-read-data line", () => {
+    const e = parseAsrtEvent({
+      line: "zsh(123) deny(1) file-read-data /etc/passwd",
+      timestamp: ts,
+    });
+    expect(e.path).toBe("/etc/passwd");
+    expect(e.category).toBe("read");
+    expect(e.syscall).toBe("file-read-data");
+    expect(e.ts).toBe("2026-05-01T12:34:56.000Z");
+  });
+
+  test("write actions categorize as write", () => {
+    const e = parseAsrtEvent({
+      line: "cat(7) deny(1) file-write-create /usr/local/bin/foo",
+      timestamp: ts,
+    });
+    expect(e.category).toBe("write");
+    expect(e.path).toBe("/usr/local/bin/foo");
+  });
+
+  test("process-exec maps to exec category", () => {
+    const e = parseAsrtEvent({ line: "sh(8) deny(1) process-exec /bin/true", timestamp: ts });
+    expect(e.category).toBe("exec");
+    expect(e.path).toBe("/bin/true");
+  });
+
+  test("network-outbound extracts the remote host", () => {
+    const e = parseAsrtEvent({
+      line: 'curl(9) deny(1) network-outbound (remote tcp "evil.example.com:443")',
+      timestamp: ts,
+    });
+    expect(e.category).toBe("network");
+    expect(e.path).toBe("evil.example.com");
+  });
+
+  test("string timestamps pass through unchanged", () => {
+    const e = parseAsrtEvent({ line: "x deny file-read-data /a", timestamp: "raw-string" });
+    expect(e.ts).toBe("raw-string");
+  });
+
+  test("attaches command as the argv[0] surface for downstream readers", () => {
+    const e = parseAsrtEvent({
+      line: "sh deny file-read-data /etc/passwd",
+      command: "cat /etc/passwd",
+      timestamp: ts,
+    });
+    expect(e.argv).toEqual(["cat /etc/passwd"]);
+  });
+
+  test("opaque lines with no extractable path use the entire line as the path", () => {
+    const e = parseAsrtEvent({
+      line: "completely-opaque deny event with no path",
+      timestamp: ts,
+    });
+    expect(e.path).toBe("completely-opaque deny event with no path");
+    expect(e.category).toBe("other");
+    expect(e.syscall).toBe("other");
+  });
+
+  test("handles paths embedded inside parentheses or quotes", () => {
+    const e = parseAsrtEvent({
+      line: '(deny file-read-data (subpath "/private/etc/ssh"))',
+      timestamp: ts,
+    });
+    expect(e.path).toBe("/private/etc/ssh");
+    expect(e.category).toBe("read");
   });
 });

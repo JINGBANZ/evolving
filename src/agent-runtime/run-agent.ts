@@ -68,9 +68,8 @@ export interface RunAgentBase {
   preamble: PreambleContext;
   /**
    * Sandbox the Worker's `runCommand` routes through. Threaded through to
-   * `buildToolset` for the worker role. Optional during the strangler
-   * migration (Tasks 18–20); the legacy validate-command path inside
-   * `runCommand` covers test call sites that haven't migrated yet.
+   * `buildToolset` for the worker role; required when the role is
+   * `worker`, ignored for read-only roles.
    */
   sandbox?: SandboxManager;
 }

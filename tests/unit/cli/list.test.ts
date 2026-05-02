@@ -103,7 +103,7 @@ describe("listCommand", () => {
       const paths = resolveRunPaths(repo, runId);
       mkdirSync(paths.runDir, { recursive: true });
       // Live lock referencing our own PID.
-      const lock = { pid: process.pid, startedAt: "2026-01-01T00:00:00Z", tag: runId };
+      const lock = { pid: process.pid, startedAt: "2026-01-01T00:00:00Z", runId };
       writeFileSync(paths.lockFile, `${JSON.stringify(lock)}\n`);
 
       const { io, lines } = captureIO();
@@ -144,7 +144,7 @@ describe("listCommand", () => {
       const pathsA = resolveRunPaths(repo, runA);
       mkdirSync(pathsA.runDir, { recursive: true });
       writeFileSync(pathsA.labelFile, "perf\n");
-      const lockA = { pid: process.pid, startedAt: "2026-01-01T00:00:00Z", tag: runA };
+      const lockA = { pid: process.pid, startedAt: "2026-01-01T00:00:00Z", runId: runA };
       writeFileSync(pathsA.lockFile, `${JSON.stringify(lockA)}\n`);
       writeLog(pathsA.logFile, [keepEntry(1, "first"), keepEntry(2, "second", 3)]);
 
@@ -155,7 +155,7 @@ describe("listCommand", () => {
       await addWorktree({ repoRoot: repo, runId: runB, baseBranch: "main" });
       const pathsB = resolveRunPaths(repo, runB);
       mkdirSync(pathsB.runDir, { recursive: true });
-      const lockB = { pid: 2_147_483_646, startedAt: "2026-01-01T00:00:00Z", tag: runB };
+      const lockB = { pid: 2_147_483_646, startedAt: "2026-01-01T00:00:00Z", runId: runB };
       writeFileSync(pathsB.lockFile, `${JSON.stringify(lockB)}\n`);
 
       const { io, lines } = captureIO();
@@ -183,7 +183,7 @@ describe("listCommand", () => {
       const runId = "5ta1e000";
       const paths = resolveRunPaths(repo, runId);
       mkdirSync(paths.runDir, { recursive: true });
-      const stale = { pid: 2_147_483_646, startedAt: "2026-01-01T00:00:00Z", tag: runId };
+      const stale = { pid: 2_147_483_646, startedAt: "2026-01-01T00:00:00Z", runId };
       writeFileSync(paths.lockFile, `${JSON.stringify(stale)}\n`);
 
       const { io, lines } = captureIO();

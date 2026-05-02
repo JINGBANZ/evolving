@@ -129,8 +129,7 @@ export type InitCommandExit =
   | { kind: "reftable-not-supported"; reason: string }
   | { kind: "multi-ecosystem"; reason: string; detected: string[] }
   | { kind: "setup-failed"; reason: string }
-  | { kind: "windows-native"; reason: string }
-  | { kind: "config-already-exists"; reason: string };
+  | { kind: "windows-native"; reason: string };
 
 /**
  * Per-backend init descriptor. Adding a new backend requires:
@@ -231,17 +230,16 @@ function buildConfig(args: { goal: string; runtime: Config["runtime"]; setup?: S
 const GITIGNORE_BLOCK = [
   "# evolving",
   ".env",
-  "evolving.log.jsonl",
-  ".evolving/lock",
-  ".evolving/retrospectives/",
   ".evolving/runs/",
   ".evolving/worktrees/",
-  ".evolving/*/lock",
-  ".evolving/*/evolving.log.jsonl",
-  ".evolving/*/retrospectives/",
+  ".evolving/retrospectives/",
 ];
 
+type RollbackKind = "rmRunDir" | "releaseLock" | "removeWorktree";
+
 interface RollbackStep {
+  /** Structured tag — used to drop a specific step on success. */
+  kind: RollbackKind;
   /** One-line description for diagnostics. */
   label: string;
   /** Cleanup action; errors are swallowed so rollback never aborts itself. */
@@ -362,6 +360,7 @@ export async function initCommand(
   }
   const runDirCreated = paths.runDir;
   rollback.push({
+    kind: "rmRunDir",
     label: `rm -rf ${runDirCreated}`,
     run: () => rmSync(runDirCreated, { recursive: true, force: true }),
   });
@@ -371,7 +370,7 @@ export async function initCommand(
     await acquireLock(paths.lockFile, {
       pid: process.pid,
       startedAt: new Date().toISOString(),
-      tag: runId,
+      runId,
     });
   } catch (err) {
     await runRollback(rollback);
@@ -380,6 +379,7 @@ export async function initCommand(
     return { kind: "git-error", reason };
   }
   rollback.push({
+    kind: "releaseLock",
     label: `release lock ${paths.lockFile}`,
     run: () => releaseLock(paths.lockFile),
   });
@@ -396,6 +396,7 @@ export async function initCommand(
     return { kind: "git-error", reason };
   }
   rollback.push({
+    kind: "removeWorktree",
     label: `git worktree remove ${worktreeRoot}`,
     run: () => removeWorktree({ repoRoot: opts.cwd, runId }),
   });
@@ -499,13 +500,12 @@ export async function initCommand(
   // 13. Release lock on the way out — we did not cd into the worktree;
   // the lock guards init-time install, not the run-time pipeline.
   await releaseLock(paths.lockFile);
-  // Pop the lock-release rollback step now that we've released cleanly:
-  // a later failure should not try to release an already-released lock,
-  // and the cleanup-on-success path doesn't need it.
-  rollback.splice(
-    rollback.findIndex((s) => s.label.startsWith("release lock")),
-    1,
-  );
+  // Drop the lock-release rollback step now that we've released cleanly.
+  // Use the structured `kind` tag rather than a label substring so a typo
+  // in the label can't silently cause `splice(-1, 1)` to delete the wrong
+  // step (which would re-trigger run-dir cleanup on a later no-op).
+  const lockIdx = rollback.findIndex((s) => s.kind === "releaseLock");
+  if (lockIdx >= 0) rollback.splice(lockIdx, 1);
 
   io.print(`runId: ${runId}`);
   io.print(`worktree: ${worktreeRoot}`);

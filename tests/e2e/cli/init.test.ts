@@ -348,7 +348,7 @@ describe("initCommand", () => {
       runSync(cwd, "mkdir", ["-p", runDir]);
       writeFileSync(
         join(runDir, "lock"),
-        `${JSON.stringify({ pid: process.pid, startedAt: "x", tag: "lockheld" })}\n`,
+        `${JSON.stringify({ pid: process.pid, startedAt: "x", runId: "lockheld" })}\n`,
       );
 
       const r = await initCommand(
@@ -563,7 +563,7 @@ describe("initCommand", () => {
         io,
       );
       const gitignore = readFileSync(join(cwd, ".gitignore"), "utf8");
-      const hits = gitignore.split("\n").filter((l) => l.trim() === "evolving.log.jsonl");
+      const hits = gitignore.split("\n").filter((l) => l.trim() === ".evolving/runs/");
       expect(hits).toHaveLength(1);
     });
   });

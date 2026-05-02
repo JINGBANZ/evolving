@@ -1,6 +1,6 @@
 /**
  * Lockfile primitives. Per spec §9, only one evolving process runs per
- * tag at a time. The orchestrator calls `acquireLock` on startup and
+ * run at a time. The orchestrator calls `acquireLock` on startup and
  * `releaseLock` on exit; signal handlers (SIGINT/SIGTERM) hook into the
  * release path so a Ctrl-C never leaves a stale lock behind.
  *
@@ -17,7 +17,7 @@
  * TOCTTOU note for stale replacement: between `readLock` + `isPidAlive`
  * and the replacement `writeFile`, a third process could write the lock
  * with its own live PID. We deliberately do NOT add fcntl locking here.
- * Under spec §9's "one process per tag" invariant, the only candidate
+ * Under spec §9's "one process per run" invariant, the only candidate
  * racer is *another acquirer of the same dead lock* — they reach the
  * same conclusion and overwrite with their own valid PID. Whichever
  * write lands second wins; the next acquireLock will see that live PID
@@ -32,7 +32,8 @@ import { dirname } from "node:path";
 export interface LockData {
   pid: number;
   startedAt: string;
-  tag: string;
+  /** The opaque 8-hex run identifier this lock guards. */
+  runId: string;
 }
 
 export interface AcquireResult {
@@ -46,7 +47,7 @@ export class LockHeldError extends Error {
     public readonly heldBy: LockData,
   ) {
     super(
-      `lockfile ${lockPath} held by live PID ${heldBy.pid} (tag '${heldBy.tag}', started ${heldBy.startedAt})`,
+      `lockfile ${lockPath} held by live PID ${heldBy.pid} (run '${heldBy.runId}', started ${heldBy.startedAt})`,
     );
     this.name = "LockHeldError";
   }
@@ -105,7 +106,7 @@ export async function readLock(lockPath: string): Promise<LockData | null> {
       parsed !== null &&
       typeof parsed.pid === "number" &&
       typeof parsed.startedAt === "string" &&
-      typeof parsed.tag === "string"
+      typeof parsed.runId === "string"
     ) {
       return parsed as LockData;
     }

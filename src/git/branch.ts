@@ -1,6 +1,6 @@
 /**
  * Branch-safety primitives. The orchestrator uses these to enforce
- * spec §8's branch-safety rule: only operate on `evolving/<tag>`,
+ * spec §8's branch-safety rule: only operate on `evolving/<runId>`,
  * never on the user's main branch, and refuse to start with a dirty
  * working tree.
  *

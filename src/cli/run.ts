@@ -32,6 +32,7 @@ import { type AgentRuntime, runtimeFromConfig } from "../agent-runtime/runtime.j
 import type { AgentRole } from "../agent-runtime/toolset.js";
 import { isCleanWorkingTree, verifyOnBranch } from "../git/branch.js";
 import { getCurrentCommitHash, resetToCommit } from "../git/checkpoint.js";
+import { scrubBareRepoPlants } from "../git/worktree.js";
 import { runCycle } from "../orchestrator/run-cycle.js";
 import { loadConfig } from "../persistence/config-loader.js";
 import { loadHistory } from "../persistence/load-history.js";
@@ -109,6 +110,7 @@ interface Layout {
   promptsDir: string;
   worktreeRoot: string;
   lastInstall: string;
+  violationsDir: string;
   retrospectorReadGlobs: readonly string[];
 }
 
@@ -144,6 +146,7 @@ function runLayout(cwd: string, runId: string): Layout {
     promptsDir: paths.promptsDir,
     worktreeRoot: paths.worktreeDir,
     lastInstall: paths.lastInstall,
+    violationsDir: paths.violationsDir,
     // Retrospector reads from the shared `.evolving/prompts/` dir under
     // the run-path layout — prompts are run-independent (spec §11).
     retrospectorReadGlobs: [".evolving/prompts/*.md"],
@@ -172,7 +175,15 @@ export async function runCommand(
   // The cycle operates inside the per-run worktree.
   const cycleCwd = layout.worktreeRoot;
 
-  // Pre-flight: branch + clean tree per spec §8.
+  // Pre-flight: branch + clean tree per spec §8. Scrub bare-repo plants
+  // first — spec §6 (S-R3-3) requires the scrub before every orchestrator-
+  // side git invocation, and `verifyOnBranch` / `isCleanWorkingTree` are
+  // both git invocations that would otherwise reinterpret a planted layout.
+  try {
+    await scrubBareRepoPlants(layout.worktreeRoot, layout.runId);
+  } catch (err) {
+    return { kind: "branch-error", reason: (err as Error).message };
+  }
   try {
     await verifyOnBranch(cycleCwd, layout.branch);
   } catch (err) {
@@ -197,7 +208,7 @@ export async function runCommand(
   const lockData: LockData = {
     pid: process.pid,
     startedAt: new Date().toISOString(),
-    tag: layout.runId,
+    runId: layout.runId,
   };
   let acquireResult: { warningOnStale: string | null };
   try {
@@ -215,6 +226,7 @@ export async function runCommand(
   // initialize it *before* the loop opens and refresh it at the top of
   // every iteration so a signal fired during `loadHistory` (between
   // iterations) still has a valid hash to reset to.
+  await scrubBareRepoPlants(layout.worktreeRoot, layout.runId);
   let currentCheckpoint = await getCurrentCommitHash(cycleCwd);
   let interrupted = false;
   let signalFiring = false;
@@ -228,6 +240,9 @@ export async function runCommand(
       interrupted = true;
       io.print(`received ${signal}; resetting and releasing lock`);
       try {
+        // Scrub before the reset — a plant dropped during the active phase
+        // would otherwise be reinterpreted by `git reset --hard`.
+        await scrubBareRepoPlants(layout.worktreeRoot, layout.runId);
         await resetToCommit(cycleCwd, currentCheckpoint);
       } catch (err) {
         io.print(`reset failed: ${(err as Error).message}`);
@@ -271,6 +286,11 @@ export async function runCommand(
       }
       const cycleNumber = (history[history.length - 1]?.cycle ?? 0) + 1;
 
+      // Spec §6 (S-R3-3): scrub before every orchestrator-side git
+      // invocation, including the per-iteration checkpoint capture.
+      // runCycle's own preflight scrub fires inside `runCycle`, but it
+      // runs *after* this `getCurrentCommitHash`.
+      await scrubBareRepoPlants(layout.worktreeRoot, layout.runId);
       currentCheckpoint = await getCurrentCommitHash(cycleCwd);
 
       const entry = await runCycle({
@@ -285,6 +305,7 @@ export async function runCommand(
         runId: layout.runId,
         worktreeRoot: layout.worktreeRoot,
         lastInstallStamp: layout.lastInstall,
+        violationsDir: layout.violationsDir,
         onMetricResult: (phase, event) => {
           // Skip the success and the skipped-by-sampling cases — both are
           // expected. Surface anything that signals a misconfigured metric so

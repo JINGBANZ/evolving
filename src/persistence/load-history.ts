@@ -8,8 +8,9 @@
  * log shouldn't halt all future cycles. The skip count is returned so
  * the caller can surface "ignored N malformed lines" in a startup log.
  *
- * Missing file is **not** an error — it's the first-run case (or a
- * fresh `--tag`). Returns an empty list with `malformedSkipped: 0`.
+ * Missing file is **not** an error — it's the first-run case (a freshly
+ * provisioned run with no cycles yet). Returns an empty list with
+ * `malformedSkipped: 0`.
  */
 
 import { readFile } from "node:fs/promises";
