@@ -178,6 +178,32 @@ async function withCycleRepo(setup: RepoSetup, fn: (cwd: string) => Promise<void
     runSync(cwd, "git", ["add", "README.md"]);
     runSync(cwd, "git", ["commit", "-q", "-m", "seed"]);
 
+    // The sandbox profile bind-mounts `<userGit>/worktrees/<runId>/{HEAD,…}`
+    // and `<userGit>/refs/heads/evolving/<runId>` as RW carve-outs out of an
+    // otherwise read-only `.git`. In production those paths are created by
+    // `git worktree add`; here cwd is a plain `git init` repo, so we
+    // pre-create the skeleton bwrap needs as bind-mount targets — without
+    // it, bwrap fails with `Can't mkdir … : Read-only file system` on the
+    // first cycle's bwrap setup. Cover the cycle-numbers all tests use
+    // (1 single-cycle, 1–3 multi-cycle).
+    for (const n of [1, 2, 3]) {
+      const wt = join(cwd, ".git", "worktrees", `cycle-${n}`);
+      mkdirSync(wt, { recursive: true });
+      for (const f of [
+        "HEAD",
+        "index",
+        "ORIG_HEAD",
+        "FETCH_HEAD",
+        "MERGE_HEAD",
+        "MERGE_MSG",
+        "COMMIT_EDITMSG",
+      ]) {
+        writeFileSync(join(wt, f), "");
+      }
+      mkdirSync(join(wt, "logs"), { recursive: true });
+    }
+    mkdirSync(join(cwd, ".git", "refs", "heads", "evolving"), { recursive: true });
+
     const testScript =
       setup.testScript ??
       `#!/bin/sh
@@ -240,9 +266,6 @@ describe("runCycle — happy path", () => {
         cwd,
         encoding: "utf8",
       }).stdout.trim();
-      if (result.status !== "idle") {
-        console.log("DIAG idle-test crash result:", JSON.stringify(result, null, 2));
-      }
       expect(result.status).toBe("idle");
       expect(after).toBe(before);
       if (result.status === "idle") {
