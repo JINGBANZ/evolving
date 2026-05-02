@@ -67,6 +67,16 @@ describe("buildSandboxProfile", () => {
       expect(deny).toContain(p);
     }
   });
+  test("fsRead.allow contains no ancestor of any deny entry (macOS Seatbelt last-match-wins regression)", () => {
+    const p = buildSandboxProfile(inputs);
+    for (const allowPath of p.fsRead.allow) {
+      for (const denyPath of p.fsRead.deny) {
+        const allowSep = allowPath === "/" ? "/" : `${allowPath}/`;
+        const ancestors = denyPath === allowPath || denyPath.startsWith(allowSep);
+        expect(ancestors).toBe(false);
+      }
+    }
+  });
   test("network: 'deny' produces no-network profile", () => {
     expect(buildSandboxProfile({ ...inputs, network: "deny" }).network.mode).toBe("deny");
   });

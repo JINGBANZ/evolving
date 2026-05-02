@@ -168,8 +168,8 @@ describe("sandbox manager — real subprocess integration", () => {
     "symlink canonicalization (S-R4-5): symlink inside worktree pointing outside is canonicalized",
     async () => {
       // Create a symlink inside the (writable) worktree pointing at a path
-      // outside the allow set. /etc is reachable via the broad fsRead.allow:["/", ...],
-      // so we point at a credential path under HOME which IS in fsRead.deny.
+      // that is in fsRead.deny (a credential root under HOME). The sandbox
+      // must canonicalize the symlink and apply the deny on the target.
       const homePath = process.env.HOME ?? "/tmp";
       const target = join(homePath, ".ssh", "id_rsa");
       const link = join(worktreeRoot, "outside.link");

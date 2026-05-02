@@ -35,13 +35,12 @@ The profile is built by [`src/sandbox/profile.ts`](../src/sandbox/profile.ts) (`
 
 ### Filesystem read
 
-**Allow:**
-- `/` — read-only access to the system (so binaries can run, libs can load, `/etc/resolv.conf` is reachable for DNS).
-- `<userRepoRoot>` — read-only access to the user's repo (so git operations resolve refs, the agent can read sibling files for context).
-- `<worktreeRoot>` — read-write access to the run's worktree (the agent's `cwd`).
-- `<worktreeRoot>/.home` — read-write; the rewritten `$HOME` (see Environment).
+The model is **default-allow with deny carve-outs**: the agent reads everything required for binaries to run (`/usr/bin`, `/lib`, `/etc/resolv.conf`, the user's repo, the worktree) without an explicit allow list, and the deny list excises credential subtrees from that default. ASRT's `allowRead` is reserved for re-allowing within a denied region — it is intentionally empty here, since nothing the agent legitimately reads sits inside the credential roots. (A broad re-allow like `/` would be a security regression on macOS Seatbelt, which uses last-match-wins ordering and would un-do every deny — the unit test in `tests/unit/sandbox/profile.test.ts` ("fsRead.allow contains no ancestor of any deny entry") guards against that mistake.)
 
-**Deny** (under `<userHome>`):
+**Read-write** (separate from this section — see Filesystem write):
+- `<worktreeRoot>` (the agent's `cwd`) and `<worktreeRoot>/.home` (the rewritten `$HOME`).
+
+**Read-deny** (under `<userHome>`):
 - `~/.ssh/`
 - `~/.aws/`
 - `~/.config/gh/`
@@ -50,7 +49,7 @@ The profile is built by [`src/sandbox/profile.ts`](../src/sandbox/profile.ts) (`
 - `~/.npmrc`
 - `~/.docker/config.json`
 
-> **Known drift (macOS):** the `sandbox-exec` profile we generate does not currently enforce `fsRead.deny` on credential roots — reads of `~/.ssh/id_rsa` from inside the sandbox return file content. Symlink canonicalization (S-R4-5) is also unenforced. Tripwire integration tests at `tests/integration/sandbox/sandbox-spawn.test.ts` fail under `EVOLVING_E2E=1` on macOS. Likely root cause: profile-to-ASRT translation in `src/sandbox/manager.ts`'s `profileToAsrtConfig`. macOS users should treat credential deny as best-effort until this is fixed; the worktree partition still confines mutations regardless.
+Symlink canonicalization (S-R4-5) is enforced by the underlying sandbox: bwrap operates on bind mounts (the kernel resolves the symlink to the canonical inode before the access check), and Seatbelt's `(deny file-read* (subpath ...))` matches against the canonical path. A symlink inside the worktree pointing at a denied target is therefore denied at the target, not at the symlink — verified by the integration tripwire `tests/integration/sandbox/sandbox-spawn.test.ts` ("symlink canonicalization (S-R4-5)").
 
 ### Filesystem write
 
@@ -132,7 +131,6 @@ Orchestrator-owned spawns (the test runner, metric runners, the setup command at
 - **ASRT pre-1.0 stability.** Currently `0.0.49` under the `anthropic-experimental` namespace. We pin to a specific version, manually audit upgrade diffs, and hold our own Zod schema for the policy we feed in (so a breaking config change surfaces as a Zod error at our build time, not a silent runtime escape). Same package Claude Code ships in production; volatility is bounded. See [decisions/017](./decisions/017-asrt-process-sandbox.md).
 - **Sandbox bypasses are real.** Codex CLI hit GHSA-w5fx-fh39-j5rw at v0.38.0 — a real sandbox-bypass CVE. Sandboxes are defense-in-depth, not perfect.
 - **Linux corp distros disable unprivileged user namespaces.** Preflight refuses with a clear message; no silent fallback.
-- **macOS credential-deny gap.** See "Filesystem read" above. Tracked drift; the worktree partition still confines mutations.
 
 ## Cross-references
 

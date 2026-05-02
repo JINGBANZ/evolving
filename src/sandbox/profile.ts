@@ -57,8 +57,15 @@ export function buildSandboxProfile(i: SandboxProfileInputs): SandboxProfile {
   const perWtree = join(userGit, "worktrees", i.runId);
   const sandboxHome = join(i.worktreeRoot, ".home");
   return {
+    // ASRT's read model is default-allow-with-carve-outs: `deny` carves the
+    // credential subtrees out of an otherwise-readable root, and `allow` is
+    // strictly for *re-allowing within a denied region* — last-match-wins on
+    // macOS Seatbelt. A broad entry like "/" in the re-allow set silently
+    // un-does every deny on macOS (Seatbelt picks the latest matching rule).
+    // The agent doesn't need any re-allows: nothing it legitimately reads
+    // sits inside the credential roots.
     fsRead: {
-      allow: ["/", i.userRepoRoot, i.worktreeRoot, sandboxHome],
+      allow: [],
       deny: CREDENTIAL_PATHS.map((p) => join(i.homePath, p)),
     },
     fsWrite: {
