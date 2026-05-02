@@ -240,6 +240,9 @@ describe("runCycle — happy path", () => {
         cwd,
         encoding: "utf8",
       }).stdout.trim();
+      if (result.status !== "idle") {
+        console.log("DIAG idle-test crash result:", JSON.stringify(result, null, 2));
+      }
       expect(result.status).toBe("idle");
       expect(after).toBe(before);
       if (result.status === "idle") {
