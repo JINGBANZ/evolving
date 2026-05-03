@@ -520,4 +520,26 @@ describe("createSandboxManager", () => {
     expect(r.stdout).toBe("hi");
     expect(r.exitCode).toBe(0);
   });
+
+  test("resetSandboxRuntime delegates to AsrtSandboxManager.reset", async () => {
+    const realModule = await import("@anthropic-ai/sandbox-runtime");
+    const realSandboxManager = realModule.SandboxManager;
+    const realSchema = realModule.SandboxRuntimeConfigSchema;
+
+    const reset = mock(async () => {});
+    mock.module("@anthropic-ai/sandbox-runtime", () => ({
+      SandboxManager: { reset },
+      SandboxRuntimeConfigSchema: realSchema,
+    }));
+    try {
+      const mod = await import("../../../src/sandbox/manager.js");
+      await mod.resetSandboxRuntime();
+      expect(reset).toHaveBeenCalledTimes(1);
+    } finally {
+      mock.module("@anthropic-ai/sandbox-runtime", () => ({
+        SandboxManager: realSandboxManager,
+        SandboxRuntimeConfigSchema: realSchema,
+      }));
+    }
+  });
 });

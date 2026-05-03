@@ -43,7 +43,11 @@ import {
   resolveViolations,
   snapshotViolationBaseline,
 } from "../../../src/orchestrator/run-cycle.js";
-import { createSandboxManager, type SandboxManager } from "../../../src/sandbox/manager.js";
+import {
+  createSandboxManager,
+  resetSandboxRuntime,
+  type SandboxManager,
+} from "../../../src/sandbox/manager.js";
 import { sandboxPreflight } from "../../../src/sandbox/preflight.js";
 import { buildSandboxProfile } from "../../../src/sandbox/profile.js";
 
@@ -75,8 +79,15 @@ describe("sandbox manager — real subprocess integration", () => {
     if (!enabled) return;
   });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     if (!enabled) return;
+    // ASRT's global singleton survives across files in the same `bun test`
+    // process. Earlier tests (notably the run-cycle e2e fixture, which
+    // defaults to `network: "allow"`) install an always-allow ask-callback
+    // into the HTTP proxy filter — captured by value at proxy-startup time
+    // and not refreshed by `updateConfig`. Reset before every test so the
+    // network-deny test really sees a deny callback (i.e. no callback).
+    await resetSandboxRuntime();
     tmpRoot = mkdtempSync(join(tmpdir(), "evolving-sandbox-it-"));
     userRepoRoot = tmpRoot;
     // Real .git directory so profile-derived deny rules target real paths.

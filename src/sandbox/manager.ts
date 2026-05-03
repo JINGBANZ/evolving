@@ -68,6 +68,27 @@ export const defaultAsrtAdapter: AsrtAdapter = {
   getSandboxViolationStore: () => AsrtSandboxManager.getSandboxViolationStore(),
 };
 
+/**
+ * Tear down ASRT's global singleton — kills the network bridge processes,
+ * stops the log monitor, clears mount-point cleanup state, and (most
+ * importantly for tests) wipes the in-memory `sandboxAskCallback` that the
+ * HTTP proxy filter closed over at startup time. After this, the next
+ * `createSandboxManager().spawn()` re-initializes ASRT from scratch with
+ * the new manager's profile and ask-callback.
+ *
+ * Call this between test cases that exercise different `network` modes in
+ * the same Node process — without it, the first test's callback leaks
+ * into every subsequent test (per the ASRT comment at
+ * `sandbox-manager.js:580`: "the proxy servers capture parentProxy by
+ * value at creation, so changes here take effect only on re-initialize").
+ *
+ * Production CLIs (`evolving init`, `evolving run`) don't need this — each
+ * invocation is its own process and gets a fresh singleton.
+ */
+export async function resetSandboxRuntime(): Promise<void> {
+  await AsrtSandboxManager.reset();
+}
+
 export const defaultSpawnFn: SpawnFn = async (cmd, { cwd, env, signal }) => {
   const proc = Bun.spawn(["/bin/sh", "-c", cmd], {
     cwd,
