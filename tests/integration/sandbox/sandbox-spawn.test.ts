@@ -28,7 +28,15 @@
 
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { execSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -84,6 +92,33 @@ describe("sandbox manager — real subprocess integration", () => {
     if (process.platform === "darwin") {
       mkdirSync(join(worktreeRoot, ".tmp"), { recursive: true });
     }
+
+    // bwrap binds `<userGit>/worktrees/<runId>/{HEAD,…}` and
+    // `<userGit>/refs/heads/evolving/<runId>` as RW carve-outs out of an
+    // otherwise read-only `.git`. Production code creates these via
+    // `git worktree add`; this test fixture is a plain `git init`, so we
+    // pre-create the skeleton (and the per-worktree deny carve-outs:
+    // config.worktree, commondir, gitdir) bwrap needs as bind-mount
+    // targets — matching the run-cycle fixture in
+    // tests/e2e/orchestrator/run-cycle.test.ts (commits d524be2/c7cd658).
+    const wt = join(userRepoRoot, ".git", "worktrees", runId);
+    mkdirSync(wt, { recursive: true });
+    for (const f of [
+      "HEAD",
+      "index",
+      "ORIG_HEAD",
+      "FETCH_HEAD",
+      "MERGE_HEAD",
+      "MERGE_MSG",
+      "COMMIT_EDITMSG",
+      "config.worktree",
+      "commondir",
+      "gitdir",
+    ]) {
+      writeFileSync(join(wt, f), "");
+    }
+    mkdirSync(join(wt, "logs"), { recursive: true });
+    mkdirSync(join(userRepoRoot, ".git", "refs", "heads", "evolving"), { recursive: true });
 
     const profile = buildSandboxProfile({
       userRepoRoot,
@@ -204,18 +239,21 @@ describe("sandbox manager — real subprocess integration", () => {
     },
   );
 
-  test.skipIf(!enabled)(
-    "runCycle violations chain: snapshot+resolve summarizes a real ASRT denial and writes JSONL",
+  // macOS-only: ASRT records SandboxViolationEvents only via
+  // `startMacOSSandboxLogMonitor` (sandbox-manager.js:207-209). On Linux,
+  // bwrap's filesystem deny is silent — the kernel rejects the syscall but
+  // ASRT generates no event, so `getViolations()` always returns []. The
+  // orchestrator's resolveViolations correctly returns `undefined` in that
+  // case, but it can't be exercised end-to-end on Linux. Gate accordingly;
+  // the unit test in tests/unit/orchestrator/run-cycle-violations.test.ts
+  // covers the parse-then-summarize path with synthetic events on every
+  // platform.
+  test.skipIf(!enabled || process.platform !== "darwin")(
+    "runCycle violations chain: snapshot+resolve summarizes a real ASRT denial and writes JSONL (macOS)",
     async () => {
-      // End-to-end check that the orchestrator-side
-      // snapshotViolationBaseline → resolveViolations chain ingests a
-      // real `SandboxViolationStore` (not a duck-typed test fake) and
-      // produces both the in-memory `ViolationSummary` and the on-disk
-      // `<violationsDir>/<cycle>.jsonl` artifact described by spec §11.
       const violationsDir = join(tmpRoot ?? worktreeRoot, "violations");
       const baseline = snapshotViolationBaseline(manager);
 
-      // Trigger at least one denied syscall — read of a credential root.
       const homePath = process.env.HOME ?? "/tmp";
       await manager.spawn({
         command: `cat ${join(homePath, ".ssh", "id_rsa")} || true`,
@@ -225,11 +263,6 @@ describe("sandbox manager — real subprocess integration", () => {
 
       const summary = resolveViolations(manager, baseline, 0, violationsDir);
 
-      // The sandbox must have surfaced at least one event; some hosts
-      // surface more (the shell/coreutils does extra metadata reads
-      // before failing). What we assert is the orchestrator chain works
-      // against real ASRT: a non-undefined summary, total ≥ 1, and the
-      // JSONL file containing valid JSON-per-line.
       expect(summary).not.toBeUndefined();
       expect(summary?.total).toBeGreaterThan(0);
 
