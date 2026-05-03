@@ -33,6 +33,7 @@ interface Captured {
     abortSignal?: AbortSignal;
   }>;
   spawnCalls: Array<{ cmd: string; cwd: string; env: Record<string, string>; signal: AbortSignal }>;
+  updateConfigCalls: SandboxRuntimeConfig[];
 }
 
 function makeAdapter(opts?: {
@@ -49,12 +50,16 @@ function makeAdapter(opts?: {
     initAskCallbacks: [],
     wrapCalls: [],
     spawnCalls: [],
+    updateConfigCalls: [],
   };
   const store = opts?.store ?? makeStore();
   const adapter: AsrtAdapter = {
     initialize: async (c, askCallback) => {
       captured.initCalls.push(c);
       captured.initAskCallbacks.push(askCallback);
+    },
+    updateConfig: (c) => {
+      captured.updateConfigCalls.push(c);
     },
     wrapWithSandbox: opts?.wrapImpl
       ? async (cmd, binShell, customConfig, abortSignal) => {
@@ -514,5 +519,27 @@ describe("createSandboxManager", () => {
     });
     expect(r.stdout).toBe("hi");
     expect(r.exitCode).toBe(0);
+  });
+
+  test("resetSandboxRuntime delegates to AsrtSandboxManager.reset", async () => {
+    const realModule = await import("@anthropic-ai/sandbox-runtime");
+    const realSandboxManager = realModule.SandboxManager;
+    const realSchema = realModule.SandboxRuntimeConfigSchema;
+
+    const reset = mock(async () => {});
+    mock.module("@anthropic-ai/sandbox-runtime", () => ({
+      SandboxManager: { reset },
+      SandboxRuntimeConfigSchema: realSchema,
+    }));
+    try {
+      const mod = await import("../../../src/sandbox/manager.js");
+      await mod.resetSandboxRuntime();
+      expect(reset).toHaveBeenCalledTimes(1);
+    } finally {
+      mock.module("@anthropic-ai/sandbox-runtime", () => ({
+        SandboxManager: realSandboxManager,
+        SandboxRuntimeConfigSchema: realSchema,
+      }));
+    }
   });
 });

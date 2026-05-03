@@ -107,6 +107,8 @@ What ASRT covers vs. what we accept as residual risk:
 
 ## Violation surfacing
 
+> **Platform note:** ASRT only generates `SandboxViolationEvent`s on **macOS**, via `startMacOSSandboxLogMonitor` parsing the system sandbox log. On Linux, bwrap enforces filesystem deny by mounting tmpfs / `/dev/null` over denied paths — the kernel returns `ENOENT` / `EACCES` to the syscall, but ASRT records no event. `getViolations()` therefore always returns `[]` on Linux, and `CycleEntry.violations` will always be `undefined` there even when the agent attempted denied access. The deny still **fires** (the agent can't read the file); we just don't surface it as an observability artifact. The downstream readers (`evolving history`, `evolving sandbox-violations`) handle the empty state gracefully.
+
 Every blocked operation generates a `SandboxViolationEvent` from ASRT (`{ line, command?, encodedCommand?, timestamp }`). The orchestrator collects events for the cycle and runs them through [`src/sandbox/violations.ts`](../src/sandbox/violations.ts) (`summarizeViolations(events, ctx) → ViolationSummary`):
 
 - Paths under the user's `$HOME` are rewritten to `~/<rel>`.
