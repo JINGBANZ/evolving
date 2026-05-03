@@ -1,13 +1,15 @@
 /**
  * Real-sandbox subprocess integration tests.
  *
- * Skipped by default; runs only when `EVOLVING_E2E=1` is set in the
- * environment, the host is not Windows, and `sandboxPreflight()` reports
+ * Skipped by default; runs when EITHER `EVOLVING_E2E_SANDBOX=1` (the
+ * sandbox-only gate, used by CI on hosts where bwrap is available) OR
+ * `EVOLVING_E2E=1` (the broader "I have API auth, run everything" gate)
+ * is set, AND the host is not Windows, AND `sandboxPreflight()` reports
  * a usable sandbox (bwrap on Linux with unprivileged user namespaces, or
- * sandbox-exec on macOS). CI does not opt in. A developer running locally
- * on a sandbox-capable host opts in with:
+ * sandbox-exec on macOS). A developer running locally on a sandbox-
+ * capable host opts in with:
  *
- *     EVOLVING_E2E=1 bun test tests/integration/sandbox/sandbox-spawn.test.ts
+ *     EVOLVING_E2E_SANDBOX=1 bun test tests/integration/sandbox/sandbox-spawn.test.ts
  *
  * What it catches:
  *   - Drift between {@link SandboxProfile} and ASRT's actual enforcement:
@@ -29,11 +31,15 @@ import { execSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  resolveViolations,
+  snapshotViolationBaseline,
+} from "../../../src/orchestrator/run-cycle.js";
 import { createSandboxManager, type SandboxManager } from "../../../src/sandbox/manager.js";
 import { sandboxPreflight } from "../../../src/sandbox/preflight.js";
 import { buildSandboxProfile } from "../../../src/sandbox/profile.js";
 
-const optedIn = process.env.EVOLVING_E2E === "1";
+const optedIn = process.env.EVOLVING_E2E === "1" || process.env.EVOLVING_E2E_SANDBOX === "1";
 const platformOk = process.platform !== "win32";
 let preflightOk = false;
 if (optedIn && platformOk) {
@@ -195,6 +201,47 @@ describe("sandbox manager — real subprocess integration", () => {
       const successfulRead =
         result.exitCode === 0 && /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(result.stdout);
       expect(successfulRead).toBe(false);
+    },
+  );
+
+  test.skipIf(!enabled)(
+    "runCycle violations chain: snapshot+resolve summarizes a real ASRT denial and writes JSONL",
+    async () => {
+      // End-to-end check that the orchestrator-side
+      // snapshotViolationBaseline → resolveViolations chain ingests a
+      // real `SandboxViolationStore` (not a duck-typed test fake) and
+      // produces both the in-memory `ViolationSummary` and the on-disk
+      // `<violationsDir>/<cycle>.jsonl` artifact described by spec §11.
+      const violationsDir = join(tmpRoot ?? worktreeRoot, "violations");
+      const baseline = snapshotViolationBaseline(manager);
+
+      // Trigger at least one denied syscall — read of a credential root.
+      const homePath = process.env.HOME ?? "/tmp";
+      await manager.spawn({
+        command: `cat ${join(homePath, ".ssh", "id_rsa")} || true`,
+        cwd: worktreeRoot,
+        timeoutMs: 5000,
+      });
+
+      const summary = resolveViolations(manager, baseline, 0, violationsDir);
+
+      // The sandbox must have surfaced at least one event; some hosts
+      // surface more (the shell/coreutils does extra metadata reads
+      // before failing). What we assert is the orchestrator chain works
+      // against real ASRT: a non-undefined summary, total ≥ 1, and the
+      // JSONL file containing valid JSON-per-line.
+      expect(summary).not.toBeUndefined();
+      expect(summary?.total).toBeGreaterThan(0);
+
+      const jsonlPath = join(violationsDir, "0.jsonl");
+      expect(existsSync(jsonlPath)).toBe(true);
+      const lines = readFileSync(jsonlPath, "utf-8").trim().split("\n");
+      expect(lines.length).toBeGreaterThan(0);
+      for (const line of lines) {
+        const parsed = JSON.parse(line) as { line: string; timestamp: string };
+        expect(typeof parsed.line).toBe("string");
+        expect(typeof parsed.timestamp).toBe("string");
+      }
     },
   );
 });

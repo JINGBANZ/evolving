@@ -179,47 +179,49 @@ describe("scrubBareRepoPlants", () => {
     });
   });
 
-  test("throws BareRepoPlantError on a planted HEAD file at worktree root", async () => {
-    await withTempGitRepo(commitInitial, async (repo) => {
-      const { worktreeRoot } = await addWorktree({
-        repoRoot: repo,
-        runId: "plant1",
-        baseBranch: "main",
-      });
-      writeFileSync(join(worktreeRoot, "HEAD"), "ref: refs/heads/main\n");
-      await expect(scrubBareRepoPlants(worktreeRoot, "plant1")).rejects.toBeInstanceOf(
-        BareRepoPlantError,
-      );
-    });
-  });
+  // Parametrize over every plant name in `BARE_REPO_PLANT_NAMES` so a
+  // future code change that special-cases one of these (or drops it from
+  // the set) trips a test rather than silently widening the bare-repo
+  // attack surface. `kind` controls whether we materialize the plant as
+  // a regular file or a directory — git interprets `objects`, `refs`,
+  // `info`, `branches`, and `hooks` as bare-repo directories and the
+  // others as plain files.
+  const PLANT_CASES: Array<{ name: string; kind: "file" | "dir" }> = [
+    { name: "HEAD", kind: "file" },
+    { name: "objects", kind: "dir" },
+    { name: "refs", kind: "dir" },
+    { name: "packed-refs", kind: "file" },
+    { name: "index", kind: "file" },
+    { name: "config", kind: "file" },
+    { name: "description", kind: "file" },
+    { name: "info", kind: "dir" },
+    { name: "branches", kind: "dir" },
+    { name: "hooks", kind: "dir" },
+  ];
 
-  test("throws BareRepoPlantError on a planted objects/ directory", async () => {
-    await withTempGitRepo(commitInitial, async (repo) => {
-      const { worktreeRoot } = await addWorktree({
-        repoRoot: repo,
-        runId: "plant2",
-        baseBranch: "main",
+  for (const { name, kind } of PLANT_CASES) {
+    test(`throws BareRepoPlantError on a planted ${kind} named "${name}"`, async () => {
+      await withTempGitRepo(commitInitial, async (repo) => {
+        // Use the plant name in the runId so every iteration has a fresh
+        // worktree (runId is the on-disk path discriminator).
+        const runId = `plant-${name.replace(/[^a-z0-9]/gi, "")}`;
+        const { worktreeRoot } = await addWorktree({
+          repoRoot: repo,
+          runId,
+          baseBranch: "main",
+        });
+        const plantPath = join(worktreeRoot, name);
+        if (kind === "file") {
+          writeFileSync(plantPath, "x");
+        } else {
+          mkdirSync(plantPath);
+        }
+        await expect(scrubBareRepoPlants(worktreeRoot, runId)).rejects.toBeInstanceOf(
+          BareRepoPlantError,
+        );
       });
-      mkdirSync(join(worktreeRoot, "objects"));
-      await expect(scrubBareRepoPlants(worktreeRoot, "plant2")).rejects.toBeInstanceOf(
-        BareRepoPlantError,
-      );
     });
-  });
-
-  test("throws BareRepoPlantError on a planted index file at worktree root", async () => {
-    await withTempGitRepo(commitInitial, async (repo) => {
-      const { worktreeRoot } = await addWorktree({
-        repoRoot: repo,
-        runId: "plant2b",
-        baseBranch: "main",
-      });
-      writeFileSync(join(worktreeRoot, "index"), "DIRC\x00\x00\x00\x02");
-      await expect(scrubBareRepoPlants(worktreeRoot, "plant2b")).rejects.toBeInstanceOf(
-        BareRepoPlantError,
-      );
-    });
-  });
+  }
 
   test("throws BareRepoPlantError on a top-level symlink pointing outside the worktree", async () => {
     await withTempGitRepo(commitInitial, async (repo) => {
