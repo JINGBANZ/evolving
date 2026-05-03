@@ -33,6 +33,7 @@ interface Captured {
     abortSignal?: AbortSignal;
   }>;
   spawnCalls: Array<{ cmd: string; cwd: string; env: Record<string, string>; signal: AbortSignal }>;
+  updateConfigCalls: SandboxRuntimeConfig[];
 }
 
 function makeAdapter(opts?: {
@@ -49,12 +50,16 @@ function makeAdapter(opts?: {
     initAskCallbacks: [],
     wrapCalls: [],
     spawnCalls: [],
+    updateConfigCalls: [],
   };
   const store = opts?.store ?? makeStore();
   const adapter: AsrtAdapter = {
     initialize: async (c, askCallback) => {
       captured.initCalls.push(c);
       captured.initAskCallbacks.push(askCallback);
+    },
+    updateConfig: (c) => {
+      captured.updateConfigCalls.push(c);
     },
     wrapWithSandbox: opts?.wrapImpl
       ? async (cmd, binShell, customConfig, abortSignal) => {

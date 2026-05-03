@@ -40,6 +40,12 @@ export interface SandboxManager {
 
 export interface AsrtAdapter {
   initialize(config: SandboxRuntimeConfig, askCallback?: SandboxAskCallback): Promise<void>;
+  // ASRT's `initialize` is a one-shot global singleton — the second call
+  // is a no-op even if the new profile differs. `updateConfig` overrides
+  // the singleton's stored config so a per-cycle / per-test profile
+  // actually takes effect when the same Node process initialized ASRT
+  // earlier with a different profile.
+  updateConfig(config: SandboxRuntimeConfig): void;
   wrapWithSandbox(
     command: string,
     binShell?: string,
@@ -56,6 +62,7 @@ export type SpawnFn = (
 
 export const defaultAsrtAdapter: AsrtAdapter = {
   initialize: (c, askCallback) => AsrtSandboxManager.initialize(c, askCallback),
+  updateConfig: (c) => AsrtSandboxManager.updateConfig(c),
   wrapWithSandbox: (cmd, binShell, customConfig, abortSignal) =>
     AsrtSandboxManager.wrapWithSandbox(cmd, binShell, customConfig, abortSignal),
   getSandboxViolationStore: () => AsrtSandboxManager.getSandboxViolationStore(),
@@ -160,11 +167,22 @@ export function createSandboxManager(opts: CreateSandboxManagerOpts): SandboxMan
 
   return {
     async spawn(spawnOpts) {
+      const asrtConfig = profileToAsrtConfig(profile);
       if (!initialized) {
         const askCallback = profile.network.mode === "allow" ? allowAllAskCallback : undefined;
-        await asrt.initialize(profileToAsrtConfig(profile), askCallback);
+        await asrt.initialize(asrtConfig, askCallback);
         initialized = true;
       }
+      // `initialize` is a one-shot global singleton in ASRT; if a prior
+      // consumer in the same Node process initialized it with a different
+      // profile, our `initialize` call above would have been a silent
+      // no-op and the singleton would still hold the prior config (and,
+      // worse, prior absolute paths that may no longer exist on disk —
+      // bwrap's `existsSync` filter then drops every writeAllow entry,
+      // leaving the agent's worktree read-only). `updateConfig` is the
+      // sanctioned escape hatch — it refreshes the stored filesystem
+      // policy so wrapWithSandbox below sees this manager's profile.
+      asrt.updateConfig(asrtConfig);
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), spawnOpts.timeoutMs);
       const sourceEnv = spawnOpts.env ?? process.env;

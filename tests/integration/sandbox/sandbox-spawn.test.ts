@@ -43,12 +43,7 @@ import {
   resolveViolations,
   snapshotViolationBaseline,
 } from "../../../src/orchestrator/run-cycle.js";
-import {
-  createSandboxManager,
-  defaultSpawnFn,
-  type SandboxManager,
-  type SpawnFn,
-} from "../../../src/sandbox/manager.js";
+import { createSandboxManager, type SandboxManager } from "../../../src/sandbox/manager.js";
 import { sandboxPreflight } from "../../../src/sandbox/preflight.js";
 import { buildSandboxProfile } from "../../../src/sandbox/profile.js";
 
@@ -133,14 +128,7 @@ describe("sandbox manager — real subprocess integration", () => {
       envPassthrough: [],
       homePath: process.env.HOME ?? "/tmp",
     });
-    // DIAG: log the wrapped bwrap command so CI can show what bwrap
-    // is actually being asked to do. Throwaway — to be reverted once
-    // the worktree-write/network-deny failures are root-caused.
-    const diagSpawn: SpawnFn = async (cmd, opts) => {
-      console.error("[DIAG wrapped-cmd]", cmd);
-      return defaultSpawnFn(cmd, opts);
-    };
-    manager = createSandboxManager({ profile, spawn: diagSpawn });
+    manager = createSandboxManager({ profile });
   });
 
   afterEach(() => {
