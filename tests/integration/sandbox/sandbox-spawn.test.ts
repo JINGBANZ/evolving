@@ -145,6 +145,22 @@ describe("sandbox manager — real subprocess integration", () => {
       timeoutMs: 5000,
     });
 
+    if (result.exitCode !== 0) {
+      console.error(
+        "[DIAG worktree-write]",
+        JSON.stringify(
+          {
+            exitCode: result.exitCode,
+            timedOut: result.timedOut,
+            stdout: result.stdout,
+            stderr: result.stderr,
+          },
+          null,
+          2,
+        ),
+      );
+    }
+
     expect(result.timedOut).toBe(false);
     expect(result.exitCode).toBe(0);
     const outPath = join(worktreeRoot, "out.txt");
@@ -201,6 +217,20 @@ describe("sandbox manager — real subprocess integration", () => {
         (typeof result.exitCode === "number" && result.exitCode !== 0) ||
         code === "" ||
         code === "000";
+      if (!networkBlocked) {
+        console.error(
+          "[DIAG network-deny]",
+          JSON.stringify(
+            {
+              exitCode: result.exitCode,
+              stdout: result.stdout,
+              stderr: result.stderr,
+            },
+            null,
+            2,
+          ),
+        );
+      }
       expect(networkBlocked).toBe(true);
     },
   );
