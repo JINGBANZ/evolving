@@ -10,7 +10,7 @@ import { retrospectCommand } from "./cli/retrospect.js";
 import { runCommand } from "./cli/run.js";
 import { sandboxViolationsCommand } from "./cli/sandbox-violations.js";
 import { uninstallCommand } from "./cli/uninstall.js";
-import { assertInsideGitWorkTree, NotAGitRepoError } from "./git/run-git.js";
+import { assertInsideGitRepo, NotAGitRepoError } from "./git/run-git.js";
 
 const { version: VERSION } = createRequire(import.meta.url)("../package.json") as {
   version: string;
@@ -46,7 +46,7 @@ const cwd = process.cwd();
 
 const dispatch = async (): Promise<never> => {
   try {
-    await assertInsideGitWorkTree(cwd);
+    await assertInsideGitRepo(cwd);
   } catch (err) {
     if (err instanceof NotAGitRepoError) {
       console.error(`${command} aborted: ${err.message}`);
