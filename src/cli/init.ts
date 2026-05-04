@@ -401,6 +401,14 @@ export async function initCommand(
     run: () => removeWorktree({ repoRoot: opts.cwd, runId }),
   });
 
+  // 6b. Pre-create the sandbox-private $HOME and $TMPDIR. Toolchains
+  // (notably bun on macOS) probe TMPDIR before they'll write into it; an
+  // empty path under the worktree-allow region isn't enough on its own.
+  // `removeWorktree` cleans up the parent on rollback, so no separate
+  // rollback step is needed.
+  mkdirSync(join(worktreeRoot, ".home"), { recursive: true, mode: 0o755 });
+  mkdirSync(join(worktreeRoot, ".tmp"), { recursive: true, mode: 0o755 });
+
   // 7. Setup detection. Multi-ecosystem fail-closed.
   const detection = detectSetup(worktreeRoot);
   if (detection.multiEcosystem && detection.multiEcosystem.length > 0) {
@@ -423,7 +431,7 @@ export async function initCommand(
         userRepoRoot: opts.cwd,
         worktreeRoot,
         runId,
-        envPassthrough: ["PATH", "HOME"],
+        envPassthrough: ["PATH"],
       });
       if (result.exitCode !== 0) {
         const reason = `setup command \`${detection.setup.command}\` exited ${result.exitCode}: ${result.stderr.trim()}`;

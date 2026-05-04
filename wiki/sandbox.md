@@ -56,6 +56,7 @@ Symlink canonicalization (S-R4-5) is enforced by the underlying sandbox: bwrap o
 **Allow:**
 - `<worktreeRoot>` — the agent's working tree.
 - `<worktreeRoot>/.home/` — rewritten `$HOME`.
+- `<worktreeRoot>/.tmp/` — rewritten `$TMPDIR` on macOS (see Environment).
 - `<userRepo>/.git/objects/` — so commits the agent makes inside the worktree can write objects to the shared object database.
 - `<userRepo>/.git/refs/heads/evolving/<runId>` — the run's branch ref, pre-created at `git worktree add` time as a loose ref (S-R4-1) so the bind matches a real file rather than a `packed-refs` entry.
 - `<userRepo>/.git/refs/stash` and `<userRepo>/.git/logs/refs/stash` — covers the case where a tool stashes during cycle work (S-R4-4).
@@ -81,9 +82,9 @@ Implementation: read-only bind-mounts on Linux (kernel-level, symlink-race resis
 
 ## Environment
 
-`$HOME` is rewritten to `<worktreeRoot>/.home/` — a fresh empty directory created at sandbox spawn. The agent's child processes see an empty home, so configuration discovery (`~/.config/...`, `~/.cache/...`) lands in the worktree, not the user's real home.
+`$HOME` is rewritten to `<worktreeRoot>/.home/` — a fresh empty directory created at `evolving init` time, before the first sandboxed spawn. The agent's child processes see an empty home, so configuration discovery (`~/.config/...`, `~/.cache/...`) lands in the worktree, not the user's real home.
 
-The default env allow-set is `PATH`, `LANG`, `LC_*`, `TERM`. Plus, on macOS only, `TMPDIR` is set to `<worktreeRoot>/.tmp/` so toolchains that consult `$TMPDIR` instead of `/tmp` keep their temp files inside the worktree.
+The default env allow-set is `PATH`, `LANG`, `LC_*`, `TERM`. Plus, on macOS only, `TMPDIR` is set to `<worktreeRoot>/.tmp/` (also pre-created at init) so toolchains that consult `$TMPDIR` instead of `/tmp` keep their temp files inside the worktree. Both directories are in the filesystem write-allow set above.
 
 The default scrub patterns drop variables matching:
 - `*_TOKEN`, `*_KEY`, `*_SECRET`, `*PASSWORD*`

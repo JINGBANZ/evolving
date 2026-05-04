@@ -15,7 +15,7 @@ export interface SandboxProfile {
   fsRead: { allow: string[]; deny: string[] };
   fsWrite: { allow: string[]; deny: string[] };
   network: { mode: Network };
-  env: { home: string; scrubPatterns: string[]; passthrough: string[] };
+  env: { home: string; tmp: string; scrubPatterns: string[]; passthrough: string[] };
 }
 
 const DEFAULT_ENV_SCRUB = [
@@ -56,6 +56,7 @@ export function buildSandboxProfile(i: SandboxProfileInputs): SandboxProfile {
   const userGit = join(i.userRepoRoot, ".git");
   const perWtree = join(userGit, "worktrees", i.runId);
   const sandboxHome = join(i.worktreeRoot, ".home");
+  const sandboxTmp = join(i.worktreeRoot, ".tmp");
   return {
     // ASRT's read model is default-allow-with-carve-outs: `deny` carves the
     // credential subtrees out of an otherwise-readable root, and `allow` is
@@ -72,6 +73,7 @@ export function buildSandboxProfile(i: SandboxProfileInputs): SandboxProfile {
       allow: [
         i.worktreeRoot,
         sandboxHome,
+        sandboxTmp,
         join(userGit, "objects"),
         join(userGit, "refs", "heads", "evolving", i.runId),
         join(userGit, "refs", "stash"),
@@ -93,6 +95,11 @@ export function buildSandboxProfile(i: SandboxProfileInputs): SandboxProfile {
       ],
     },
     network: { mode: i.network },
-    env: { home: sandboxHome, scrubPatterns: DEFAULT_ENV_SCRUB, passthrough: i.envPassthrough },
+    env: {
+      home: sandboxHome,
+      tmp: sandboxTmp,
+      scrubPatterns: DEFAULT_ENV_SCRUB,
+      passthrough: i.envPassthrough,
+    },
   };
 }

@@ -277,9 +277,9 @@ describe("initCommand", () => {
         io,
       );
       expect(r.kind).toBe("ok");
-      expect(calls).toEqual(["bun install --frozen-lockfile"]);
+      expect(calls).toEqual(["bun install --frozen-lockfile --ignore-scripts"]);
       const cfg = JSON.parse(readFileSync(join(cwd, "evolving.config.json"), "utf8"));
-      expect(cfg.setup.command).toBe("bun install --frozen-lockfile");
+      expect(cfg.setup.command).toBe("bun install --frozen-lockfile --ignore-scripts");
       // last-install stamp is the SHA-256 of the marker file, in hex.
       const stamp = readFileSync(join(cwd, ".evolving/runs/pmtest00/last-install"), "utf8");
       expect(stamp).toMatch(/^[0-9a-f]{64}$/);
