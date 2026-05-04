@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  assertInsideGitWorkTree,
+  assertInsideGitRepo,
   GitError,
   NotAGitRepoError,
   runGit,
@@ -40,16 +40,16 @@ describe("runGit", () => {
     );
   });
 
-  test("assertInsideGitWorkTree resolves inside a real repo", async () => {
+  test("assertInsideGitRepo resolves inside a real repo", async () => {
     await withTempGitRepo(
       async () => {},
       async (repo) => {
-        await expect(assertInsideGitWorkTree(repo)).resolves.toBeUndefined();
+        await expect(assertInsideGitRepo(repo)).resolves.toBeUndefined();
       },
     );
   });
 
-  test("assertInsideGitWorkTree rejects when cwd is the .git/ directory itself", async () => {
+  test("assertInsideGitRepo rejects when cwd is the .git/ directory itself", async () => {
     // `git rev-parse --is-inside-work-tree` exits 0 with stdout `false`
     // when run from inside `.git/`. Without the stdout check the precheck
     // would slip a `.git/` cwd past as "valid", then fail downstream.
@@ -58,7 +58,7 @@ describe("runGit", () => {
       async (repo) => {
         let caught: unknown = null;
         try {
-          await assertInsideGitWorkTree(join(repo, ".git"));
+          await assertInsideGitRepo(join(repo, ".git"));
         } catch (err) {
           caught = err;
         }
@@ -67,14 +67,14 @@ describe("runGit", () => {
     );
   });
 
-  test("assertInsideGitWorkTree throws NotAGitRepoError outside a repo", async () => {
+  test("assertInsideGitRepo throws NotAGitRepoError outside a repo", async () => {
     // A fresh empty tmpdir — git's parent-walk won't find a .git in /tmp.
     const bare = mkdtempSync(join(tmpdir(), "evolving-not-a-repo-"));
     assertInsideTmpdir(bare);
     try {
       let caught: unknown = null;
       try {
-        await assertInsideGitWorkTree(bare);
+        await assertInsideGitRepo(bare);
       } catch (err) {
         caught = err;
       }

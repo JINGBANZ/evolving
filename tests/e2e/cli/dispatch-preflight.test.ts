@@ -4,7 +4,7 @@
  * Every evolving command operates inside an initialized project, which is
  * a git repo by construction — so the preflight runs once in the dispatcher
  * for every command, not per-command. These tests spawn the actual CLI in
- * a non-git tmpdir to verify the wiring; the helper `assertInsideGitWorkTree`
+ * a non-git tmpdir to verify the wiring; the helper `assertInsideGitRepo`
  * itself is unit-tested in `tests/integration/git/run-git.test.ts`.
  */
 
