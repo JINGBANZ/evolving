@@ -32,7 +32,7 @@ describe("detectSetup", () => {
       writeFileSync(join(dir, "bun.lock"), "");
       const r = detectSetup(dir);
       expect(r.setup).not.toBeNull();
-      expect(r.setup?.command).toBe("bun install --frozen-lockfile");
+      expect(r.setup?.command).toBe("bun install --frozen-lockfile --ignore-scripts");
       expect(r.setup?.markerFile).toBe("bun.lock");
       expect(r.setup?.installedSentinel).toBe("node_modules");
     });
@@ -42,7 +42,7 @@ describe("detectSetup", () => {
     withDir((dir) => {
       writeFileSync(join(dir, "package.json"), JSON.stringify({ packageManager: "pnpm@9.0.0" }));
       const r = detectSetup(dir);
-      expect(r.setup?.command).toBe("pnpm install --frozen-lockfile");
+      expect(r.setup?.command).toBe("pnpm install --frozen-lockfile --ignore-scripts");
     });
   });
 
@@ -50,7 +50,7 @@ describe("detectSetup", () => {
     withDir((dir) => {
       writeFileSync(join(dir, "package.json"), JSON.stringify({ packageManager: "yarn@4.0.0" }));
       const r = detectSetup(dir);
-      expect(r.setup?.command).toBe("yarn install --frozen-lockfile");
+      expect(r.setup?.command).toBe("yarn install --frozen-lockfile --ignore-scripts");
     });
   });
 
@@ -58,7 +58,7 @@ describe("detectSetup", () => {
     withDir((dir) => {
       writeFileSync(join(dir, "package.json"), JSON.stringify({ packageManager: "npm@10.0.0" }));
       const r = detectSetup(dir);
-      expect(r.setup?.command).toBe("npm ci");
+      expect(r.setup?.command).toBe("npm ci --ignore-scripts");
     });
   });
 
@@ -67,7 +67,7 @@ describe("detectSetup", () => {
       writeFileSync(join(dir, "package.json"), JSON.stringify({ packageManager: "rush@5" }));
       writeFileSync(join(dir, "yarn.lock"), "");
       const r = detectSetup(dir);
-      expect(r.setup?.command).toBe("yarn install --frozen-lockfile");
+      expect(r.setup?.command).toBe("yarn install --frozen-lockfile --ignore-scripts");
     });
   });
 
@@ -75,7 +75,7 @@ describe("detectSetup", () => {
     withDir((dir) => {
       writeFileSync(join(dir, "package.json"), '{"name":"x"}');
       const r = detectSetup(dir);
-      expect(r.setup?.command).toBe("npm ci");
+      expect(r.setup?.command).toBe("npm ci --ignore-scripts");
     });
   });
 
@@ -84,7 +84,7 @@ describe("detectSetup", () => {
       writeFileSync(join(dir, "package.json"), "{not valid json");
       writeFileSync(join(dir, "pnpm-lock.yaml"), "");
       const r = detectSetup(dir);
-      expect(r.setup?.command).toBe("pnpm install --frozen-lockfile");
+      expect(r.setup?.command).toBe("pnpm install --frozen-lockfile --ignore-scripts");
     });
   });
 
@@ -93,7 +93,7 @@ describe("detectSetup", () => {
       writeFileSync(join(dir, "package.json"), JSON.stringify({ packageManager: 42 }));
       const r = detectSetup(dir);
       // package.json without lockfile defaults to npm.
-      expect(r.setup?.command).toBe("npm ci");
+      expect(r.setup?.command).toBe("npm ci --ignore-scripts");
     });
   });
 
@@ -101,7 +101,7 @@ describe("detectSetup", () => {
     withDir((dir) => {
       writeFileSync(join(dir, "bun.lockb"), "");
       const r = detectSetup(dir);
-      expect(r.setup?.command).toBe("bun install --frozen-lockfile");
+      expect(r.setup?.command).toBe("bun install --frozen-lockfile --ignore-scripts");
       expect(r.setup?.markerFile).toBe("bun.lockb");
     });
   });
@@ -110,7 +110,7 @@ describe("detectSetup", () => {
     withDir((dir) => {
       writeFileSync(join(dir, "yarn.lock"), "");
       const r = detectSetup(dir);
-      expect(r.setup?.command).toBe("yarn install --frozen-lockfile");
+      expect(r.setup?.command).toBe("yarn install --frozen-lockfile --ignore-scripts");
       expect(r.setup?.markerFile).toBe("yarn.lock");
     });
   });
@@ -119,7 +119,7 @@ describe("detectSetup", () => {
     withDir((dir) => {
       writeFileSync(join(dir, "package-lock.json"), "{}");
       const r = detectSetup(dir);
-      expect(r.setup?.command).toBe("npm ci");
+      expect(r.setup?.command).toBe("npm ci --ignore-scripts");
     });
   });
 
@@ -129,7 +129,7 @@ describe("detectSetup", () => {
       writeFileSync(join(dir, "pnpm-lock.yaml"), "");
       const r = detectSetup(dir);
       // JS family collapses; the declaration order in ECOSYSTEMS picks bun.
-      expect(r.setup?.command).toBe("bun install --frozen-lockfile");
+      expect(r.setup?.command).toBe("bun install --frozen-lockfile --ignore-scripts");
       expect(r.multiEcosystem).toBeUndefined();
     });
   });

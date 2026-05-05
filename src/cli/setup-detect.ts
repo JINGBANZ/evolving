@@ -61,12 +61,21 @@ interface EcosystemDef {
   build: (worktreeRoot: string) => Setup;
 }
 
+// JS install commands carry `--ignore-scripts` by default. The throwaway
+// per-run worktree has no use for `prepare` / `postinstall` lifecycle
+// scripts: their two common purposes are (a) installing git hooks
+// (husky, lefthook, simple-git-hooks — all of which write to
+// `.git/config` or `.git/hooks/`, which the sandbox correctly denies)
+// and (b) compiling native modules. (a) is exactly what we want skipped;
+// (b) is rare enough that the right answer is "override `setup.command`
+// in evolving.config.json when you need it" rather than "let every
+// husky-using repo fail at `evolving init` time."
 const ECOSYSTEMS: EcosystemDef[] = [
   {
     name: "bun",
     markers: ["bun.lock", "bun.lockb"],
     build: (root) => ({
-      command: "bun install --frozen-lockfile",
+      command: "bun install --frozen-lockfile --ignore-scripts",
       // Prefer the marker file actually present so the staleness check in
       // §3.3 doesn't hash a missing file.
       markerFile: existsSync(join(root, "bun.lock")) ? "bun.lock" : "bun.lockb",
@@ -77,7 +86,7 @@ const ECOSYSTEMS: EcosystemDef[] = [
     name: "pnpm",
     markers: ["pnpm-lock.yaml"],
     build: () => ({
-      command: "pnpm install --frozen-lockfile",
+      command: "pnpm install --frozen-lockfile --ignore-scripts",
       markerFile: "pnpm-lock.yaml",
       installedSentinel: "node_modules",
     }),
@@ -86,7 +95,7 @@ const ECOSYSTEMS: EcosystemDef[] = [
     name: "yarn",
     markers: ["yarn.lock"],
     build: () => ({
-      command: "yarn install --frozen-lockfile",
+      command: "yarn install --frozen-lockfile --ignore-scripts",
       markerFile: "yarn.lock",
       installedSentinel: "node_modules",
     }),
@@ -95,7 +104,7 @@ const ECOSYSTEMS: EcosystemDef[] = [
     name: "npm",
     markers: ["package-lock.json"],
     build: () => ({
-      command: "npm ci",
+      command: "npm ci --ignore-scripts",
       markerFile: "package-lock.json",
       installedSentinel: "node_modules",
     }),

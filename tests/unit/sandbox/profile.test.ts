@@ -90,4 +90,12 @@ describe("buildSandboxProfile", () => {
   test("HOME rewritten to <worktree>/.home", () => {
     expect(buildSandboxProfile(inputs).env.home).toBe("/u/repo/.evolving/worktrees/abc12345/.home");
   });
+  test("TMPDIR rewritten to <worktree>/.tmp", () => {
+    expect(buildSandboxProfile(inputs).env.tmp).toBe("/u/repo/.evolving/worktrees/abc12345/.tmp");
+  });
+  test("<worktree>/.tmp is read-write so toolchains can use TMPDIR", () => {
+    expect(buildSandboxProfile(inputs).fsWrite.allow).toContain(
+      "/u/repo/.evolving/worktrees/abc12345/.tmp",
+    );
+  });
 });

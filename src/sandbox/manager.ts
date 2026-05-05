@@ -163,9 +163,16 @@ function filterEnv(
     if (key.startsWith("LC_") && val != null) out[key] = val;
   }
   if (platform === "darwin") {
-    out.TMPDIR = profile.env.home.replace(/\.home$/, ".tmp");
+    out.TMPDIR = profile.env.tmp;
   }
+  // Passthrough must not clobber the keys we explicitly manage above:
+  // a user accidentally listing "HOME" in `runtime.env.passthrough` would
+  // otherwise un-do the `$HOME` rewrite into `<worktreeRoot>/.home` and
+  // leak their real home directory into the sandbox. Same logic for
+  // PATH/LANG/TERM/TMPDIR — those have intentional sandbox values.
+  const managed = new Set(["HOME", "PATH", "LANG", "TERM", "TMPDIR"]);
   for (const key of profile.env.passthrough) {
+    if (managed.has(key)) continue;
     const val = source[key];
     if (val != null) out[key] = val;
   }
@@ -208,6 +215,18 @@ export function createSandboxManager(opts: CreateSandboxManagerOpts): SandboxMan
       const timer = setTimeout(() => ctrl.abort(), spawnOpts.timeoutMs);
       const sourceEnv = spawnOpts.env ?? process.env;
       const filteredEnv = filterEnv(sourceEnv, profile, platform);
+      // ASRT's macOS wrapper hardcodes a `TMPDIR` override into the
+      // sandboxed command via an `env` invocation, sourced from
+      // `process.env.CLAUDE_TMPDIR` (default `/tmp/claude`). That
+      // override clobbers the TMPDIR we set in the spawn env, so the
+      // only way to point bun/cargo/etc. at our worktree-private tmp is
+      // to set CLAUDE_TMPDIR on this orchestrator's own process before
+      // `wrapWithSandbox` reads it. Restored after the spawn so a value
+      // set by the host shell isn't lost across calls.
+      const priorClaudeTmpdir = process.env.CLAUDE_TMPDIR;
+      if (platform === "darwin") {
+        process.env.CLAUDE_TMPDIR = profile.env.tmp;
+      }
       try {
         const wrapped = await asrt.wrapWithSandbox(
           spawnOpts.command,
@@ -240,6 +259,8 @@ export function createSandboxManager(opts: CreateSandboxManagerOpts): SandboxMan
         throw err;
       } finally {
         clearTimeout(timer);
+        if (priorClaudeTmpdir === undefined) delete process.env.CLAUDE_TMPDIR;
+        else process.env.CLAUDE_TMPDIR = priorClaudeTmpdir;
       }
     },
     violations() {
