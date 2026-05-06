@@ -89,6 +89,21 @@ const aiSdkRuntime = z.object({
   env: RuntimeEnvSchema.optional(),
 });
 
+const codexRuntime = z.object({
+  backend: z.literal("codex"),
+  /**
+   * Codex model id (e.g. "gpt-5-codex", "gpt-5.4"). Passed verbatim to
+   * `codex exec --model`. Authentication is the user's responsibility —
+   * `codex login` for ChatGPT-account auth, or `CODEX_API_KEY` in the
+   * environment for headless / API-key auth.
+   */
+  model: z.string().min(1),
+  timeoutMinutes: z.number().positive(),
+  timeBudget,
+  network: RuntimeNetworkSchema.optional(),
+  env: RuntimeEnvSchema.optional(),
+});
+
 export const config = z.object({
   version: z.literal(1),
   goal: z.string().min(1),
@@ -96,7 +111,7 @@ export const config = z.object({
     command: z.string().min(1),
     coverageThreshold: z.number().min(0).max(100),
   }),
-  runtime: z.discriminatedUnion("backend", [claudeCliRuntime, aiSdkRuntime]),
+  runtime: z.discriminatedUnion("backend", [claudeCliRuntime, aiSdkRuntime, codexRuntime]),
   // `setup` and `diff` are `.optional()` (no default) so the inferred output
   // type leaves them undefined when omitted.
   setup: SetupSchema.optional(),

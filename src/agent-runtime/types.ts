@@ -13,6 +13,8 @@
 
 import type { Tool } from "../tool/types.js";
 
+export type AgentRole = "scout" | "worker" | "gatekeeper" | "retrospector";
+
 export interface AgentResult {
   /** The agent's final text output. The orchestrator schema-parses this. */
   output: string;
@@ -41,6 +43,16 @@ export interface AgentRunOptions {
   tools: Tool<any>[];
   timeoutMs: number;
   workingDir: string;
+  /**
+   * Which pipeline phase this run belongs to. Adapters whose sandbox or
+   * permission model varies per role (e.g., the `codex` adapter's
+   * `--sandbox=read-only|workspace-write` flag) read this to configure
+   * the invocation. Adapters that derive scope from the tool palette
+   * alone (`claude-cli`, `ai-sdk`) ignore it. Optional so tests that
+   * exercise an adapter directly without going through `runAgent` need
+   * not synthesize a role; production callers in `runAgent` always set it.
+   */
+  role?: AgentRole;
 }
 
 export interface AgentRuntime {

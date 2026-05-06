@@ -204,7 +204,32 @@ const BACKEND_INIT: BackendInitMap = {
       };
     },
   },
+  codex: {
+    label: "OpenAI Codex CLI (run `codex login` separately)",
+    async promptRuntime(prompts) {
+      const model = await prompts.select({
+        question: "Model:",
+        options: CODEX_MODEL_PRESETS,
+      });
+      if (model.length === 0) {
+        throw new Error("no model selected");
+      }
+      return {
+        runtime: {
+          backend: "codex",
+          model,
+          timeoutMinutes: DEFAULT_TIMEOUT_MINUTES,
+          timeBudget: { ...DEFAULT_TIME_BUDGET },
+        },
+      };
+    },
+  },
 };
+
+const CODEX_MODEL_PRESETS: SelectOption[] = [
+  { value: "gpt-5-codex", label: "gpt-5-codex", description: "OpenAI Codex (default)" },
+  { value: "gpt-5.4", label: "gpt-5.4", description: "OpenAI" },
+];
 
 function buildConfig(args: { goal: string; runtime: Config["runtime"]; setup?: Setup }) {
   const cfg: Record<string, unknown> = {

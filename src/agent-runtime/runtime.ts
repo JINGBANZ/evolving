@@ -24,6 +24,7 @@
 import type { Config } from "../schema/config.js";
 import { createAiSdkRuntime } from "./adapters/ai-sdk.js";
 import { createClaudeCliRuntime } from "./adapters/claude-cli.js";
+import { createCodexRuntime } from "./adapters/codex.js";
 import type { AgentRuntime } from "./types.js";
 
 export {
@@ -39,7 +40,12 @@ export {
   createClaudeCliRuntime,
   type QueryFn,
 } from "./adapters/claude-cli.js";
-export type { AgentResult, AgentRunOptions, AgentRuntime } from "./types.js";
+export {
+  type CodexRuntimeOptions,
+  createCodexRuntime,
+  type SpawnFn,
+} from "./adapters/codex.js";
+export type { AgentResult, AgentRole, AgentRunOptions, AgentRuntime } from "./types.js";
 
 /**
  * Construct the right `AgentRuntime` for the configured backend. Called once
@@ -64,6 +70,8 @@ export function runtimeFromConfig(config: Config): AgentRuntime {
       return createClaudeCliRuntime();
     case "ai-sdk":
       return createAiSdkRuntime({ model: r.model, maxSteps: r.maxSteps });
+    case "codex":
+      return createCodexRuntime({ model: r.model });
     default: {
       const _exhaustive: never = r;
       throw new Error(`unknown runtime backend: ${JSON.stringify(_exhaustive)}`);

@@ -1,0 +1,393 @@
+import { describe, expect, test } from "bun:test";
+import { EventEmitter } from "node:events";
+import {
+  type AgentRunOptions,
+  createCodexRuntime,
+  type SpawnFn,
+} from "../../../src/agent-runtime/runtime.js";
+
+// Minimal fake of the slice of ChildProcess the adapter uses: stdout+stderr
+// readable streams with `setEncoding` and `on('data', ...)`, plus the parent
+// `once('close', code)` / `once('error', err)` lifecycle.
+interface FakeChild {
+  stdout: EventEmitter & { setEncoding: (e: string) => void };
+  stderr: EventEmitter & { setEncoding: (e: string) => void };
+  emitClose: (code: number | null) => void;
+  emitError: (err: Error) => void;
+  once: (event: string, handler: (arg: unknown) => void) => FakeChild;
+  on: (event: string, handler: (arg: unknown) => void) => FakeChild;
+}
+
+function makeFakeChild(): FakeChild {
+  const events = new EventEmitter();
+  const stdout = Object.assign(new EventEmitter(), { setEncoding: () => {} });
+  const stderr = Object.assign(new EventEmitter(), { setEncoding: () => {} });
+  const fake: FakeChild = {
+    stdout,
+    stderr,
+    emitClose: (code) => events.emit("close", code),
+    emitError: (err) => events.emit("error", err),
+    once: (event, handler) => {
+      events.once(event, handler);
+      return fake;
+    },
+    on: (event, handler) => {
+      events.on(event, handler);
+      return fake;
+    },
+  };
+  return fake;
+}
+
+const baseOpts = (overrides: Partial<AgentRunOptions> = {}): AgentRunOptions => ({
+  systemPrompt: "you are an agent",
+  input: "do the thing",
+  tools: [],
+  timeoutMs: 5_000,
+  workingDir: "/tmp/work",
+  ...overrides,
+});
+
+describe("createCodexRuntime — argv assembly", () => {
+  test("passes model, working dir, and read-only sandbox by default", async () => {
+    const seen: { command: string; args: readonly string[]; cwd: string }[] = [];
+    const spawnFn: SpawnFn = (command, args, options) => {
+      seen.push({ command, args, cwd: options.cwd });
+      const child = makeFakeChild();
+      // Resolve on next tick so the adapter's listeners are attached first.
+      queueMicrotask(() => {
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, output_tokens: 5 } })}\n`,
+        );
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({
+            type: "item.completed",
+            item: { type: "agent_message", text: '{"ok": true}' },
+          })}\n`,
+        );
+        child.emitClose(0);
+      });
+      return child as unknown as ReturnType<SpawnFn>;
+    };
+
+    const runtime = createCodexRuntime({ model: "gpt-5-codex", spawnFn });
+    await runtime.run(baseOpts());
+
+    expect(seen).toHaveLength(1);
+    const call = seen[0];
+    if (!call) throw new Error("expected one spawn");
+    expect(call.command).toBe("codex");
+    expect(call.args).toContain("exec");
+    expect(call.args).toContain("--cd");
+    expect(call.args).toContain("/tmp/work");
+    expect(call.args).toContain("--model");
+    expect(call.args).toContain("gpt-5-codex");
+    expect(call.args).toContain("--sandbox");
+    expect(call.args).toContain("read-only");
+    expect(call.args).toContain("--ephemeral");
+    expect(call.args).toContain("--json");
+    // Composed input is the trailing positional arg.
+    expect(call.args[call.args.length - 1]).toContain("you are an agent");
+    expect(call.args[call.args.length - 1]).toContain("do the thing");
+  });
+
+  test("worker role maps to --sandbox=workspace-write", async () => {
+    let captured: readonly string[] = [];
+    const spawnFn: SpawnFn = (_cmd, args) => {
+      captured = args;
+      const child = makeFakeChild();
+      queueMicrotask(() => child.emitClose(0));
+      return child as unknown as ReturnType<SpawnFn>;
+    };
+    const runtime = createCodexRuntime({ model: "gpt-5-codex", spawnFn });
+    await runtime.run(baseOpts({ role: "worker" }));
+
+    const i = captured.indexOf("--sandbox");
+    expect(i).toBeGreaterThanOrEqual(0);
+    expect(captured[i + 1]).toBe("workspace-write");
+  });
+
+  test("scout / gatekeeper / retrospector all map to --sandbox=read-only", async () => {
+    for (const role of ["scout", "gatekeeper", "retrospector"] as const) {
+      let captured: readonly string[] = [];
+      const spawnFn: SpawnFn = (_cmd, args) => {
+        captured = args;
+        const child = makeFakeChild();
+        queueMicrotask(() => child.emitClose(0));
+        return child as unknown as ReturnType<SpawnFn>;
+      };
+      const runtime = createCodexRuntime({ model: "gpt-5-codex", spawnFn });
+      await runtime.run(baseOpts({ role }));
+      const i = captured.indexOf("--sandbox");
+      expect(captured[i + 1]).toBe("read-only");
+    }
+  });
+
+  test("honors a custom binary path", async () => {
+    let captured = "";
+    const spawnFn: SpawnFn = (cmd) => {
+      captured = cmd;
+      const child = makeFakeChild();
+      queueMicrotask(() => child.emitClose(0));
+      return child as unknown as ReturnType<SpawnFn>;
+    };
+    const runtime = createCodexRuntime({
+      model: "gpt-5-codex",
+      binary: "/usr/local/bin/codex",
+      spawnFn,
+    });
+    await runtime.run(baseOpts());
+    expect(captured).toBe("/usr/local/bin/codex");
+  });
+});
+
+describe("createCodexRuntime — output extraction", () => {
+  test("status: ok with the final agent_message text and summed usage", async () => {
+    const spawnFn: SpawnFn = () => {
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({ type: "thread.started", thread_id: "t1" })}\n`,
+        );
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({ type: "turn.started" })}\n${JSON.stringify({
+            type: "item.completed",
+            item: { type: "agent_message", text: "first chunk" },
+          })}\n`,
+        );
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({
+            type: "item.completed",
+            item: { type: "agent_message", text: "final answer" },
+          })}\n`,
+        );
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({
+            type: "turn.completed",
+            usage: { input_tokens: 100, output_tokens: 50 },
+          })}\n`,
+        );
+        child.emitClose(0);
+      });
+      return child as unknown as ReturnType<SpawnFn>;
+    };
+    const runtime = createCodexRuntime({ model: "gpt-5-codex", spawnFn });
+    const result = await runtime.run(baseOpts());
+
+    expect(result.status).toBe("ok");
+    // Last agent_message wins — that's the final text.
+    expect(result.output).toBe("final answer");
+    expect(result.tokensUsed).toBe(150);
+    expect(result.durationMs).toBeGreaterThanOrEqual(0);
+  });
+
+  test("sums tokens across multiple turn.completed events", async () => {
+    const spawnFn: SpawnFn = () => {
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, output_tokens: 5 } })}\n`,
+        );
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({ type: "turn.completed", usage: { input_tokens: 20, output_tokens: 7 } })}\n`,
+        );
+        child.emitClose(0);
+      });
+      return child as unknown as ReturnType<SpawnFn>;
+    };
+    const runtime = createCodexRuntime({ model: "gpt-5-codex", spawnFn });
+    const result = await runtime.run(baseOpts());
+    expect(result.tokensUsed).toBe(42);
+  });
+
+  test("non-zero exit maps to status: error with diagnostic output", async () => {
+    const spawnFn: SpawnFn = () => {
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({ type: "error", message: "model refused: schema violation" })}\n`,
+        );
+        child.stderr.emit("data", "tail of stderr line\n");
+        child.emitClose(7);
+      });
+      return child as unknown as ReturnType<SpawnFn>;
+    };
+    const runtime = createCodexRuntime({ model: "gpt-5-codex", spawnFn });
+    const result = await runtime.run(baseOpts());
+
+    expect(result.status).toBe("error");
+    expect(result.output).toContain("codex exec exited 7");
+    expect(result.output).toContain("model refused");
+    expect(result.output).toContain("tail of stderr line");
+  });
+
+  test("non-zero exit without an error event still surfaces a useful diagnostic", async () => {
+    const spawnFn: SpawnFn = () => {
+      const child = makeFakeChild();
+      queueMicrotask(() => child.emitClose(2));
+      return child as unknown as ReturnType<SpawnFn>;
+    };
+    const runtime = createCodexRuntime({ model: "gpt-5-codex", spawnFn });
+    const result = await runtime.run(baseOpts());
+    expect(result.status).toBe("error");
+    expect(result.output).toContain("codex exec exited 2");
+    expect(result.output).toContain("no error event");
+  });
+
+  test("malformed JSONL lines are tolerated", async () => {
+    const spawnFn: SpawnFn = () => {
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        child.stdout.emit("data", "not json at all\n");
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({
+            type: "item.completed",
+            item: { type: "agent_message", text: "still got the answer" },
+          })}\n`,
+        );
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } })}\n`,
+        );
+        child.emitClose(0);
+      });
+      return child as unknown as ReturnType<SpawnFn>;
+    };
+    const runtime = createCodexRuntime({ model: "gpt-5-codex", spawnFn });
+    const result = await runtime.run(baseOpts());
+    expect(result.status).toBe("ok");
+    expect(result.output).toBe("still got the answer");
+    expect(result.tokensUsed).toBe(2);
+  });
+
+  test("residue line without trailing newline is parsed on close", async () => {
+    const spawnFn: SpawnFn = () => {
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        // Last line has no trailing newline.
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({
+            type: "item.completed",
+            item: { type: "agent_message", text: "final" },
+          })}`,
+        );
+        child.emitClose(0);
+      });
+      return child as unknown as ReturnType<SpawnFn>;
+    };
+    const runtime = createCodexRuntime({ model: "gpt-5-codex", spawnFn });
+    const result = await runtime.run(baseOpts());
+    expect(result.output).toBe("final");
+  });
+
+  test("emit('error') on the child surfaces as status: error", async () => {
+    const spawnFn: SpawnFn = () => {
+      const child = makeFakeChild();
+      queueMicrotask(() => child.emitError(new Error("ENOENT: codex not on PATH")));
+      return child as unknown as ReturnType<SpawnFn>;
+    };
+    const runtime = createCodexRuntime({ model: "gpt-5-codex", spawnFn });
+    const result = await runtime.run(baseOpts());
+    expect(result.status).toBe("error");
+  });
+
+  test("a synchronous spawn() throw maps to status: error", async () => {
+    const spawnFn: SpawnFn = () => {
+      throw new Error("spawn ENOENT: codex");
+    };
+    const runtime = createCodexRuntime({ model: "gpt-5-codex", spawnFn });
+    const result = await runtime.run(baseOpts());
+    expect(result.status).toBe("error");
+    expect(result.output).toContain("spawn ENOENT");
+  });
+});
+
+describe("createCodexRuntime — timeout", () => {
+  test("trips the AbortController and maps to status: timeout", async () => {
+    const spawnFn: SpawnFn = (_cmd, _args, options) => {
+      const child = makeFakeChild();
+      // Forward the abort to the child's close so the adapter's lifecycle wait
+      // resolves once the timer fires.
+      options.signal?.addEventListener("abort", () => {
+        child.emitClose(null);
+      });
+      // Never emits its own close — the timeout is what ends the run.
+      return child as unknown as ReturnType<SpawnFn>;
+    };
+    const runtime = createCodexRuntime({ model: "gpt-5-codex", spawnFn });
+    const result = await runtime.run(baseOpts({ timeoutMs: 25 }));
+    expect(result.status).toBe("timeout");
+  });
+
+  test("a timer firing after a successful close does not clobber the result", async () => {
+    const spawnFn: SpawnFn = () => {
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({
+            type: "item.completed",
+            item: { type: "agent_message", text: "ok" },
+          })}\n`,
+        );
+        child.emitClose(0);
+      });
+      return child as unknown as ReturnType<SpawnFn>;
+    };
+    const runtime = createCodexRuntime({ model: "gpt-5-codex", spawnFn });
+    // Generous timeout — child closes first; if the timer is buggy it would
+    // still flip `timedOut` to true before the function returns.
+    const result = await runtime.run(baseOpts({ timeoutMs: 5_000 }));
+    expect(result.status).toBe("ok");
+    expect(result.output).toBe("ok");
+  });
+});
+
+describe("createCodexRuntime — default spawn seam", () => {
+  test("falls back to node:child_process spawn when no spawnFn is provided", async () => {
+    // Point at a binary that won't exist. The default spawn function is what
+    // we're exercising — its callers will see the spawn error and the
+    // adapter maps it to status: error. (Without this test the const arrow
+    // function `defaultSpawn` shows as an uncovered function in bun's report.)
+    const runtime = createCodexRuntime({
+      model: "gpt-5-codex",
+      binary: "/nonexistent/codex-binary-for-test",
+    });
+    const result = await runtime.run(baseOpts({ timeoutMs: 5_000 }));
+    expect(result.status).toBe("error");
+  });
+});
+
+describe("runtimeFromConfig dispatcher — codex arm", () => {
+  test("creates a codex runtime when backend is codex", async () => {
+    // Imported dynamically so the dispatcher path is covered by this file
+    // alongside the adapter path; runtime-from-config covers the other arms.
+    const { runtimeFromConfig } = await import("../../../src/agent-runtime/runtime.js");
+    const runtime = runtimeFromConfig({
+      version: 1,
+      goal: "test",
+      testing: { command: "bun test", coverageThreshold: 80 },
+      runtime: {
+        backend: "codex",
+        model: "gpt-5-codex",
+        timeoutMinutes: 5,
+        timeBudget: { scout: 1, worker: 3, gatekeeper: 1 },
+      },
+      safety: { maxCyclesWithoutProgress: 5, maxTokensPerCycle: 100, maxTotalTokens: 1000 },
+      retrospect: { windowSize: 20 },
+      metrics: {},
+    });
+    expect(typeof runtime.run).toBe("function");
+  });
+});

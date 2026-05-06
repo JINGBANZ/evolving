@@ -32,8 +32,9 @@ import { createScopedReadFile } from "../tool/scoped-read-file.js";
 import { searchFiles } from "../tool/search-files.js";
 import type { Tool } from "../tool/types.js";
 import { createWriteFile } from "../tool/write-file.js";
+import type { AgentRole } from "./types.js";
 
-export type AgentRole = "scout" | "worker" | "gatekeeper" | "retrospector";
+export type { AgentRole } from "./types.js";
 
 export interface ToolsetPaths {
   /** Absolute path to the cycle log JSONL for the current run. */
