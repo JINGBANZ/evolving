@@ -42,4 +42,17 @@ describe("runtimeFromConfig", () => {
     const runtime = runtimeFromConfig(config);
     expect(typeof runtime.run).toBe("function");
   });
+
+  // Defensive default arm — unreachable in normal TS code thanks to the
+  // discriminated-union exhaustiveness check, but covered here so the
+  // dispatcher file holds the project-wide 95% coverage floor and so a
+  // future config schema variant that someone forgets to wire fails with
+  // the explicit message rather than `undefined.run is not a function`.
+  test("throws on an unknown backend (defensive default arm)", () => {
+    const config = {
+      ...baseConfig,
+      runtime: { backend: "totally-not-a-backend" } as never,
+    } as Config;
+    expect(() => runtimeFromConfig(config)).toThrow(/unknown runtime backend/);
+  });
 });

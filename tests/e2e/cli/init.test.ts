@@ -807,8 +807,10 @@ describe("initCommand", () => {
     expect(await goalPromise).toBe("any goal");
 
     const backendPromise = prompts.backend();
+    // `ai-sdk` is hidden from the init picker (see HIDDEN_AT_INIT in init.ts),
+    // so index 1 is `claude-cli` and index 2 is `codex`.
     input.write("2\n");
-    expect(await backendPromise).toBe("ai-sdk");
+    expect(await backendPromise).toBe("codex");
     prompts.dispose?.();
   });
 

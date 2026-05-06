@@ -138,10 +138,11 @@ interface AgentResult {
 
 ### Backends
 
-Two backends ship; the user picks via `runtime.backend` in `evolving.config.json`:
+Three backends ship; the user picks via `runtime.backend` in `evolving.config.json`:
 
 - **`claude-cli`** — shells out to the `claude` CLI as a fresh subprocess per phase. Uses the existing Claude subscription; no API key required.
 - **`ai-sdk`** — bring-your-own-API-key. Calls AI SDK v6's `generateText` in-process against a provider-native package (e.g. `@ai-sdk/deepseek`). Takes `model: "<provider>/<model>"` (e.g. `"deepseek/deepseek-v4"`); the runtime resolves the prefix to a wired provider and reads the provider's own key from the environment (`DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, etc.). `evolving init` captures the key at setup time and writes it to `<repo>/.env` (gitignored).
+- **`codex`** — drives the OpenAI Codex CLI as a fresh subprocess per phase via `codex exec --json`. Codex brings its own tool palette (shell + edit) and OS-level sandbox (Seatbelt on macOS, Landlock on Linux); the adapter sets `--sandbox=read-only` for Scout/Gatekeeper/Retrospector and `--sandbox=workspace-write` for Worker. The adapter assumes the user has already configured codex (e.g. via `codex login`); evolving does not capture or persist credentials. Per [ADR 018](./decisions/018-adapters-bring-their-own-tools.md).
 
 See [runtime.md](./runtime.md) for the invocation shape, tool wiring, tripwires, and maintenance invariants of each backend, and [runtime-backend-survey.md](./runtime-backend-survey.md) for evaluations of additional candidate backends.
 

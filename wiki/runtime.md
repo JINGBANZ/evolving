@@ -2,7 +2,7 @@
 
 The runtime is the component that drives each pipeline phase (Scout, Worker, Gatekeeper, Retrospector) as an agent session. Given a system prompt, an input, a tool palette, and a working directory, it runs the agent to completion and returns the final structured output.
 
-It is a pluggable boundary. Two backends ship: `claude-cli` (drives a Claude Code subprocess) and `ai-sdk` (in-process Vercel AI SDK call against any provider, defaulting to AI Gateway). Users pick via `runtime.backend` in `evolving.config.json`. The interface admits more backends without orchestrator changes — see [runtime-backend-survey.md](./runtime-backend-survey.md) for evaluations of candidate backends not yet implemented.
+It is a pluggable boundary. Three backends ship: `claude-cli` (drives a Claude Code subprocess), `ai-sdk` (in-process Vercel AI SDK call against any provider, defaulting to AI Gateway), and `codex` (drives the OpenAI Codex CLI as a subprocess). Users pick via `runtime.backend` in `evolving.config.json`. The interface admits more backends without orchestrator changes — see [runtime-backend-survey.md](./runtime-backend-survey.md) for evaluations of candidate backends not yet implemented.
 
 ## Interface
 
@@ -62,7 +62,7 @@ Tools live under `src/tool/*.ts`. Each module exports a `Tool<TInput>`: `{ name,
 Four mechanisms can terminate a phase:
 
 - **Per-phase wall-clock budget** — `runtime.timeBudget.<phase>` from config (see [specification.md §7](./specification.md#7-time-budget-allocation-defaults)). The runtime owns this — it sets a `setTimeout` that aborts the `AbortController` passed to `query()`, the SDK tears down the subprocess, and the runtime returns `status: "timeout"`. The orchestrator translates that into a `crash` cycle with `phase: <name>` and `crashReason: timed_out`.
-- **Event-stream stall detection** — the runtime tracks the timestamp of the last message it observed in the SDK's stream and aborts when the gap exceeds an inactivity threshold (currently 120s, fixed at the source level in `src/agent-runtime/runtime.ts`; no config knob exposed). Distinct from the wall-clock budget: stall fires when the agent stops emitting *any* events (a hung inference, a stuck tool call, a gateway-side hang); wall-clock fires when the budget elapses regardless of activity. Returns `status: "stalled"`, surfaced as `crashReason: stalled`. A constructor-time `stallTimeoutMs` override is internal to the module and used only by tests.
+- **Event-stream stall detection** — the runtime tracks the timestamp of the last message it observed in the SDK's stream and aborts when the gap exceeds an inactivity threshold (currently 120s, fixed at the source level in `src/agent-runtime/adapters/claude-cli.ts`; no config knob exposed). Distinct from the wall-clock budget: stall fires when the agent stops emitting *any* events (a hung inference, a stuck tool call, a gateway-side hang); wall-clock fires when the budget elapses regardless of activity. Returns `status: "stalled"`, surfaced as `crashReason: stalled`. A constructor-time `stallTimeoutMs` override is internal to the module and used only by tests.
 - **Cumulative token cap** — `safety.maxTokensPerCycle`. Evaluated after each phase returns. If the running total exceeds the cap, the cycle resolves as `crash` with `crashReason: token_budget_exhausted`.
 - **Whole-cycle timeout** — `runtime.timeoutMinutes`. The outer cap; kills anything still running when the cycle exceeds it.
 
@@ -88,7 +88,7 @@ Each phase calls `generateText({ model, system, prompt, tools, stopWhen, abortSi
 
 ### Provider routing
 
-Models are passed as strings (`"<provider>/<model>"`). The runtime resolves the `<provider>` prefix against a small registry in `src/agent-runtime/runtime.ts` (`MODEL_PROVIDERS`) that maps each prefix to a provider-native package (e.g. `@ai-sdk/deepseek`) and the env var that package reads its API key from (e.g. `DEEPSEEK_API_KEY`). Adding a new provider is a three-step change: install the `@ai-sdk/<provider>` package, add a `MODEL_PROVIDERS` entry, and (optionally) add a preset to the init flow's curated model list. An unknown prefix throws `UnknownProviderError` at runtime construction, before any cycle starts.
+Models are passed as strings (`"<provider>/<model>"`). The runtime resolves the `<provider>` prefix against a small registry in `src/agent-runtime/adapters/ai-sdk.ts` (`MODEL_PROVIDERS`) that maps each prefix to a provider-native package (e.g. `@ai-sdk/deepseek`) and the env var that package reads its API key from (e.g. `DEEPSEEK_API_KEY`). Adding a new provider is a three-step change: install the `@ai-sdk/<provider>` package, add a `MODEL_PROVIDERS` entry, and (optionally) add a preset to the init flow's curated model list. An unknown prefix throws `UnknownProviderError` at runtime construction, before any cycle starts.
 
 ### Inner loop step cap
 
@@ -116,6 +116,54 @@ Token totals come from `result.totalUsage.inputTokens + outputTokens`. AI SDK's 
 - **AI SDK has no built-in tools to disable.** Unlike Claude Code, there is no `tools: []` lever — tools are *only* what the runtime passes in. ADR 006's "no host built-ins" invariant is satisfied by construction.
 - **The `ai` package is pinned in `package.json`.** When upgrading, audit `LanguageModelUsage` (token field shape), `GenerateTextResult.finishReason` enum members, and the `tool({ inputSchema, execute })` shape — all three are read directly by the runtime.
 - **`stopWhen` must be set.** The AI SDK default is `stepCountIs(1)`, which means no tool loop. The runtime sets `stepCountIs(maxSteps)` explicitly; do not drop this in any refactor.
+
+## Backend: `codex`
+
+### Per-phase fresh subprocess via `codex exec`
+
+Each phase spawns a fresh `codex exec --json` subprocess. Codex brings its own tool palette (shell + file edit) and its own OS-level sandbox (Seatbelt on macOS, Landlock on Linux), so the orchestrator does not inject Evolving's `Tool<T>[]` palette and the per-cycle `SandboxManager` is unused for the agent's bash. ASRT continues to gate orchestrator-side spawns (`runTests`, `runMetrics`, `setup`). Per [ADR 018](./decisions/018-adapters-bring-their-own-tools.md).
+
+### Invocation shape
+
+```
+codex exec
+  --cd <workingDir>
+  --model <model>             # e.g. gpt-5-codex
+  --sandbox <mode>             # read-only for scout/gatekeeper/retrospector;
+                               # workspace-write for worker
+  --ephemeral                  # do not persist a session rollout file
+  --json                       # JSONL event stream on stdout
+  <composedInput>              # systemPrompt + "---" + input as positional arg
+```
+
+Codex doesn't accept a system-prompt flag, so the adapter prepends the orchestrator's system prompt to the user input separated by `\n\n---\n\n`. Per-role sandbox flows in via `AgentRunOptions.role`; the orchestrator's `runAgent` wrapper threads the phase through.
+
+### JSONL event parser
+
+Codex's `--json` flag emits a structured event stream on stdout. The adapter scans line-by-line for three event types:
+
+- **`item.completed` with `item.type === "agent_message"`** — the agent's text. The most recent one is taken as the final answer.
+- **`turn.completed` with `usage`** — `input_tokens + output_tokens` are summed across all turns for the per-cycle token cap.
+- **`error`** — any error events are joined into the diagnostic returned on non-zero exit.
+
+Other event types (`thread.started`, `turn.started`, `item.started`, item types `reasoning` / `command_execution` / `file_change` / `mcp_tool_call` / `web_search` / `plan_update`) are ignored. Malformed lines are tolerated — Codex sometimes prints non-JSON setup text before the stream begins.
+
+### Status mapping
+
+- Exit `0` → `status: "ok"`, `output: <final agent_message text>`.
+- Non-zero exit → `status: "error"`, `output: codex exec exited <code>: <error events; or "no error event"> [stderr: <last 3 lines>]`.
+- Timeout (`AbortController` fires) → `status: "timeout"`.
+- Synchronous spawn throw or child `'error'` event → `status: "error"`.
+
+### Authentication
+
+The adapter assumes the user has already configured codex; `evolving init` prompts only for the model id and does not capture or persist credentials. See [Codex's own docs](https://github.com/openai/codex) for the supported auth mechanisms (ChatGPT-account login, env-var-based API keys, etc.) — codex is the source of truth for what it accepts, and evolving deliberately stays out of that loop.
+
+### Maintenance invariants
+
+- **Output field captures only the final `agent_message`.** Intermediate `agent_message` events are overwritten as the stream progresses; the orchestrator's structured-output schema parser sees the last text emitted before `turn.completed`.
+- **Token sums include every `turn.completed`.** A multi-turn session pre-`exec` may emit several; we sum input + output across all of them, not just the last.
+- **Codex CLI version drift.** The JSONL event taxonomy is stable across recent releases (per `runtime-backend-survey.md`), but a smoke tripwire test pinned to a specific Codex version would catch regressions before they reach production cycles. Currently the adapter has unit tests against synthetic streams only.
 
 ## What the runtime does not do
 

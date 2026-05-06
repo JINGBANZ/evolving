@@ -176,6 +176,7 @@ export async function runAgent<TOutput>(
     tools,
     timeoutMs,
     workingDir: params.workingDir,
+    role: params.role,
   });
   if (first.status !== "ok") return runtimeFailed(first);
 
@@ -199,6 +200,7 @@ export async function runAgent<TOutput>(
     tools,
     timeoutMs,
     workingDir: params.workingDir,
+    role: params.role,
   });
   const totalTokens = first.tokensUsed + retry.tokensUsed;
   const totalDuration = first.durationMs + retry.durationMs;

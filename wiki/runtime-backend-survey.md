@@ -41,7 +41,7 @@ The two candidates here are **Codex CLI** (subagent CLI) and **Goose** (subagent
 
 - `npm i -g @openai/codex` or `brew install --cask codex`. Optional `@openai/codex-sdk` for TypeScript embedding (`npm i @openai/codex-sdk`, Node ≥18); a Python SDK exists in editable-install form.
 - Headless command: `codex exec` (alias `codex e`). Single-session, exits when the agent decides it's done.
-- **Auth for automation:** `CODEX_API_KEY` env var (`codex login status` to verify); ChatGPT-account auth also works for desktop use but is not the right fit for CI.
+- **Auth for automation:** codex's own auth mechanisms — see codex's docs for the current set of options (`codex login status` verifies the active auth). Evolving stays out of this loop and assumes the user has codex configured.
 - **Termination:** process exits at task completion; non-zero exit on auth failure, sandbox violation, schema validation failure, or `git apply` conflict.
 
 ### Flags on `codex exec`
