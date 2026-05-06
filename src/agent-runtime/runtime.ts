@@ -1,24 +1,32 @@
 /**
  * Agent runtime — the pluggable boundary that drives each pipeline phase
- * (Scout, Worker, Gatekeeper, Retrospector) as an agent session. Two
+ * (Scout, Worker, Gatekeeper, Retrospector) as an agent session. Three
  * adapter modules ship under `./adapters/`: `claude-cli` (drives a Claude
- * Code subprocess via the Claude Agent SDK) and `ai-sdk` (in-process AI
- * SDK call against a provider's native API).
+ * Code subprocess via the Claude Agent SDK), `ai-sdk` (in-process AI SDK
+ * call against a provider's native API), and `codex` (drives the OpenAI
+ * Codex CLI as a subprocess via `codex exec --json`).
  *
  * This module is the public surface: it re-exports the shared types and
  * each adapter's creator, and owns the {@link runtimeFromConfig} dispatcher
  * that selects an adapter from `evolving.config.json`. Per-adapter
  * implementation detail lives in the corresponding file under `./adapters/`.
  *
- * **Tool palette discipline.** Both backends disable any host built-in
- * tools and surface only Evolving's `Tool<T>[]` — Claude CLI via
+ * **Tool palette discipline.** `claude-cli` and `ai-sdk` disable any host
+ * built-in tools and surface only Evolving's `Tool<T>[]` — Claude CLI via
  * `mcpServers` + `tools: []`, AI SDK via the explicit `tools` parameter
  * (the SDK has no built-ins to disable). Per
- * [ADR 006](../../wiki/decisions/006-runtime-adapter.md).
+ * [ADR 006](../../wiki/decisions/006-runtime-adapter.md). The `codex`
+ * adapter takes the opposite path: codex brings its own tool palette
+ * (shell + edit) and OS-level sandbox (Seatbelt / Landlock), and the
+ * adapter does not inject Evolving's `Tool<T>[]`. Per
+ * [ADR 018](../../wiki/decisions/018-adapters-bring-their-own-tools.md).
  *
- * **Streaming is deferred.** Neither backend parses intermediate tool
- * events; both return only the final aggregate result. Per
+ * **Streaming.** `claude-cli` and `ai-sdk` defer intermediate-event
+ * parsing and return only the final aggregate result, per
  * [ADR 007](../../wiki/decisions/007-defer-streaming-and-loop-detector.md).
+ * The `codex` adapter consumes its JSONL event stream line-by-line to
+ * extract the final `agent_message` and per-turn token usage, but does
+ * not surface intermediate events to the orchestrator either.
  */
 
 import type { Config } from "../schema/config.js";

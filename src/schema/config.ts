@@ -93,9 +93,9 @@ const codexRuntime = z.object({
   backend: z.literal("codex"),
   /**
    * Codex model id (e.g. "gpt-5-codex", "gpt-5.4"). Passed verbatim to
-   * `codex exec --model`. Authentication is the user's responsibility —
-   * `codex login` for ChatGPT-account auth, or `CODEX_API_KEY` in the
-   * environment for headless / API-key auth.
+   * `codex exec --model`. Authentication is the user's responsibility; the
+   * adapter assumes a working codex install (see codex's own docs for the
+   * supported auth mechanisms).
    */
   model: z.string().min(1),
   timeoutMinutes: z.number().positive(),

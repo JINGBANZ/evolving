@@ -157,12 +157,7 @@ Other event types (`thread.started`, `turn.started`, `item.started`, item types 
 
 ### Authentication
 
-Authentication is the user's responsibility, not `evolving init`'s. Production options:
-
-- **`codex login`** — ChatGPT-account auth, persisted by Codex itself.
-- **`CODEX_API_KEY`** — env var, suitable for headless / CI usage.
-
-`evolving init` prompts only for the model id; the user runs `codex login` (or sets `CODEX_API_KEY`) separately. The adapter does not capture or persist credentials.
+The adapter assumes the user has already configured codex; `evolving init` prompts only for the model id and does not capture or persist credentials. See [Codex's own docs](https://github.com/openai/codex) for the supported auth mechanisms (ChatGPT-account login, env-var-based API keys, etc.) — codex is the source of truth for what it accepts, and evolving deliberately stays out of that loop.
 
 ### Maintenance invariants
 
