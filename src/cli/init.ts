@@ -158,6 +158,22 @@ const MODEL_PRESETS: SelectOption[] = [
   { value: "deepseek/deepseek-v4", label: "DeepSeek V4", description: "DeepSeek" },
 ];
 
+/**
+ * Backends wired through the schema, dispatcher, and `BACKEND_INIT` registry
+ * but **hidden from the interactive picker** in `defaultPrompts.backend`.
+ *
+ * The ai-sdk adapter is fully functional — its schema variant, runtime
+ * dispatcher arm, init handler, tests, and `runtime.md` documentation all
+ * remain in place — so a user who wants to drive a non-Anthropic, non-Codex
+ * provider can still set `runtime.backend = "ai-sdk"` (with the matching
+ * `model` and `<PROVIDER>_API_KEY`) by editing `evolving.config.json` by
+ * hand. The init flow simply doesn't lead them there: claude-cli and codex
+ * are the two paths we actively support.
+ *
+ * To re-surface ai-sdk, drop it from this list.
+ */
+const HIDDEN_AT_INIT: readonly BackendName[] = ["ai-sdk"];
+
 const BACKEND_INIT: BackendInitMap = {
   "claude-cli": {
     label: "Claude Code (uses your Claude subscription; no API key required)",
@@ -676,7 +692,13 @@ export function defaultPrompts(
     backend: async () => {
       return await askSelect({
         question: "Runtime backend:",
-        options: BACKEND_NAMES.map((name) => ({
+        // `ai-sdk` is intentionally hidden from the interactive picker. The
+        // adapter, schema variant, and BACKEND_INIT entry remain wired so
+        // power users can opt in by editing `evolving.config.json` directly
+        // (`runtime.backend = "ai-sdk"` + `model = "<provider>/<model>"`),
+        // but the canonical init paths surface only the two backends we
+        // actively support: claude-cli and codex.
+        options: BACKEND_NAMES.filter((name) => !HIDDEN_AT_INIT.includes(name)).map((name) => ({
           value: name,
           label: BACKEND_INIT[name].label,
         })),
