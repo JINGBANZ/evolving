@@ -12,8 +12,8 @@ First, [ADR 015](./015-worktree-sandbox-architecture.md) and [ADR 017](./017-asr
 
 Second, mature standalone coding agents — Codex CLI in particular — now ship sandbox + tool capabilities that match or exceed what `src/tool/*` provides:
 
-- Codex `--sandbox={read-only,workspace-write}` is enforced by Seatbelt on macOS and Landlock on Linux at the OS level, the same kernel primitives ASRT wraps. Worker scope (writes inside the worktree only) and Scout/Gatekeeper scope (read-only) map 1:1 onto these flags.
-- Codex `--output-schema` validates the agent's final message against a JSON Schema server-side, displacing the spec §1 "schema-parse + one retry" pattern with a stronger guarantee.
+- Codex `--sandbox={read-only,workspace-write}` is enforced by Seatbelt on macOS and Landlock on Linux at the OS level — the same class of isolation ASRT provides for orchestrator-side spawns, though via different Linux primitives (Codex: Landlock; ASRT: bwrap). Worker scope (writes inside the worktree only) and Scout/Gatekeeper scope (read-only) map 1:1 onto these flags.
+- Codex `--output-schema` constrains the agent's final message against a JSON Schema, enforced at the model API level — the model refuses to emit non-conforming output, displacing the spec §1 "schema-parse + one retry" pattern with a stronger guarantee.
 - Codex's stream-json / json-event-stream output is structured-captured per [runtime-backend-survey.md](../runtime-backend-survey.md).
 
 The rejected alternative in ADR 013 — *"Replace `src/tool/` with `vercel-labs/bash-tool` instead of adapting Evolving's existing tools"* — explicitly named "this can be done independently after the AI SDK adapter is proven." That follow-on now applies more broadly: the AI SDK adapter (`ai-sdk`) is the only backend that *needs* the orchestrator-owned palette; every other credible adapter brings its own tools.
@@ -51,9 +51,7 @@ Concrete consequences for each piece of the current contract:
 - **Retrospector log access**: the orchestrator passes the log path as input and configures the adapter to grant a read-only widening for that path. The agent reads the log with its own tools, instead of via a bespoke `readLog` tool.
 - **`ai-sdk` backend**: dropped. AI SDK ships only tool *schemas* for some providers, not executors — keeping it would require keeping a slimmed-down `src/tool/*` purely to back the schemas, defeating the simplification. The user-facing replacement for "BYOK against any provider" is to add a `bringsTools: true` adapter for an OpenAI-compatible CLI when a credible one ships, or to lean on Codex's own `--oss` / OpenAI-compatible provider routing.
 
-The migration is staged across four chunks per ADR 018's implementation plan (extract `AgentDef`, port `claude-cli`; add Codex; drop `ai-sdk` + `src/tool/`); each chunk lands its spec sync atomically with the code so the wiki never describes a state the code doesn't implement.
-
-The "how it works" details — the `AgentDef` interface, per-format stream parsers, the role-to-invocation-flag mapping per adapter, the normalized event envelope — belong in `runtime.md` and `specification.md` §2/§3 and land in those pages as the implementation chunks ship.
+The "how it works" details — the `AgentDef` interface, per-format stream parsers, the role-to-invocation-flag mapping per adapter, the normalized event envelope — belong in `runtime.md` and `specification.md` §2/§3 and land in those pages as the implementation chunks ship. The chunk sequencing itself lives in [`status.md`](../status.md) "Not yet built".
 
 ## Alternatives considered
 
@@ -68,7 +66,7 @@ The "how it works" details — the `AgentDef` interface, per-format stream parse
 
 - `src/tool/*` retires (eleven files; the entire Tool Layer Contract). Tests asserting tool-layer truncation strategies and per-tool size handling delete with it.
 - Adding a new adapter (Goose, OpenCode, future CLIs) is a discrete `AgentDef` entry plus a stream parser — no parallel tool palette per adapter.
-- Codex's `--output-schema` server-side validation makes the spec §1 "one-shot retry on malformed output" path either dead code or reserved for adapters without native schema support — the Gatekeeper's typed verdict is enforced at the agent boundary.
+- Codex's `--output-schema` model-level validation makes the spec §1 "one-shot retry on malformed output" path either dead code or reserved for adapters without native schema support — the Gatekeeper's typed verdict is enforced at the agent boundary.
 - The role-to-invocation-flag mapping is small, declarative, and lives next to each `AgentDef` — easier to audit than the spread between `toolset.ts`, `mcp-server.ts`, and `ai-sdk-tools.ts` today.
 
 **Harder:**
