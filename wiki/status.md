@@ -162,7 +162,7 @@ See [ADR 009](./decisions/009-quality-gates.md) for the toolchain rationale.
 
 Order is roughly the next chunks we'd take in, but not strict — pick what unblocks the most downstream work.
 
-- (none currently tracked)
+- **Adapter refactor per [ADR 018](./decisions/018-adapters-bring-their-own-tools.md).** Four staged chunks: (1) extract a typed `AgentDef` shape and port the existing `claude-cli` runtime to it, no behavior change; (2) add the Codex adapter under the same shape (`--sandbox=read-only|workspace-write`, `--output-schema`, JSONL stream parser); (3) drop the `ai-sdk` backend; (4) delete `src/tool/*` and the orchestrator-side palette assembly. Each chunk lands its spec sync (§2/§3/§10/§11 and `runtime.md`) atomically with the code so the wiki never describes a state the code doesn't implement.
 
 ---
 
@@ -170,4 +170,4 @@ Order is roughly the next chunks we'd take in, but not strict — pick what unbl
 
 If anything in the wiki currently disagrees with `src/`, list it here so a future chunk can reconcile rather than discovering it by accident. Empty is the goal state.
 
-- (none currently tracked)
+- **ADR 006 and ADR 013 are marked superseded by [ADR 018](./decisions/018-adapters-bring-their-own-tools.md), but `src/` still implements their palette-based model.** [`runtime.md`](./runtime.md) and [specification.md §2/§3/§10/§11](./specification.md) describe the current implementation (orchestrator-owned `Tool<T>[]` palette, `claude-cli` + `ai-sdk` backends) and remain authoritative for what the code does. The new shape will land in those pages atomically with each migration chunk listed under "Not yet built." Until then, ADR 018 is the forward-looking decision; the wiki's prose is the live contract.

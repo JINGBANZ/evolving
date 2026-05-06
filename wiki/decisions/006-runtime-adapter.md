@@ -1,6 +1,6 @@
 # 006. Runtime adapter disables Claude Code built-in tools; exposes the spec's toolset via an in-process MCP server
 
-**Status:** accepted
+**Status:** superseded by [018](./018-adapters-bring-their-own-tools.md)
 
 > See [runtime.md](../runtime.md) for what the runtime does and how it works. This ADR records why we picked that shape over the alternatives.
 

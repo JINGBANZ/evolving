@@ -1,6 +1,6 @@
 # 013. The `ai-sdk` runtime backend uses Vercel AI SDK in-process, not a subagent CLI
 
-**Status:** accepted
+**Status:** superseded by [018](./018-adapters-bring-their-own-tools.md)
 
 > See [runtime.md §Backend: `ai-sdk`](../runtime.md#backend-ai-sdk) for what the backend does and how it works. This ADR records why AI SDK was chosen over the alternatives.
 
