@@ -24,49 +24,75 @@ The dispatcher uses TypeScript exhaustiveness (`const _exhaustive: never = r`) s
 
 ### Per-phase fresh subprocess
 
-Each phase spawns a fresh Claude Code subprocess via the Claude Agent SDK's `query()`. Scout, Worker, and Gatekeeper each get their own process, exit, and measured tokens. The orchestrator does not reuse one long-lived Claude Code session across phases. See [decisions/006](./decisions/006-runtime-adapter.md) for the trade-off against session-reuse.
+Each phase spawns a fresh `claude` CLI subprocess directly via `node:child_process.spawn`. Scout, Worker, Gatekeeper, and Retrospector each get their own process, exit, and measured tokens. The orchestrator does not reuse one long-lived Claude Code session across phases. The adapter lifecycle lives in [`src/agent-runtime/adapters/claude-cli.ts`](../src/agent-runtime/adapters/claude-cli.ts).
+
+Per-role OS isolation and the agent's tool palette come from the Claude Code host itself: built-in `Read`, `Edit`, `Write`, `Glob`, `Grep`, and `Bash` are gated by the host's permission rules and (for `Bash`) confined by an OS-level sandbox — Seatbelt on macOS, [bubblewrap](https://github.com/containers/bubblewrap) on Linux. See [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md) for the rationale and the [Claude Code sandboxing docs](https://code.claude.com/docs/en/sandboxing) for the host-side mechanism.
 
 ### Invocation shape
 
-The runtime calls `query({ prompt, options })` from `@anthropic-ai/claude-agent-sdk` — the SDK manages the subprocess, MCP transport, and message stream. The `Options` object passed in is:
+The adapter assembles argv, spawns the binary, writes one stream-json user turn to stdin, closes stdin, and parses stdout line-by-line:
 
-```ts
-{
-  systemPrompt:    <role prompt>,                       // full replacement (string form, not the preset shape)
-  cwd:             <project root>,
-  tools:           [],                                  // disable every Claude Code built-in
-  mcpServers:      { evolving: <in-process MCP server> },
-  allowedTools:    ["mcp__evolving__<tool>", ...],      // role palette from §3
-  abortController: <per-phase timeout>,
-}
+```
+claude
+  -p
+  --output-format=stream-json
+  --input-format=stream-json
+  --settings <inline JSON>          # per-role; see below
+  --system-prompt <role prompt>     # full replacement, no Claude Code preset prefix
 ```
 
-The fields are load-bearing:
+- **stdin protocol.** A single line — `{"type":"user","message":{"role":"user","content":<input>}}\n` — followed by EOF. Multi-turn input is not used.
+- **stdout protocol.** Line-buffered JSONL on the stream-json envelope. Stderr accumulates separately and contributes the last three lines to the diagnostic on a non-zero exit.
+- **`--system-prompt <text>` is the full replacement.** It replaces Claude Code's default system prompt entirely; the host's preset prefix never enters agent context.
+- **`--settings <inline JSON>`** is the per-role configuration object built by [`buildClaudeSettings`](../src/agent-runtime/adapters/claude-settings.ts). The Claude Code CLI accepts this inline payload as well as a settings-file path; passing it inline avoids a per-cycle file write.
 
-- **`systemPrompt: string` is a full replacement.** The string form replaces Claude Code's default system prompt entirely. The `{ type: 'preset', preset: 'claude_code', append: '...' }` form would leak the default into agent context; that is a regression.
-- **`tools: []` disables every Claude Code built-in.** The SDK's empty-base-set option drops `Read`, `Edit`, `Write`, `Bash`, `Grep`, `Glob`, `Agent`, and any future built-ins in one move. See [decisions/006](./decisions/006-runtime-adapter.md) for why the built-ins are disabled. No deny-list maintenance needed.
-- **`mcpServers` registers the in-process MCP server** constructed by the runtime. See *In-process MCP server* below.
-- **`allowedTools` enumerates the role's MCP-prefixed palette** from [specification.md §3](./specification.md#3-tool-permissions-per-agent). Scout/Gatekeeper get read-only tools; Worker adds `runCommand`, `writeFile`, and `deleteFile`; Retrospector gets `readLog` and a scoped `readFile`. The SDK auto-allows these without prompting.
-- **`abortController`** is the per-phase timeout handle (see *Tripwires* below).
+### Per-role settings
 
-V1 does not consume intermediate streaming events; the runtime drains the message stream and reads the final `SDKResultMessage` for `result` (output) and `usage.input_tokens + output_tokens` (token count). See [decisions/007](./decisions/007-defer-streaming-and-loop-detector.md).
+[`buildClaudeSettings`](../src/agent-runtime/adapters/claude-settings.ts) emits one of three shapes keyed on `AgentRunOptions.role`. Every shape sets `sandbox.enabled: true`, `sandbox.failIfUnavailable: true`, and `sandbox.network.allowedDomains` to the orchestrator-provided list (model API plus `runtime.allowedDomains` from `evolving.config.json`).
 
-### In-process MCP server
+| Role | `filesystem.allowRead` | `filesystem.allowWrite` | `filesystem.denyWrite` | `permissions.allow` | `permissions.deny` |
+|---|---|---|---|---|---|
+| `scout` | `[worktree]` | `[]` | — | `Read(*)`, `Glob(*)`, `Grep(*)` | `Edit(*)`, `Write(*)`, `Bash(*)` |
+| `worker` | `[worktree]` | `[worktree]` | `[worktree/.git]` | `Read(*)`, `Edit(*)`, `Write(*)`, `Glob(*)`, `Grep(*)`, `Bash(*)` | — |
+| `gatekeeper` | `[worktree]` | `[]` | — | `Read(*)`, `Glob(*)`, `Grep(*)` | `Edit(*)`, `Write(*)`, `Bash(*)` |
+| `retrospector` | `[worktree, logPath]` | `[]` | — | `Read(*)`, `Glob(*)`, `Grep(*)` | `Edit(*)`, `Write(*)`, `Bash(*)` |
 
-Tools live under `src/tool/*.ts`. Each module exports a `Tool<TInput>`: `{ name, description, inputSchema, execute, maxResultSizeChars? }` producing a `ToolResult` per the Tool Layer Contract ([specification.md §3](./specification.md#tool-layer-contract)). A tool may be a static export (`readFile`, `listFiles`, `searchFiles`) or a factory product — `createRunCommand({ sandbox, … })` returns a closure-bound `Tool` so the per-cycle sandbox stays out of `ToolContext`. The runtime treats both shapes identically.
+Scout and Gatekeeper share an identical settings shape — both are read-only review roles over the worktree. Retrospector widens `allowRead` to include the cycle log path so a native `Read(<logPath>)` succeeds; the Retrospector arm of `buildClaudeSettings` throws if `logPath` is absent. Worker is the only role with write access, scoped to the worktree and explicitly denying writes under `.git`. The full [Claude Code settings docs](https://code.claude.com/docs/en/settings#sandbox-settings) describe the sandbox/permissions schema in detail.
 
-`src/agent-runtime/mcp-server.ts` wraps these into an SDK MCP server via `createSdkMcpServer({ name: "evolving", tools })`. Each tool's Zod object schema becomes the MCP tool's input schema; the structured `ToolResult { data, isError }` becomes a `CallToolResult` with one text-content block; the per-tool `maxResultSizeChars` hard backstop runs *after* the tool's own size strategy. The MCP name prefix is `mcp__evolving__<tool>`; the role-specific `allowedTools` value is built from this prefix plus the tool names for that role.
+### Stream parsing
+
+[`parseClaudeStreamLine`](../src/agent-runtime/adapters/claude-stream.ts) consumes one stdout line and returns a typed event or `null`. The adapter accumulates events and folds them via `extractFinalResult`. Four event kinds are recognized:
+
+- **`system-init`** — session start (carries `session_id`, `cwd`).
+- **`system-violation`** — sandbox violation from the host (carries `tool`, `message`); collected for the diagnostic on a non-zero exit and surfaced into the cycle log as a `ViolationSummary`.
+- **`assistant-text`** — assistant text block (one per `text` content part).
+- **`result`** — terminal aggregate. Carries the final `result` string, the `subtype` (`success` | `error`), and the four `usage` token fields (`input_tokens`, `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`); the parser sums all four for the per-cycle token cap.
+
+Malformed lines and unrecognized shapes are tolerated — the parser returns `null` and the adapter skips the line. This keeps non-JSON setup output and forward-compatible event types from crashing a cycle.
+
+### `failIfUnavailable: true` is a contract
+
+Per [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md), every settings payload this adapter emits sets `sandbox.failIfUnavailable: true` explicitly. Claude Code's documented default is `false` — meaning a missing sandbox dependency (e.g. bubblewrap not installed on a Linux host) silently falls back to *unsandboxed* agent bash. Autonomous cycles cannot accept that fallback: the worktree-as-kernel-boundary guarantee is what makes a Worker mistake recoverable. The adapter is the responsible enforcement point; `buildClaudeSettings` is the single emitter.
 
 ### Tripwires
 
 Four mechanisms can terminate a phase:
 
-- **Per-phase wall-clock budget** — `runtime.timeBudget.<phase>` from config (see [specification.md §7](./specification.md#7-time-budget-allocation-defaults)). The runtime owns this — it sets a `setTimeout` that aborts the `AbortController` passed to `query()`, the SDK tears down the subprocess, and the runtime returns `status: "timeout"`. The orchestrator translates that into a `crash` cycle with `phase: <name>` and `crashReason: timed_out`.
-- **Event-stream stall detection** — the runtime tracks the timestamp of the last message it observed in the SDK's stream and aborts when the gap exceeds an inactivity threshold (currently 120s, fixed at the source level in `src/agent-runtime/adapters/claude-cli.ts`; no config knob exposed). Distinct from the wall-clock budget: stall fires when the agent stops emitting *any* events (a hung inference, a stuck tool call, a gateway-side hang); wall-clock fires when the budget elapses regardless of activity. Returns `status: "stalled"`, surfaced as `crashReason: stalled`. A constructor-time `stallTimeoutMs` override is internal to the module and used only by tests.
+- **Per-phase wall-clock budget** — `runtime.timeBudget.<phase>` from config (see [specification.md §7](./specification.md#7-time-budget-allocation-defaults)). The runtime owns this — a `setTimeout` aborts the `AbortController` passed to `spawn`, the child is torn down, and the runtime returns `status: "timeout"`. The orchestrator translates that into a `crash` cycle with `phase: <name>` and `crashReason: timed_out`.
+- **Event-stream stall detection** — the adapter tracks the timestamp of the last parsed event and aborts when the gap exceeds an inactivity threshold (120s, defined as `STALL_TIMEOUT_MS` in [`src/agent-runtime/adapters/claude-cli.ts`](../src/agent-runtime/adapters/claude-cli.ts); no config knob exposed). Distinct from the wall-clock budget: stall fires when the agent stops emitting *any* events (a hung inference, a stuck tool call, a gateway-side hang); wall-clock fires when the budget elapses regardless of activity. Returns `status: "stalled"`, surfaced as `crashReason: stalled`. A constructor-time `stallTimeoutMs` override exists for tests only.
 - **Cumulative token cap** — `safety.maxTokensPerCycle`. Evaluated after each phase returns. If the running total exceeds the cap, the cycle resolves as `crash` with `crashReason: token_budget_exhausted`.
 - **Whole-cycle timeout** — `runtime.timeoutMinutes`. The outer cap; kills anything still running when the cycle exceeds it.
 
-V1 does not inspect streaming tool-call events for content (only their arrival timestamps for stall detection) and does not run a per-turn loop detector. A Worker stuck in a tight loop will trip the stall tripwire only if the loop also stops emitting events; an active loop emitting messages every few seconds burns its wall-clock budget instead. See [decisions/007](./decisions/007-defer-streaming-and-loop-detector.md) for the deeper streaming/loop-detector deferral.
+The adapter does not inspect intermediate stream events for content (only their arrival timestamps for stall detection) and does not run a per-turn loop detector. A Worker stuck in a tight loop will trip the stall tripwire only if the loop also stops emitting events; an active loop emitting messages every few seconds burns its wall-clock budget instead. See [decisions/007](./decisions/007-defer-streaming-and-loop-detector.md).
+
+### Cycle log violations
+
+Sandbox-violation entries in the cycle log come from two channels under the `ViolationSummary` schema:
+
+- **Agent-side** — `system-violation` events from Claude Code's stream-json on this adapter's stdout, surfaced by [`parseClaudeStreamLine`](../src/agent-runtime/adapters/claude-stream.ts). These cover the agent's `Bash` subprocesses and any file-tool denials enforced by the host's permission rules.
+- **Orchestrator-side** — ASRT violation events from `runTests`, `runMetrics`, and `setup` spawns wrapped by `src/sandbox/manager.ts`, per [ADR 017](./decisions/017-asrt-process-sandbox.md).
+
+`ViolationSummary` unifies the two sources; the cycle log consumer does not distinguish them by origin. See [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md) for the split between agent-path and orchestrator-path enforcement.
 
 ## Backend: `ai-sdk`
 
