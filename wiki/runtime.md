@@ -94,6 +94,11 @@ Sandbox-violation entries in the cycle log come from two channels under the `Vio
 
 `ViolationSummary` unifies the two sources; the cycle log consumer does not distinguish them by origin. See [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md) for the split between agent-path and orchestrator-path enforcement.
 
+### Maintenance invariants
+
+- **`sandbox.failIfUnavailable: true` on every emitted settings payload.** Per [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md), the documented Claude Code default is `false` — a missing sandbox dependency would silently fall back to *unsandboxed* agent bash. `buildClaudeSettings` is the single emitter of this flag and must keep it set explicitly for every role.
+- **Stream-json schema drift.** `parseClaudeStreamLine` reads `system-init`, `system-violation`, `assistant-text`, and `result` shapes from Claude Code's stdout. The parser tolerates unknown shapes by returning `null`, but the four it *does* read (notably `result.usage` with its four token fields and `system-violation`'s `tool` / `message`) are load-bearing. When upgrading the Claude Code CLI, audit those shapes — a silent rename to `usage.input` or a restructured `system-violation` would zero out token accounting or drop violations from the cycle log without crashing.
+
 ## Backend: `ai-sdk`
 
 ### In-process call to Vercel AI SDK
@@ -193,13 +198,5 @@ The adapter assumes the user has already configured codex; `evolving init` promp
 
 ## What the runtime does not do
 
-- **It does not choose the tool palette.** The orchestrator passes `tools` per phase via `buildToolset(role, config, paths)` from `src/agent-runtime/toolset.ts`, which materializes the toolset map in [specification.md §3](./specification.md#3-tool-permissions-per-agent).
 - **It does not validate agent output.** The orchestrator runs `Schema.safeParse()` on the returned `output` string and decides whether to retry or crash. See [specification.md §1](./specification.md#1-agent-output-schemas).
 - **It does not own branch safety or git state.** The orchestrator owns all git operations (checkpoint, reset, commit). The runtime never calls git.
-
-## Maintenance invariants
-
-- **`tools: []` is the disable-all-built-ins lever.** Do not pass a `tools: [...non-empty...]` or `tools: { type: 'preset', preset: 'claude_code' }` from the runtime — either form would re-enable Claude Code built-ins and break ADR 006's invariant. New SDK option shapes that override this layer must be vetted before adoption.
-- **Do not pass `agents` from the runtime.** The SDK's `agents` option lets the model invoke subagents via the Agent tool, and each subagent has its own `tools` palette that *bypasses* the parent's `tools: []` disable. Adding `agents` for any reason silently re-opens Bash/Read/Edit/etc. inside the subagent. If subagent dispatch ever becomes desirable, the orchestrator must thread the same `tools: []` discipline through every subagent definition.
-- **`systemPrompt` must stay a plain string.** Switching to the `{ type: 'preset', preset: 'claude_code', append: '...' }` form would re-introduce Claude Code's default system prompt. Any future need for shared prefix content goes through the orchestrator's preamble assembly, not the SDK preset.
-- **The SDK is pinned in `package.json`.** When upgrading `@anthropic-ai/claude-agent-sdk`, audit the `Options` shape for changes to `tools` / `agents` semantics and the `SDKResultMessage` shape (we read `subtype === "success"`, `result`, and the cached + uncached token fields on `usage`).
