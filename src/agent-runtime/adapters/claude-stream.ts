@@ -30,9 +30,39 @@ export function parseClaudeStreamLine(line: string): ClaudeStreamEvent | null {
     if (typeof raw.session_id !== "string" || typeof raw.cwd !== "string") return null;
     return { kind: "system-init", sessionId: raw.session_id, cwd: raw.cwd };
   }
+  if (raw.type === "system" && raw.subtype === "sandbox_violation") {
+    if (typeof raw.tool !== "string" || typeof raw.message !== "string") return null;
+    return { kind: "system-violation", tool: raw.tool, message: raw.message };
+  }
+  if (raw.type === "assistant" && isRecord(raw.message)) {
+    const content = raw.message.content;
+    if (!Array.isArray(content)) return null;
+    const textBlock = content.find(
+      (b): b is { type: "text"; text: string } =>
+        isRecord(b) && b.type === "text" && typeof b.text === "string",
+    );
+    if (!textBlock) return null;
+    return { kind: "assistant-text", text: textBlock.text };
+  }
+  if (raw.type === "result") {
+    if (raw.subtype !== "success" && raw.subtype !== "error") return null;
+    if (!isRecord(raw.usage)) return null;
+    const u = raw.usage;
+    const tokens =
+      numberOr(u.input_tokens, 0) +
+      numberOr(u.output_tokens, 0) +
+      numberOr(u.cache_creation_input_tokens, 0) +
+      numberOr(u.cache_read_input_tokens, 0);
+    const output = typeof raw.result === "string" ? raw.result : "";
+    return { kind: "result", output, tokensUsed: tokens, subtype: raw.subtype };
+  }
   return null;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function numberOr(v: unknown, fallback: number): number {
+  return typeof v === "number" ? v : fallback;
 }

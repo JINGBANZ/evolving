@@ -19,4 +19,53 @@ describe("parseClaudeStreamLine", () => {
   test("returns null for malformed JSON", () => {
     expect(parseClaudeStreamLine("not json")).toBeNull();
   });
+
+  test("parses a system sandbox-violation event", () => {
+    const line = JSON.stringify({
+      type: "system",
+      subtype: "sandbox_violation",
+      tool: "Bash",
+      message: "blocked write to /etc/passwd",
+    });
+    expect(parseClaudeStreamLine(line)).toEqual({
+      kind: "system-violation",
+      tool: "Bash",
+      message: "blocked write to /etc/passwd",
+    });
+  });
+
+  test("parses assistant-text from an assistant content block", () => {
+    const line = JSON.stringify({
+      type: "assistant",
+      message: { content: [{ type: "text", text: "hello world" }] },
+    });
+    expect(parseClaudeStreamLine(line)).toEqual({
+      kind: "assistant-text",
+      text: "hello world",
+    });
+  });
+
+  test("parses a result event with token usage", () => {
+    const line = JSON.stringify({
+      type: "result",
+      subtype: "success",
+      result: "final output text",
+      usage: {
+        input_tokens: 100,
+        output_tokens: 200,
+        cache_creation_input_tokens: 50,
+        cache_read_input_tokens: 25,
+      },
+    });
+    expect(parseClaudeStreamLine(line)).toEqual({
+      kind: "result",
+      output: "final output text",
+      tokensUsed: 375,
+      subtype: "success",
+    });
+  });
+
+  test("returns null for unknown event types", () => {
+    expect(parseClaudeStreamLine(JSON.stringify({ type: "unknown" }))).toBeNull();
+  });
 });
