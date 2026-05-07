@@ -1,6 +1,6 @@
 # Agent runtime
 
-The runtime is the component that drives each pipeline phase (Scout, Worker, Gatekeeper, Retrospector) as an agent session. Given a system prompt, an input, a tool palette, and a working directory, it runs the agent to completion and returns the final structured output.
+The runtime is the component that drives each pipeline phase (Scout, Worker, Gatekeeper, Retrospector) as an agent session. Given a system prompt, an input, a role, and a working directory, it runs the agent to completion and returns the final structured output.
 
 It is a pluggable boundary. Three backends ship: `claude-cli` (drives a Claude Code subprocess), `ai-sdk` (in-process Vercel AI SDK call against any provider, defaulting to AI Gateway), and `codex` (drives the OpenAI Codex CLI as a subprocess). Users pick via `runtime.backend` in `evolving.config.json`. The interface admits more backends without orchestrator changes — see [runtime-backend-survey.md](./runtime-backend-survey.md) for evaluations of candidate backends not yet implemented.
 
@@ -8,9 +8,9 @@ It is a pluggable boundary. Three backends ship: `claude-cli` (drives a Claude C
 
 The authoritative type definition lives in [specification.md §2](./specification.md#2-agent-runtime-interface). In summary:
 
-- `run({ systemPrompt, input, tools, timeoutMs, workingDir }) → AgentResult`
+- `run({ systemPrompt, input, role, timeoutMs, workingDir }) → AgentResult`
 - `AgentResult = { output, tokensUsed, durationMs, status }`
-- `status ∈ { "ok", "timeout", "error" }`
+- `status ∈ { "ok", "stalled", "timeout", "error" }`
 
 The orchestrator calls `run()` once per phase. It never nests runtime calls or reuses an `AgentRuntime` across phases.
 

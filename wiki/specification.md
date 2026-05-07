@@ -119,7 +119,7 @@ interface AgentRuntime {
   run(opts: {
     systemPrompt: string
     input: string
-    tools: Tool[]
+    role: "scout" | "worker" | "gatekeeper" | "retrospector"
     timeoutMs: number
     workingDir: string
   }): Promise<AgentResult>
@@ -532,6 +532,11 @@ Only one evolving process can run **per run** at a time. Different runs can run 
       "gatekeeper": 3
     },
     "network": "allow",            // "allow" | "deny" — sandbox network policy. Optional; default "allow".
+    "allowedDomains": ["api.anthropic.com", "registry.npmjs.org"],
+                                   // Hosts the agent's bash sandbox can reach, threaded into claude-cli's
+                                   // inline --settings as sandbox.network.allowedDomains. Optional;
+                                   // dispatcher falls back to ["api.anthropic.com"] when omitted.
+                                   // See [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md).
     "env": {
       "passthrough": ["PATH", "HOME"]  // env vars forwarded into the sandbox by name. Optional; default [].
     }
