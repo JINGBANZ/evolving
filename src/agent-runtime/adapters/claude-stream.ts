@@ -2,8 +2,8 @@
  * Parser for Claude Code CLI's `--output-format=stream-json` envelope.
  * Pure functions — no I/O, no side effects. The adapter
  * (`claude-cli.ts`) feeds raw stdout lines through `parseClaudeStreamLine`
- * one at a time and accumulates the resulting events into a final result
- * via `extractFinalResult`.
+ * one at a time; events are accumulated into a final result by a separate
+ * aggregator (added in a subsequent task).
  *
  * Event taxonomy reference: Claude Code stream-json output includes
  * `system` (init/violation), `assistant` (text + tool calls), `user`

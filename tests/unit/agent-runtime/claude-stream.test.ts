@@ -15,4 +15,8 @@ describe("parseClaudeStreamLine", () => {
       cwd: "/tmp/worktree",
     });
   });
+
+  test("returns null for malformed JSON", () => {
+    expect(parseClaudeStreamLine("not json")).toBeNull();
+  });
 });
