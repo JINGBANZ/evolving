@@ -103,7 +103,7 @@ Sandbox-violation entries in the cycle log come from two channels under the `Vio
 
 ### In-process call to Vercel AI SDK
 
-Each phase calls `generateText({ model, system, prompt, tools, stopWhen, abortSignal })` from `ai@6` directly in-process. No subprocess, no IPC, no MCP server — Evolving's `Tool<T>[]` palette is converted to AI SDK's `ToolSet` via `buildAiSdkTools` (`src/agent-runtime/ai-sdk-tools.ts`) and passed in the `tools` parameter.
+Each phase calls `generateText({ model, system, prompt, tools, stopWhen, abortSignal })` from `ai@6` directly in-process. No subprocess, no IPC, no MCP server. The `tools` parameter is an empty `ToolSet` — per [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md), the orchestrator no longer assembles a `Tool<T>[]` palette, and the "drop ai-sdk entirely vs. resurface as the canonical BYOK path" decision is deferred. The adapter is hidden from the `evolving init` interactive picker via `HIDDEN_AT_INIT`; power users who opt in via `evolving.config.json` get a Claude-Code-shaped session with no tool calls.
 
 ### Configuration shape
 
@@ -127,7 +127,7 @@ Models are passed as strings (`"<provider>/<model>"`). The runtime resolves the 
 
 ### Tool injection
 
-Tools are the same `Tool<T>` instances the `claude-cli` backend uses. `buildAiSdkTools` wraps each one's Zod input schema and `execute` for the AI SDK's `tool()` factory. The per-tool `maxResultSizeChars` hard backstop runs after the tool's own size strategy, identical to the MCP wrapper. When a tool returns `{ isError: true }`, the wrapper throws `ToolExecutionError` — AI SDK catches the throw and surfaces it as a `tool-error` content part the model sees in the next turn (rather than crashing `generateText`).
+The adapter passes an empty `ToolSet` to `generateText`. Pending the deferred ADR 020 decision (drop ai-sdk entirely vs. resurface as the canonical BYOK path), the backend runs without tool calls. Sessions return whatever text the model produces from prompt + system content alone.
 
 ### Status mapping
 
@@ -144,7 +144,7 @@ Token totals come from `result.totalUsage.inputTokens + outputTokens`. AI SDK's 
 
 ### Maintenance invariants
 
-- **AI SDK has no built-in tools to disable.** Unlike Claude Code, there is no `tools: []` lever — tools are *only* what the runtime passes in. ADR 006's "no host built-ins" invariant is satisfied by construction.
+- **AI SDK has no built-in tools to disable.** Unlike Claude Code, there is no `tools: []` lever — tools are *only* what the runtime passes in. The current `ToolSet` is empty per [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md); a future ADR 020 decides whether to keep the backend at all.
 - **The `ai` package is pinned in `package.json`.** When upgrading, audit `LanguageModelUsage` (token field shape), `GenerateTextResult.finishReason` enum members, and the `tool({ inputSchema, execute })` shape — all three are read directly by the runtime.
 - **`stopWhen` must be set.** The AI SDK default is `stepCountIs(1)`, which means no tool loop. The runtime sets `stepCountIs(maxSteps)` explicitly; do not drop this in any refactor.
 
