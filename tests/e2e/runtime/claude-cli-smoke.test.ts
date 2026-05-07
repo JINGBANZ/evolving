@@ -40,7 +40,7 @@ describe("claude-cli runtime — real subprocess smoke", () => {
         // A trivial file so the read-only tools have something to discover.
         writeFileSync(join(cwd, "README.md"), "smoke fixture\n");
 
-        const runtime = createClaudeCliRuntime();
+        const runtime = createClaudeCliRuntime({ allowedDomains: ["api.anthropic.com"] });
         const result = await runtime.run({
           systemPrompt: [
             "You are exercising a smoke test. Ignore your usual planning behavior.",

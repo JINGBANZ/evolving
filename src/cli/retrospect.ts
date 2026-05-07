@@ -129,7 +129,10 @@ export async function retrospectCommand(
   // paying for an agent run. The mkdir is recursive + idempotent.
   await mkdir(layout.retrospectivesDir, { recursive: true });
 
-  const runtime = opts.runtimeFactory ? opts.runtimeFactory() : createClaudeCliRuntime();
+  // TODO(M3 Task 3.3): thread allowedDomains/logPath from config; M3.2 stub.
+  const runtime = opts.runtimeFactory
+    ? opts.runtimeFactory()
+    : createClaudeCliRuntime({ allowedDomains: ["api.anthropic.com"] });
   const result = await runRetrospector(
     {
       runtime,

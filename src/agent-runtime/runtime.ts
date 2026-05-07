@@ -46,7 +46,9 @@ export {
 export {
   type ClaudeCliRuntimeOptions,
   createClaudeCliRuntime,
-  type QueryFn,
+  // Renamed at re-export to avoid a collision with the codex adapter's
+  // `SpawnFn` (same shape, different binary).
+  type SpawnFn as ClaudeCliSpawnFn,
 } from "./adapters/claude-cli.js";
 export {
   type CodexRuntimeOptions,
@@ -75,7 +77,8 @@ export function runtimeFromConfig(config: Config): AgentRuntime {
   // exercising the defensive throw, so the per-file coverage floor holds.
   switch (r.backend) {
     case "claude-cli":
-      return createClaudeCliRuntime();
+      // TODO(M3 Task 3.3): thread r.network?.allowedDomains and per-cycle logPath.
+      return createClaudeCliRuntime({ allowedDomains: ["api.anthropic.com"] });
     case "ai-sdk":
       return createAiSdkRuntime({ model: r.model, maxSteps: r.maxSteps });
     case "codex":

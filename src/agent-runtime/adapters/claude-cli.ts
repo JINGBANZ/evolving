@@ -1,70 +1,136 @@
 /**
- * `claude-cli` adapter — drives a Claude Code subprocess via the Claude
- * Agent SDK. Each phase runs as a fresh subprocess; the in-process MCP
- * server exposes the orchestrator's tool palette and `tools: []` disables
- * every Claude Code built-in (per ADR 006). See `wiki/runtime.md`
- * §"Backend: claude-cli" for the contract.
+ * `claude-cli` adapter — drives the `claude` CLI as a subprocess with
+ * `--output-format=stream-json` and `--settings='<inline json>'` for
+ * per-role OS isolation. Per ADR 019, Claude Code's host sandbox
+ * (Seatbelt on macOS, bubblewrap on Linux) confines the agent's Bash
+ * subprocesses at the kernel level; built-in `Read`/`Edit`/`Write`/
+ * `Glob`/`Grep` are gated by Claude Code's permission rules. Evolving's
+ * orchestrator-owned palette is no longer wired through.
  *
- * Stall detection: the runtime tracks the timestamp of every message it
- * observes in the SDK's stream and aborts if the gap exceeds
+ * Output: Claude Code emits a JSONL event stream on stdout. The adapter
+ * delegates per-line parsing to `./claude-stream.js`'s
+ * `parseClaudeStreamLine`, accumulates the events, and reduces them to
+ * a final result via `extractFinalResult`.
+ *
+ * Stall detection: the adapter tracks the timestamp of the most recent
+ * event observed on stdout and aborts if the gap exceeds
  * {@link STALL_TIMEOUT_MS}.
  */
 
-import type { Options, Query, SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
-import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
-import type { ToolContext } from "../../tool/types.js";
-import { buildEvolvingMcpServer, MCP_SERVER_NAME, mcpToolName } from "../mcp-server.js";
+import { type ChildProcess, spawn } from "node:child_process";
 import type { AgentResult, AgentRunOptions, AgentRuntime } from "../types.js";
+import { buildClaudeSettings } from "./claude-settings.js";
+import {
+  type ClaudeStreamEvent,
+  extractFinalResult,
+  parseClaudeStreamLine,
+} from "./claude-stream.js";
 
 /**
  * Default event-stream inactivity threshold for stall detection. Two
  * minutes is short enough to catch real stalls before a 9-minute Worker
  * wall-clock budget burns out, and long enough that a slow tool call
  * (e.g. a project test suite spinning up) does not trip a false alarm.
- * The runtime tracks the timestamp of every message in the SDK's stream
- * and aborts if the gap exceeds this value.
  */
 const STALL_TIMEOUT_MS = 120_000;
 
 /**
- * Injectable seam — defaults to the SDK's `query()`. Tests substitute a
- * fake that yields a synthetic message stream so the runtime can be
- * exercised without a real Claude Code subprocess.
+ * Injectable seam — defaults to `node:child_process`'s `spawn`. Tests
+ * substitute a fake that emits a synthetic stream-json event stream so
+ * the adapter can be exercised without a real `claude` binary on PATH.
  */
-export type QueryFn = (params: { prompt: string; options?: Options }) => Query;
+export type SpawnFn = (
+  command: string,
+  args: readonly string[],
+  options: { cwd: string; signal?: AbortSignal },
+) => ChildProcess;
 
 export interface ClaudeCliRuntimeOptions {
-  /** Override the SDK's `query()` for tests. */
-  queryFn?: QueryFn;
+  /** Override the spawn function for tests. */
+  spawnFn?: SpawnFn;
+  /**
+   * Override the path to the Claude binary. Defaults to `claude` (resolved
+   * via PATH). Tests pass an absolute path; production passes nothing.
+   */
+  binary?: string;
+  /**
+   * Hosts the agent's bash sandbox can reach. Always includes the model
+   * API; per-project additions come from `evolving.config.json`
+   * `runtime.network.allowedDomains`.
+   */
+  allowedDomains: readonly string[];
   /**
    * Override the event-stream inactivity threshold for stall detection.
    * Defaults to {@link STALL_TIMEOUT_MS}. Tests pass small values to
    * exercise the stall path without waiting two real minutes.
    */
   stallTimeoutMs?: number;
+  /**
+   * Cycle log path; required when the runtime is invoked with
+   * `role: "retrospector"` (Task 3.3 will move this onto `AgentRunOptions`).
+   */
+  logPath?: string;
 }
 
-export function createClaudeCliRuntime(opts: ClaudeCliRuntimeOptions = {}): AgentRuntime {
-  const queryFn = opts.queryFn ?? sdkQuery;
+export function createClaudeCliRuntime(opts: ClaudeCliRuntimeOptions): AgentRuntime {
+  const spawnFn = opts.spawnFn ?? defaultSpawn;
+  const binary = opts.binary ?? "claude";
   const stallTimeoutMs = opts.stallTimeoutMs ?? STALL_TIMEOUT_MS;
-  return { run: (run) => runOnce(queryFn, stallTimeoutMs, run) };
+  return {
+    run: (run) =>
+      runOnce({
+        spawnFn,
+        binary,
+        allowedDomains: opts.allowedDomains,
+        stallTimeoutMs,
+        logPath: opts.logPath,
+        run,
+      }),
+  };
 }
 
-async function runOnce(
-  queryFn: QueryFn,
-  stallTimeoutMs: number,
-  run: AgentRunOptions,
-): Promise<AgentResult> {
-  const ctx: ToolContext = { cwd: run.workingDir };
-  const mcpServer = buildEvolvingMcpServer(run.tools, ctx);
-  const allowedTools = run.tools.map((t) => mcpToolName(t.name));
+const defaultSpawn: SpawnFn = (command, args, options) =>
+  spawn(command, [...args], { cwd: options.cwd, signal: options.signal });
+
+interface RunCtx {
+  spawnFn: SpawnFn;
+  binary: string;
+  allowedDomains: readonly string[];
+  stallTimeoutMs: number;
+  logPath?: string;
+  run: AgentRunOptions;
+}
+
+async function runOnce(ctx: RunCtx): Promise<AgentResult> {
+  const { run } = ctx;
+  // Settings are role-derived; the adapter requires a role unlike the
+  // legacy SDK-based implementation. Production callers (`runAgent`)
+  // always set this; surfacing a clear error is friendlier than letting
+  // `buildClaudeSettings` see an undefined role.
+  if (!run.role) {
+    throw new Error("createClaudeCliRuntime requires AgentRunOptions.role");
+  }
+  const settings = buildClaudeSettings({
+    role: run.role,
+    worktreePath: run.workingDir,
+    allowedDomains: ctx.allowedDomains,
+    logPath: ctx.logPath,
+  });
+
+  const args = [
+    "-p",
+    "--output-format=stream-json",
+    "--input-format=stream-json",
+    "--settings",
+    JSON.stringify(settings),
+    "--system-prompt",
+    run.systemPrompt,
+  ];
 
   const abortController = new AbortController();
   const startedAt = Date.now();
   // `completed` short-circuits both timers so a queued-but-not-yet-fired
-  // callback cannot clobber a successful run after the for-await loop
-  // returned. `timedOut` and `stalled` are set only when the matching
-  // tripwire fires before completion.
+  // callback cannot clobber a successful run after the child closed.
   let completed = false;
   let timedOut = false;
   let stalled = false;
@@ -76,109 +142,130 @@ async function runOnce(
   }, run.timeoutMs);
   // Stall detection: poll at half the inactivity threshold so a real
   // stall is caught within `stallTimeoutMs * 1.5` worst-case. Resets
-  // implicitly on every message in the for-await loop below.
+  // implicitly on every parsed event in the stdout `data` handler below.
   const stallChecker = setInterval(
     () => {
       if (completed) return;
-      if (Date.now() - lastEventAt > stallTimeoutMs) {
+      if (Date.now() - lastEventAt > ctx.stallTimeoutMs) {
         stalled = true;
         abortController.abort();
       }
     },
-    Math.max(1, Math.floor(stallTimeoutMs / 2)),
+    Math.max(1, Math.floor(ctx.stallTimeoutMs / 2)),
   );
 
-  const options: Options = {
-    abortController,
-    cwd: run.workingDir,
-    systemPrompt: run.systemPrompt,
-    tools: [],
-    mcpServers: { [MCP_SERVER_NAME]: mcpServer },
-    allowedTools,
-  };
-
-  let result: SDKResultMessage | null = null;
-  let caught: unknown = null;
+  let child: ChildProcess;
   try {
-    const stream = queryFn({ prompt: run.input, options });
-    for await (const message of stream) {
-      lastEventAt = Date.now();
-      if (isResultMessage(message)) result = message;
-    }
+    child = ctx.spawnFn(ctx.binary, args, {
+      cwd: run.workingDir,
+      signal: abortController.signal,
+    });
   } catch (err) {
-    caught = err;
+    completed = true;
+    clearTimeout(timer);
+    clearInterval(stallChecker);
+    return {
+      output: errorMessageOf(err),
+      tokensUsed: 0,
+      durationMs: Date.now() - startedAt,
+      status: "error",
+    };
+  }
+
+  const events: ClaudeStreamEvent[] = [];
+  let stderrBuf = "";
+  child.stdout?.setEncoding("utf8");
+  child.stderr?.setEncoding("utf8");
+
+  let stdoutResidue = "";
+  child.stdout?.on("data", (chunk: string) => {
+    const combined = stdoutResidue + chunk;
+    const lines = combined.split("\n");
+    stdoutResidue = lines.pop() ?? "";
+    for (const line of lines) {
+      const event = parseClaudeStreamLine(line);
+      if (event) {
+        events.push(event);
+        lastEventAt = Date.now();
+      }
+    }
+  });
+  child.stderr?.on("data", (chunk: string) => {
+    stderrBuf += chunk;
+  });
+
+  // Claude Code with `--input-format=stream-json` reads user messages
+  // from stdin as JSONL. Write one user-turn line and close stdin so the
+  // model sees a complete input.
+  const userMsg = JSON.stringify({
+    type: "user",
+    message: { role: "user", content: run.input },
+  });
+  child.stdin?.write(`${userMsg}\n`);
+  child.stdin?.end();
+
+  const exitCode = await new Promise<number | null>((resolve) => {
+    child.once("close", (code) => resolve(code));
+    child.once("error", () => resolve(null));
+  });
+  if (stdoutResidue.length > 0) {
+    const event = parseClaudeStreamLine(stdoutResidue);
+    if (event) {
+      events.push(event);
+      lastEventAt = Date.now();
+    }
   }
   completed = true;
   clearTimeout(timer);
   clearInterval(stallChecker);
 
+  const final = extractFinalResult(events);
+
   // Stall is checked before timeout: both flags can be set in a tight
-  // race, but stall is the more specific signal — "agent stopped emitting
-  // events" is more actionable than "wall-clock elapsed." In real cycles
-  // the wall-clock budget (`run.timeoutMs`) is always larger than
-  // `stallTimeoutMs * 1.5`, so the race only surfaces in tests that pass
-  // small overrides.
+  // race, but stall is the more specific signal. In real cycles the
+  // wall-clock budget is always larger than `stallTimeoutMs * 1.5`, so
+  // the race only surfaces in tests that pass small overrides.
   if (stalled) {
-    return { output: "", tokensUsed: 0, durationMs: Date.now() - startedAt, status: "stalled" };
-  }
-  if (timedOut) {
-    return { output: "", tokensUsed: 0, durationMs: Date.now() - startedAt, status: "timeout" };
-  }
-  if (caught) {
-    // Surface the error message so the orchestrator's crash-learnings
-    // synthesizer (spec §6) has a non-empty signal to chew on.
-    return {
-      output: errorMessageOf(caught),
-      tokensUsed: 0,
-      durationMs: Date.now() - startedAt,
-      status: "error",
-    };
-  }
-  if (!result) {
     return {
       output: "",
-      tokensUsed: 0,
+      tokensUsed: final.tokensUsed,
       durationMs: Date.now() - startedAt,
-      status: "error",
+      status: "stalled",
     };
   }
-
+  if (timedOut) {
+    return {
+      output: "",
+      tokensUsed: final.tokensUsed,
+      durationMs: Date.now() - startedAt,
+      status: "timeout",
+    };
+  }
+  if (final.subtype === "success" && exitCode === 0) {
+    return {
+      output: final.output,
+      tokensUsed: final.tokensUsed,
+      durationMs: Date.now() - startedAt,
+      status: "ok",
+    };
+  }
+  // Surface a diagnostic combining sandbox-violation events and the tail
+  // of stderr so the orchestrator's crash-learnings synthesizer has
+  // something specific to chew on.
+  const reasons =
+    final.sandboxViolations.length > 0
+      ? final.sandboxViolations.map((v) => `${v.tool}: ${v.message}`).join("; ")
+      : final.subtype;
+  const stderrTail = stderrBuf.trim().split("\n").slice(-3).join(" | ");
   return {
-    output: result.subtype === "success" ? result.result : errorOutputOf(result),
-    tokensUsed: totalTokens(result),
+    output: `claude exited ${exitCode}: ${reasons}${stderrTail.length > 0 ? ` (stderr: ${stderrTail})` : ""}`,
+    tokensUsed: final.tokensUsed,
     durationMs: Date.now() - startedAt,
-    status: result.subtype === "success" ? "ok" : "error",
+    status: "error",
   };
-}
-
-function isResultMessage(m: { type?: string }): m is SDKResultMessage {
-  return m.type === "result";
-}
-
-/**
- * Sum the four fields that count against the user's rate-limit budget.
- * Cache-read and cache-creation tokens consume rate-limit volume separately
- * from `input_tokens`, so the cycle's `safety.maxTokensPerCycle` cap must
- * see them too — otherwise a Worker that hits a warm cache appears to use
- * far less than it actually consumed against the subscription quota.
- * `BetaUsage`'s top-line fields are typed non-nullable; the SDK guarantees
- * them on a result message.
- */
-function totalTokens(result: SDKResultMessage): number {
-  const u = result.usage;
-  return (
-    u.input_tokens + u.cache_creation_input_tokens + u.cache_read_input_tokens + u.output_tokens
-  );
 }
 
 function errorMessageOf(err: unknown): string {
   if (err instanceof Error) return err.message;
   return String(err);
-}
-
-/** Pack an error result's diagnostic fields into a single string for the orchestrator. */
-function errorOutputOf(result: SDKResultMessage): string {
-  if (result.subtype === "success") return "";
-  const reasons = result.errors.length > 0 ? result.errors.join("; ") : result.subtype;
-  return `agent ended with ${result.subtype}: ${reasons}`;
 }
