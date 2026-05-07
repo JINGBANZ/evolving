@@ -2,8 +2,9 @@
  * Parser for Claude Code CLI's `--output-format=stream-json` envelope.
  * Pure functions — no I/O, no side effects. The adapter
  * (`claude-cli.ts`) feeds raw stdout lines through `parseClaudeStreamLine`
- * one at a time; events are accumulated into a final result by a separate
- * aggregator (added in a subsequent task).
+ * one at a time, then calls `extractFinalResult` on the accumulated
+ * events to produce the adapter's final output. Both exports are pure
+ * stream-shaping helpers.
  *
  * Event taxonomy reference: Claude Code stream-json output includes
  * `system` (init/violation), `assistant` (text + tool calls), `user`
@@ -73,9 +74,14 @@ export function extractFinalResult(events: readonly ClaudeStreamEvent[]): FinalR
       violations.push({ tool: e.tool, message: e.message });
     }
   }
-  const result = [...events]
-    .reverse()
-    .find((e): e is Extract<ClaudeStreamEvent, { kind: "result" }> => e.kind === "result");
+  let result: Extract<ClaudeStreamEvent, { kind: "result" }> | undefined;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if (e?.kind === "result") {
+      result = e;
+      break;
+    }
+  }
   if (!result) {
     return { output: "", tokensUsed: 0, sandboxViolations: violations, subtype: "missing" };
   }
