@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { parseClaudeStreamLine } from "../../../src/agent-runtime/adapters/claude-stream.js";
+import {
+  type ClaudeStreamEvent,
+  extractFinalResult,
+  parseClaudeStreamLine,
+} from "../../../src/agent-runtime/adapters/claude-stream.js";
 
 describe("parseClaudeStreamLine", () => {
   test("parses a system init event", () => {
@@ -67,5 +71,34 @@ describe("parseClaudeStreamLine", () => {
 
   test("returns null for unknown event types", () => {
     expect(parseClaudeStreamLine(JSON.stringify({ type: "unknown" }))).toBeNull();
+  });
+});
+
+describe("extractFinalResult", () => {
+  test("extracts output, tokensUsed, and violations from an event sequence", () => {
+    const events: ClaudeStreamEvent[] = [
+      { kind: "system-init", sessionId: "x", cwd: "/tmp" },
+      { kind: "system-violation", tool: "Bash", message: "denied" },
+      { kind: "assistant-text", text: "thinking..." },
+      { kind: "result", output: "final answer", tokensUsed: 500, subtype: "success" },
+    ];
+    expect(extractFinalResult(events)).toEqual({
+      output: "final answer",
+      tokensUsed: 500,
+      sandboxViolations: [{ tool: "Bash", message: "denied" }],
+      subtype: "success",
+    });
+  });
+
+  test("returns subtype 'missing' when no result event appears", () => {
+    const events: ClaudeStreamEvent[] = [
+      { kind: "assistant-text", text: "started but never finished" },
+    ];
+    expect(extractFinalResult(events)).toEqual({
+      output: "",
+      tokensUsed: 0,
+      sandboxViolations: [],
+      subtype: "missing",
+    });
   });
 });

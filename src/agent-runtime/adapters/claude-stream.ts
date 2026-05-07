@@ -59,6 +59,34 @@ export function parseClaudeStreamLine(line: string): ClaudeStreamEvent | null {
   return null;
 }
 
+export interface FinalResult {
+  output: string;
+  tokensUsed: number;
+  sandboxViolations: ReadonlyArray<{ tool: string; message: string }>;
+  subtype: "success" | "error" | "missing";
+}
+
+export function extractFinalResult(events: readonly ClaudeStreamEvent[]): FinalResult {
+  const violations: { tool: string; message: string }[] = [];
+  for (const e of events) {
+    if (e.kind === "system-violation") {
+      violations.push({ tool: e.tool, message: e.message });
+    }
+  }
+  const result = [...events]
+    .reverse()
+    .find((e): e is Extract<ClaudeStreamEvent, { kind: "result" }> => e.kind === "result");
+  if (!result) {
+    return { output: "", tokensUsed: 0, sandboxViolations: violations, subtype: "missing" };
+  }
+  return {
+    output: result.output,
+    tokensUsed: result.tokensUsed,
+    sandboxViolations: violations,
+    subtype: result.subtype,
+  };
+}
+
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
