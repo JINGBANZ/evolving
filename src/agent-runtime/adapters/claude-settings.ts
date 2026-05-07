@@ -11,6 +11,7 @@
  * enforcement point.
  */
 
+import { join } from "node:path";
 import type { AgentRole } from "../types.js";
 
 export interface ClaudeSettingsContext {
@@ -60,7 +61,7 @@ export function buildClaudeSettings(ctx: ClaudeSettingsContext): object {
           ...baseSandbox,
           filesystem: {
             allowWrite: [ctx.worktreePath],
-            denyWrite: [`${ctx.worktreePath}/.git`],
+            denyWrite: [join(ctx.worktreePath, ".git")],
             allowRead: [ctx.worktreePath],
           },
         },
@@ -85,6 +86,10 @@ export function buildClaudeSettings(ctx: ClaudeSettingsContext): object {
           deny: ["Edit(*)", "Write(*)", "Bash(*)"],
         },
       };
+    }
+    default: {
+      const _exhaustive: never = ctx.role;
+      throw new Error(`unknown role: ${JSON.stringify(_exhaustive)}`);
     }
   }
 }

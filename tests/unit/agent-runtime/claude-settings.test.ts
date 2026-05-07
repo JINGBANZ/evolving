@@ -48,17 +48,23 @@ describe("buildClaudeSettings — scout / gatekeeper", () => {
   });
 
   test("gatekeeper produces the same shape as scout", () => {
-    const scout = buildClaudeSettings({
-      role: "scout",
-      worktreePath: "/tmp/wt",
-      allowedDomains: ["api.anthropic.com"],
-    });
-    const gatekeeper = buildClaudeSettings({
+    const settings = buildClaudeSettings({
       role: "gatekeeper",
       worktreePath: "/tmp/wt",
       allowedDomains: ["api.anthropic.com"],
     });
-    expect(gatekeeper).toEqual(scout);
+    expect(settings).toEqual({
+      sandbox: {
+        enabled: true,
+        failIfUnavailable: true,
+        filesystem: { allowRead: ["/tmp/wt"], allowWrite: [] },
+        network: { allowedDomains: ["api.anthropic.com"] },
+      },
+      permissions: {
+        allow: ["Read(*)", "Glob(*)", "Grep(*)"],
+        deny: ["Edit(*)", "Write(*)", "Bash(*)"],
+      },
+    });
   });
 });
 
@@ -95,5 +101,21 @@ describe("buildClaudeSettings — retrospector", () => {
         allowedDomains: [],
       }),
     ).toThrow("requires logPath");
+  });
+});
+
+// Defensive default arm — unreachable in normal TS code thanks to the
+// discriminated-union exhaustiveness check on AgentRole, but covered here
+// so this file holds the project-wide 95% per-file coverage floor and so a
+// future role variant that someone forgets to wire fails with the explicit
+// message rather than returning `undefined`.
+describe("buildClaudeSettings — exhaustiveness", () => {
+  test("throws for an unknown role (synthetic input via cast)", () => {
+    const ctx = {
+      role: "fictional-role",
+      worktreePath: "/tmp/wt",
+      allowedDomains: [],
+    } as unknown as Parameters<typeof buildClaudeSettings>[0];
+    expect(() => buildClaudeSettings(ctx)).toThrow(/unknown role/);
   });
 });
