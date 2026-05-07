@@ -35,18 +35,18 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 
 ### Tool layer (partial)
 
-- `src/tool/types.ts` (`Tool`, `ToolResult`, `ToolContext`, `applyHardBackstop`, `DEFAULT_MAX_RESULT_SIZE_CHARS`) → [spec §3 tool layer contract](./specification.md#tool-layer-contract)
-- `src/tool/head-limit.ts` (`applyHeadLimit` — head-limit + `wasTruncated` flag) → [spec §3 tool layer table](./specification.md#tool-layer-contract)
-- `src/tool/truncate-command-output.ts` (`truncateCommandOutput` — head + marker + spill) → [spec §3 tool layer table](./specification.md#tool-layer-contract)
+- `src/tool/types.ts` (`Tool`, `ToolResult`, `ToolContext`, `applyHardBackstop`, `DEFAULT_MAX_RESULT_SIZE_CHARS`) → [spec §3 tool layer contract](./specification.md#3-tool-permissions-per-agent)
+- `src/tool/head-limit.ts` (`applyHeadLimit` — head-limit + `wasTruncated` flag) → [spec §3 tool layer table](./specification.md#3-tool-permissions-per-agent)
+- `src/tool/truncate-command-output.ts` (`truncateCommandOutput` — head + marker + spill) → [spec §3 tool layer table](./specification.md#3-tool-permissions-per-agent)
 - `src/tool/path-scope.ts` (`resolveInsideCwd` — lexical + symlink-aware cwd-scope check; layer-1 invariant from spec §10) → [spec §10 enforcement model](./specification.md#enforcement-model), [ADR 010](./decisions/010-symlink-aware-path-scope.md)
 - `src/tool/mutation-policy.ts` (`checkMutationPath(inputPath, cwd)` — shared write/delete validator: cwd-scope + `.git/` layer-1 block) → [spec §10 enforcement model](./specification.md#enforcement-model)
-- `src/tool/read-file.ts` (`readFile` — line-based pagination, cwd-scoped) → [spec §3 tool layer table](./specification.md#tool-layer-contract)
-- `src/tool/list-files.ts` (`listFiles` — single-level head-limited directory listing, cwd-scoped) → [spec §3 tool layer table](./specification.md#tool-layer-contract)
-- `src/tool/run-command.ts` (`createRunCommand` factory — thin adapter over `SandboxManager.spawn`; closure over per-cycle sandbox + timeout; head+marker+spill output truncation) → [spec §3 tool layer table](./specification.md#tool-layer-contract)
-- `src/tool/search-files.ts` (`searchFiles` — ripgrep wrapper; head-limited matches with `wasTruncated`; cwd-scoped) → [spec §3 tool layer table](./specification.md#tool-layer-contract)
+- `src/tool/read-file.ts` (`readFile` — line-based pagination, cwd-scoped) → [spec §3 tool layer table](./specification.md#3-tool-permissions-per-agent)
+- `src/tool/list-files.ts` (`listFiles` — single-level head-limited directory listing, cwd-scoped) → [spec §3 tool layer table](./specification.md#3-tool-permissions-per-agent)
+- `src/tool/run-command.ts` (`createRunCommand` factory — thin adapter over `SandboxManager.spawn`; closure over per-cycle sandbox + timeout; head+marker+spill output truncation) → [spec §3 tool layer table](./specification.md#3-tool-permissions-per-agent)
+- `src/tool/search-files.ts` (`searchFiles` — ripgrep wrapper; head-limited matches with `wasTruncated`; cwd-scoped) → [spec §3 tool layer table](./specification.md#3-tool-permissions-per-agent)
 - `src/tool/write-file.ts` (`createWriteFile()` parameterless factory — runs through `checkMutationPath`, creates parent dirs, returns byte count) → [spec §3 tool permissions](./specification.md#3-tool-permissions-per-agent)
 - `src/tool/delete-file.ts` (`createDeleteFile()` parameterless factory — same path checks as write; unconditionally constructed for the Worker) → [spec §3 tool permissions](./specification.md#3-tool-permissions-per-agent)
-- `src/tool/read-log.ts` (`createReadLog` factory — Retrospector-only; `limit` clamped to `maxWindowSize` inside the tool; status filter; most-recent-first; malformed lines skipped with a count) → [spec §3 readLog](./specification.md#readlog-retrospector-only)
+- `src/tool/read-log.ts` (`createReadLog` factory — Retrospector-only; `limit` clamped to `maxWindowSize` inside the tool; status filter; most-recent-first; malformed lines skipped with a count) → [spec §3](./specification.md#3-tool-permissions-per-agent)
 - `src/tool/scoped-read-file.ts` (`createScopedReadFile` factory — same pagination as `readFile` but rejects paths outside a caller-supplied glob set; delegates to `readPaginated` exported from `read-file.ts` so the two share one body) → [spec §3 tool permissions](./specification.md#3-tool-permissions-per-agent)
 
 ### Per-role toolset assembly
