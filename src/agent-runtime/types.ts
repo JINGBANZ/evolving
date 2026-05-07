@@ -39,8 +39,14 @@ export interface AgentResult {
 export interface AgentRunOptions {
   systemPrompt: string;
   input: string;
+  /**
+   * @deprecated Soft-retired by ADR 019. The claude-cli and codex adapters
+   * ignore this field; ai-sdk constructs an empty ToolSet locally. Survives
+   * here as a revert-path field until a future cleanup chunk deletes the
+   * orchestrator-owned palette modules and drops `@anthropic-ai/claude-agent-sdk`.
+   */
   // biome-ignore lint/suspicious/noExplicitAny: heterogeneous tool palette per role.
-  tools: Tool<any>[];
+  tools?: Tool<any>[];
   timeoutMs: number;
   workingDir: string;
   /**

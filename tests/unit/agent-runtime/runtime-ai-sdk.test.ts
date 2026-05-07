@@ -1,21 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { GenerateTextResult, LanguageModelUsage, ToolSet } from "ai";
-import { z } from "zod";
 import {
   type AgentRunOptions,
   createAiSdkRuntime,
   type GenerateTextFn,
 } from "../../../src/agent-runtime/runtime.js";
-import type { Tool } from "../../../src/tool/types.js";
-
-function tool(name: string): Tool<Record<string, unknown>> {
-  return {
-    name,
-    description: `${name}-desc`,
-    inputSchema: z.object({}) as unknown as z.ZodType<Record<string, unknown>>,
-    execute: async () => ({ data: "ok", isError: false }),
-  };
-}
 
 interface SeenCall {
   model: string;
@@ -86,14 +75,13 @@ function fakeGenerate(produce: (params: AnyGenerateParams) => unknown) {
 const baseOpts = (overrides: Partial<AgentRunOptions> = {}): AgentRunOptions => ({
   systemPrompt: "you are an agent",
   input: "do the thing",
-  tools: [tool("readFile"), tool("writeFile")],
   timeoutMs: 5_000,
   workingDir: "/tmp/x",
   ...overrides,
 });
 
 describe("createAiSdkRuntime — call assembly", () => {
-  test("passes model, system prompt, and Evolving tools to generateText", async () => {
+  test("passes model and system prompt to generateText with an empty ToolSet", async () => {
     const { fn, seen } = fakeGenerate(() => buildResult());
     const runtime = createAiSdkRuntime({
       model: "deepseek/deepseek-v4",
@@ -109,7 +97,9 @@ describe("createAiSdkRuntime — call assembly", () => {
     // so the fake records the placeholder rather than the string id.
     expect(call.model).toBe("<LanguageModel>");
     expect(call.system).toBe("you are an agent");
-    expect(call.toolNames).toEqual(["readFile", "writeFile"]);
+    // Per ADR 019 the ai-sdk adapter no longer threads the orchestrator-supplied
+    // palette; it runs with an empty ToolSet pending a future BYOK decision.
+    expect(call.toolNames).toEqual([]);
     expect(call.abortSignal).toBeInstanceOf(AbortSignal);
   });
 });

@@ -49,7 +49,6 @@ interface RecordedCall {
   systemPrompt: string;
   input: string;
   timeoutMs: number;
-  toolNames: string[];
   role?: AgentRole;
   logPath?: string;
 }
@@ -67,7 +66,6 @@ function fakeRuntime(opts: FakeRuntimeOptions) {
         systemPrompt: o.systemPrompt,
         input: o.input,
         timeoutMs: o.timeoutMs,
-        toolNames: o.tools.map((t) => t.name),
         role: o.role,
         logPath: o.logPath,
       });
@@ -176,12 +174,15 @@ describe("runAgent — system-prompt assembly", () => {
     expect(calls[0]?.timeoutMs).toBe(9 * 60_000);
   });
 
-  test("passes the role's toolset to the runtime", async () => {
+  test("passes the role to the runtime so the adapter can scope itself", async () => {
+    // Per ADR 019 the orchestrator no longer materializes a tool palette;
+    // adapters scope themselves from `role` (and, for the Retrospector,
+    // `logPath`).
     const { runtime, calls } = fakeRuntime({
       responses: [{ output: validScoutTaskJson, tokensUsed: 0, durationMs: 0, status: "ok" }],
     });
     await runScout(baseDeps(runtime), "x");
-    expect(calls[0]?.toolNames).toEqual(["readFile", "searchFiles", "listFiles"]);
+    expect(calls[0]?.role).toBe("scout");
   });
 });
 

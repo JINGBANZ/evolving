@@ -45,7 +45,7 @@ The "how it works" details — adapter argv assembly, stream-event normalization
 
 **Easier:**
 
-- `src/tool/*` retires entirely (eleven files plus their tests), along with `src/agent-runtime/mcp-server.ts`, `src/agent-runtime/toolset.ts`, and the per-role palette assembly. Estimated: ~1.5k lines of code + tests gone.
+- The orchestrator-owned palette exits the runtime path: `src/tool/*`, `src/agent-runtime/mcp-server.ts`, `src/agent-runtime/toolset.ts`, and `src/agent-runtime/ai-sdk-tools.ts` are no longer reached from production code. The modules survive on disk as a revert path; their unit tests remain so the per-file coverage floor holds. A follow-up cleanup chunk pairs the file deletions with `@anthropic-ai/claude-agent-sdk`'s removal from `package.json` once the new path has proven stable.
 - `@anthropic-ai/claude-agent-sdk` and its transitive dependencies leave `package.json`. The claude-cli adapter shrinks to argv assembly + stream parser — symmetric in shape with the Codex adapter, which is the convergence ADR 018 named.
 - ADR 018's `bringsTools=true` / `bringsSandbox=true` model now applies uniformly to both shipped adapters; no exception clause to maintain.
 - New CLI-style adapters that ship sandbox configuration in their argv surface plug into the same `AgentDef.configureForRole(role)` shape.
