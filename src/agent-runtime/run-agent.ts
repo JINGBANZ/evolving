@@ -169,6 +169,13 @@ export async function runAgent<TOutput>(
   const systemPrompt = assembleSystemPrompt(params);
   const timeoutMs = phaseTimeoutMs(params.role, params.config);
 
+  // Only the Retrospector reads the cycle log; gating the field by role
+  // keeps Scout/Worker/Gatekeeper sandboxes from gaining read access to
+  // a path they have no business touching. The claude-cli adapter
+  // widens `sandbox.filesystem.allowRead` to include this path; other
+  // adapters ignore the field. ADR 019.
+  const logPath = params.role === "retrospector" ? params.toolsetPaths.logPath : undefined;
+
   // First attempt.
   const first = await params.runtime.run({
     systemPrompt,
@@ -177,6 +184,7 @@ export async function runAgent<TOutput>(
     timeoutMs,
     workingDir: params.workingDir,
     role: params.role,
+    logPath,
   });
   if (first.status !== "ok") return runtimeFailed(first);
 
@@ -201,6 +209,7 @@ export async function runAgent<TOutput>(
     timeoutMs,
     workingDir: params.workingDir,
     role: params.role,
+    logPath,
   });
   const totalTokens = first.tokensUsed + retry.tokensUsed;
   const totalDuration = first.durationMs + retry.durationMs;

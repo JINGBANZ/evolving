@@ -56,7 +56,9 @@ export interface ClaudeCliRuntimeOptions {
   /**
    * Hosts the agent's bash sandbox can reach. Always includes the model
    * API; per-project additions come from `evolving.config.json`
-   * `runtime.network.allowedDomains`.
+   * `runtime.allowedDomains` (threaded through by `runtimeFromConfig`,
+   * which also applies the `["api.anthropic.com"]` fallback when the
+   * config field is absent).
    */
   allowedDomains: readonly string[];
   /**
@@ -65,11 +67,6 @@ export interface ClaudeCliRuntimeOptions {
    * exercise the stall path without waiting two real minutes.
    */
   stallTimeoutMs?: number;
-  /**
-   * Cycle log path; required when the runtime is invoked with
-   * `role: "retrospector"` (Task 3.3 will move this onto `AgentRunOptions`).
-   */
-  logPath?: string;
 }
 
 export function createClaudeCliRuntime(opts: ClaudeCliRuntimeOptions): AgentRuntime {
@@ -83,7 +80,6 @@ export function createClaudeCliRuntime(opts: ClaudeCliRuntimeOptions): AgentRunt
         binary,
         allowedDomains: opts.allowedDomains,
         stallTimeoutMs,
-        logPath: opts.logPath,
         run,
       }),
   };
@@ -97,7 +93,6 @@ interface RunCtx {
   binary: string;
   allowedDomains: readonly string[];
   stallTimeoutMs: number;
-  logPath?: string;
   run: AgentRunOptions;
 }
 
@@ -110,12 +105,27 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
   if (!run.role) {
     throw new Error("createClaudeCliRuntime requires AgentRunOptions.role");
   }
-  const settings = buildClaudeSettings({
-    role: run.role,
-    worktreePath: run.workingDir,
-    allowedDomains: ctx.allowedDomains,
-    logPath: ctx.logPath,
-  });
+  const startedAt = Date.now();
+  let settings: object;
+  try {
+    settings = buildClaudeSettings({
+      role: run.role,
+      worktreePath: run.workingDir,
+      allowedDomains: ctx.allowedDomains,
+      logPath: run.logPath,
+    });
+  } catch (err) {
+    // The retrospector arm of `buildClaudeSettings` throws when `logPath`
+    // is missing. Surface that as a clean `status: "error"` instead of
+    // letting it bubble out as an unhandled rejection — the orchestrator
+    // already maps `error` to a crash phase.
+    return {
+      output: errorMessageOf(err),
+      tokensUsed: 0,
+      durationMs: Date.now() - startedAt,
+      status: "error",
+    };
+  }
 
   const args = [
     "-p",
@@ -128,7 +138,6 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
   ];
 
   const abortController = new AbortController();
-  const startedAt = Date.now();
   // `completed` short-circuits both timers so a queued-but-not-yet-fired
   // callback cannot clobber a successful run after the child closed.
   let completed = false;

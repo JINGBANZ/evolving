@@ -31,7 +31,7 @@
 
 import type { Config } from "../schema/config.js";
 import { createAiSdkRuntime } from "./adapters/ai-sdk.js";
-import { createClaudeCliRuntime } from "./adapters/claude-cli.js";
+import { createClaudeCliRuntime, type SpawnFn } from "./adapters/claude-cli.js";
 import { createCodexRuntime } from "./adapters/codex.js";
 import type { AgentRuntime } from "./types.js";
 
@@ -58,6 +58,23 @@ export {
 export type { AgentResult, AgentRole, AgentRunOptions, AgentRuntime } from "./types.js";
 
 /**
+ * Optional per-backend test seams threaded into adapter constructors by
+ * {@link runtimeFromConfig}. Production callers omit this argument; tests
+ * pass a fake `claudeCliSpawn` so the dispatcher's threading of
+ * `allowedDomains` can be observed without a real `claude` binary on PATH.
+ *
+ * The seams are deliberately narrow — only the spawn injection points the
+ * existing adapter constructors already expose. Adding a knob here is
+ * cheaper than module-mocking `./adapters/claude-cli.js` (process-global
+ * + leaky across test files) and avoids inventing parallel construction
+ * APIs the dispatcher would have to maintain.
+ */
+export interface RuntimeFromConfigOverrides {
+  /** Replace the claude-cli adapter's `spawn` seam. */
+  claudeCliSpawn?: SpawnFn;
+}
+
+/**
  * Construct the right `AgentRuntime` for the configured backend. Called once
  * per `evolving run` invocation; the returned runtime is reused across every
  * cycle's three phases.
@@ -68,7 +85,10 @@ export type { AgentResult, AgentRole, AgentRunOptions, AgentRuntime } from "./ty
  * as a `cycle 1: crash` with the auth error in the log — caught by the
  * adapter's try/catch around `generateText`.
  */
-export function runtimeFromConfig(config: Config): AgentRuntime {
+export function runtimeFromConfig(
+  config: Config,
+  overrides: RuntimeFromConfigOverrides = {},
+): AgentRuntime {
   const r = config.runtime;
   // Exhaustiveness check — if a third backend lands in the config schema
   // and nobody updates this switch, TS fails compile here via the
@@ -77,8 +97,13 @@ export function runtimeFromConfig(config: Config): AgentRuntime {
   // exercising the defensive throw, so the per-file coverage floor holds.
   switch (r.backend) {
     case "claude-cli":
-      // TODO(M3 Task 3.3): thread r.network?.allowedDomains and per-cycle logPath.
-      return createClaudeCliRuntime({ allowedDomains: ["api.anthropic.com"] });
+      // Per-cycle `logPath` is threaded through `AgentRunOptions` (set only
+      // for the retrospector role by `runAgent`), not through the
+      // constructor — so the dispatcher only owns the `allowedDomains` knob.
+      return createClaudeCliRuntime({
+        allowedDomains: r.allowedDomains ?? ["api.anthropic.com"],
+        spawnFn: overrides.claudeCliSpawn,
+      });
     case "ai-sdk":
       return createAiSdkRuntime({ model: r.model, maxSteps: r.maxSteps });
     case "codex":

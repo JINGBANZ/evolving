@@ -68,6 +68,15 @@ const claudeCliRuntime = z.object({
   timeBudget,
   network: RuntimeNetworkSchema.optional(),
   env: RuntimeEnvSchema.optional(),
+  /**
+   * Hosts the agent's bash sandbox is allowed to reach. Read by
+   * `runtimeFromConfig` and threaded into the claude-cli adapter for
+   * inline `--settings` JSON (`sandbox.network.allowedDomains`). When
+   * omitted, the dispatcher falls back to `["api.anthropic.com"]` —
+   * the model API host is the project-wide default. Per-project
+   * additions extend the list. ADR 019.
+   */
+  allowedDomains: z.array(z.string()).optional(),
 });
 
 const aiSdkRuntime = z.object({

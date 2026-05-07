@@ -53,6 +53,14 @@ export interface AgentRunOptions {
    * not synthesize a role; production callers in `runAgent` always set it.
    */
   role?: AgentRole;
+  /**
+   * Cycle log path the Retrospector reads. The claude-cli adapter widens
+   * `sandbox.filesystem.allowRead` to include this path. The orchestrator
+   * (`run-agent.ts`) populates it only when `role === "retrospector"`;
+   * other roles pass `undefined`. Adapters that don't need log access
+   * (Codex, ai-sdk) ignore the field. ADR 019.
+   */
+  logPath?: string;
 }
 
 export interface AgentRuntime {

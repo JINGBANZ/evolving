@@ -20,9 +20,9 @@ export interface ClaudeSettingsContext {
   /**
    * Hosts the Worker's bash sandbox is allowed to reach. Always includes
    * the model API; per-project additions come from `evolving.config.json`
-   * `runtime.network.allowedDomains`. Read-only roles inherit the same
-   * list — `network.allowedDomains` applies uniformly across the Claude
-   * Code session.
+   * `runtime.allowedDomains`. Read-only roles inherit the same list —
+   * `network.allowedDomains` applies uniformly across the Claude Code
+   * session.
    */
   allowedDomains: readonly string[];
   /**

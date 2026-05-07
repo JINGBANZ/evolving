@@ -87,6 +87,12 @@ exports[`config schema exports a JSON Schema snapshot 1`] = `
         {
           "additionalProperties": false,
           "properties": {
+            "allowedDomains": {
+              "items": {
+                "type": "string",
+              },
+              "type": "array",
+            },
             "backend": {
               "const": "claude-cli",
               "type": "string",

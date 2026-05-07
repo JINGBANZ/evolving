@@ -533,6 +533,64 @@ describe("createClaudeCliRuntime — stall detection", () => {
   });
 });
 
+describe("createClaudeCliRuntime — retrospector role + logPath", () => {
+  test("retrospector run threads logPath into sandbox.filesystem.allowRead", async () => {
+    let captured: readonly string[] = [];
+    const spawnFn: ClaudeCliSpawnFn = (_cmd, args) => {
+      captured = args;
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        child.stdout.emit("data", systemInitLine("/tmp/wt"));
+        child.stdout.emit("data", resultLine("retro out"));
+        child.emitClose(0);
+      });
+      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+    };
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      allowedDomains: ["api.anthropic.com"],
+    });
+    const result = await runtime.run(
+      baseOpts({
+        role: "retrospector",
+        workingDir: "/tmp/wt",
+        logPath: "/tmp/wt/.evolving/runs/abc/log.jsonl",
+      }),
+    );
+    expect(result.status).toBe("ok");
+    expect(result.output).toBe("retro out");
+
+    const settingsIdx = captured.indexOf("--settings");
+    const settings = JSON.parse(captured[settingsIdx + 1] as string) as Record<string, unknown>;
+    const sandbox = settings.sandbox as Record<string, unknown>;
+    const fs = sandbox.filesystem as Record<string, unknown>;
+    expect(fs.allowRead).toEqual(["/tmp/wt", "/tmp/wt/.evolving/runs/abc/log.jsonl"]);
+    expect(fs.allowWrite).toEqual([]);
+    const permissions = settings.permissions as Record<string, unknown>;
+    expect(permissions.deny).toContain("Bash(*)");
+  });
+
+  test("retrospector run with missing logPath maps to status: error (not unhandled rejection)", async () => {
+    let spawnCalled = false;
+    const spawnFn: ClaudeCliSpawnFn = () => {
+      spawnCalled = true;
+      const child = makeFakeChild();
+      queueMicrotask(() => child.emitClose(0));
+      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+    };
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      allowedDomains: ["api.anthropic.com"],
+    });
+    const result = await runtime.run(baseOpts({ role: "retrospector", workingDir: "/tmp/wt" }));
+    // The settings builder threw before spawn; the adapter mapped it to error.
+    expect(result.status).toBe("error");
+    expect(result.output).toContain("logPath");
+    expect(result.tokensUsed).toBe(0);
+    expect(spawnCalled).toBe(false);
+  });
+});
+
 describe("createClaudeCliRuntime — default spawn seam", () => {
   test("falls back to node:child_process spawn when no spawnFn is provided", async () => {
     // Point at a binary that won't exist. The default spawn function is what
