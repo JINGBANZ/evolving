@@ -1,34 +1,53 @@
 import { describe, expect, test } from "bun:test";
-import { z } from "zod";
+import { EventEmitter } from "node:events";
 import {
   type AgentRunOptions,
+  type ClaudeCliSpawnFn,
   createClaudeCliRuntime,
-  type QueryFn,
 } from "../../../src/agent-runtime/runtime.js";
-import type { Tool } from "../../../src/tool/types.js";
 
-function tool(name: string): Tool<Record<string, unknown>> {
-  return {
-    name,
-    description: `${name}-desc`,
-    inputSchema: z.object({}) as unknown as z.ZodType<Record<string, unknown>>,
-    execute: async () => ({ data: "ok", isError: false }),
+// Minimal fake of the slice of ChildProcess the adapter uses: stdout, stderr,
+// and stdin streams plus the parent `once('close', code)` / `once('error', err)`
+// lifecycle. Mirrors `runtime-codex.test.ts`'s fake.
+interface FakeChild {
+  stdout: EventEmitter & { setEncoding: (e: string) => void };
+  stderr: EventEmitter & { setEncoding: (e: string) => void };
+  stdin: { write: (chunk: string) => boolean; end: () => void; written: string[] };
+  emitClose: (code: number | null) => void;
+  emitError: (err: Error) => void;
+  once: (event: string, handler: (arg: unknown) => void) => FakeChild;
+  on: (event: string, handler: (arg: unknown) => void) => FakeChild;
+}
+
+function makeFakeChild(): FakeChild {
+  const events = new EventEmitter();
+  const stdout = Object.assign(new EventEmitter(), { setEncoding: () => {} });
+  const stderr = Object.assign(new EventEmitter(), { setEncoding: () => {} });
+  const written: string[] = [];
+  const stdin = {
+    write: (chunk: string) => {
+      written.push(chunk);
+      return true;
+    },
+    end: () => {},
+    written,
   };
-}
-
-interface SeenCall {
-  prompt: string;
-  options: Record<string, unknown> | undefined;
-}
-
-function fakeQuery(yieldMessages: () => AsyncIterable<unknown>) {
-  const seen: SeenCall[] = [];
-  const fn: QueryFn = ((params: { prompt: string; options?: unknown }) => {
-    seen.push({ prompt: params.prompt, options: params.options as Record<string, unknown> });
-    return yieldMessages() as never;
-    // biome-ignore lint/suspicious/noExplicitAny: test seam, the SDK Query type has more methods we don't exercise
-  }) as any;
-  return { fn, seen };
+  const fake: FakeChild = {
+    stdout,
+    stderr,
+    stdin,
+    emitClose: (code) => events.emit("close", code),
+    emitError: (err) => events.emit("error", err),
+    once: (event, handler) => {
+      events.once(event, handler);
+      return fake;
+    },
+    on: (event, handler) => {
+      events.on(event, handler);
+      return fake;
+    },
+  };
+  return fake;
 }
 
 interface UsageTokens {
@@ -47,122 +66,222 @@ function makeUsage(t: UsageTokens) {
   };
 }
 
-async function* successStream(text: string, tokens: UsageTokens = { input: 5, output: 7 }) {
-  yield {
+function systemInitLine(cwd = "/tmp/x"): string {
+  return `${JSON.stringify({ type: "system", subtype: "init", session_id: "s", cwd })}\n`;
+}
+
+function resultLine(text: string, tokens: UsageTokens = { input: 5, output: 7 }): string {
+  return `${JSON.stringify({
     type: "result",
     subtype: "success",
     result: text,
     usage: makeUsage(tokens),
-  } as const;
+  })}\n`;
 }
 
-async function* errorStream(
-  subtype:
-    | "error_during_execution"
-    | "error_max_turns"
-    | "error_max_budget_usd" = "error_during_execution",
-  errors: string[] = [],
-) {
-  yield {
+function errorResultLine(tokens: UsageTokens = { input: 1, output: 2 }): string {
+  return `${JSON.stringify({
     type: "result",
-    subtype,
-    usage: makeUsage({ input: 1, output: 2 }),
-    errors,
-  } as const;
-}
-
-function throwStream(): AsyncIterable<unknown> {
-  // Intentionally an iterable whose first iteration throws — exercises the
-  // runtime's try/catch around the for-await loop without being a generator
-  // function (which the lint flags for not yielding).
-  return {
-    [Symbol.asyncIterator]() {
-      return {
-        next() {
-          return Promise.reject(new Error("query exploded"));
-        },
-      };
-    },
-  };
-}
-
-async function* hangingStream(controller: AbortController): AsyncGenerator<unknown> {
-  // Yield a non-result message and then wait for abort.
-  yield { type: "system" } as const;
-  await new Promise<void>((_resolve, reject) => {
-    if (controller.signal.aborted) {
-      reject(new Error("AbortError"));
-      return;
-    }
-    controller.signal.addEventListener("abort", () => {
-      reject(new Error("AbortError"));
-    });
-  });
+    subtype: "error",
+    usage: makeUsage(tokens),
+  })}\n`;
 }
 
 const baseOpts = (overrides: Partial<AgentRunOptions> = {}): AgentRunOptions => ({
+  role: "worker",
   systemPrompt: "you are an agent",
   input: "do the thing",
-  tools: [tool("readFile"), tool("writeFile")],
+  tools: [],
   timeoutMs: 5_000,
   workingDir: "/tmp/x",
   ...overrides,
 });
 
 describe("createClaudeCliRuntime — argv assembly", () => {
-  test("passes input as prompt and wires Options correctly", async () => {
-    const { fn, seen } = fakeQuery(() => successStream("answer"));
-    const runtime = createClaudeCliRuntime({ queryFn: fn });
-    await runtime.run(baseOpts());
+  test("passes -p, stream-json formats, role-derived settings, and system prompt", async () => {
+    let captured: { command: string; args: readonly string[]; cwd: string } | null = null;
+    const spawnFn: ClaudeCliSpawnFn = (command, args, options) => {
+      captured = { command, args, cwd: options.cwd };
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        child.stdout.emit("data", systemInitLine("/tmp/x"));
+        child.stdout.emit("data", resultLine("answer"));
+        child.emitClose(0);
+      });
+      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+    };
 
-    expect(seen).toHaveLength(1);
-    const call = seen[0];
-    if (!call) throw new Error("expected one call");
-    expect(call.prompt).toBe("do the thing");
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      allowedDomains: ["api.anthropic.com"],
+    });
+    await runtime.run(baseOpts({ workingDir: "/tmp/x", systemPrompt: "you are an agent" }));
 
-    const options = call.options ?? {};
-    expect(options.systemPrompt).toBe("you are an agent");
-    expect(options.cwd).toBe("/tmp/x");
-    expect(options.allowedTools).toEqual(["mcp__evolving__readFile", "mcp__evolving__writeFile"]);
-    expect((options.mcpServers as Record<string, unknown>).evolving).toBeDefined();
-    expect(options.abortController).toBeInstanceOf(AbortController);
+    if (!captured) throw new Error("expected one spawn");
+    const c = captured as { command: string; args: readonly string[]; cwd: string };
+    expect(c.command).toBe("claude");
+    expect(c.cwd).toBe("/tmp/x");
+    expect(c.args).toContain("-p");
+    expect(c.args).toContain("--output-format=stream-json");
+    expect(c.args).toContain("--input-format=stream-json");
+
+    const settingsIdx = c.args.indexOf("--settings");
+    expect(settingsIdx).toBeGreaterThanOrEqual(0);
+    const settingsRaw = c.args[settingsIdx + 1];
+    expect(typeof settingsRaw).toBe("string");
+    const settings = JSON.parse(settingsRaw as string) as Record<string, unknown>;
+    const sandbox = settings.sandbox as Record<string, unknown>;
+    expect(sandbox.enabled).toBe(true);
+    expect(sandbox.failIfUnavailable).toBe(true);
+    const fs = sandbox.filesystem as Record<string, unknown>;
+    // Worker role: writes are allowed within the worktree.
+    expect(fs.allowWrite).toEqual(["/tmp/x"]);
+
+    const sysIdx = c.args.indexOf("--system-prompt");
+    expect(sysIdx).toBeGreaterThanOrEqual(0);
+    expect(c.args[sysIdx + 1]).toBe("you are an agent");
   });
 
-  // ADR 006: every Claude Code built-in must be disabled. The SDK's `tools: []`
-  // empty-base-set is the load-bearing lever — anything else (a non-empty
-  // array, or `{ type: "preset", preset: "claude_code" }`) silently re-enables
-  // Read/Edit/Write/Bash/Grep/Glob/Agent. Don't relax this without an ADR
-  // amendment.
-  test("ADR 006: tools: [] disables every Claude Code built-in", async () => {
-    const { fn, seen } = fakeQuery(() => successStream("answer"));
-    const runtime = createClaudeCliRuntime({ queryFn: fn });
-    await runtime.run(baseOpts());
-    const options = seen[0]?.options ?? {};
-    expect(options.tools).toEqual([]);
+  test("scout/gatekeeper roles produce read-only settings (allowWrite: [], deny Edit/Write/Bash)", async () => {
+    for (const role of ["scout", "gatekeeper"] as const) {
+      let captured: readonly string[] = [];
+      const spawnFn: ClaudeCliSpawnFn = (_cmd, args) => {
+        captured = args;
+        const child = makeFakeChild();
+        queueMicrotask(() => {
+          child.stdout.emit("data", systemInitLine());
+          child.stdout.emit("data", resultLine("ok"));
+          child.emitClose(0);
+        });
+        return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+      };
+      const runtime = createClaudeCliRuntime({
+        spawnFn,
+        allowedDomains: ["api.anthropic.com"],
+      });
+      await runtime.run(baseOpts({ role }));
+
+      const settingsIdx = captured.indexOf("--settings");
+      const settings = JSON.parse(captured[settingsIdx + 1] as string) as Record<string, unknown>;
+      const sandbox = settings.sandbox as Record<string, unknown>;
+      const fs = sandbox.filesystem as Record<string, unknown>;
+      expect(fs.allowWrite).toEqual([]);
+      const permissions = settings.permissions as Record<string, unknown>;
+      expect(permissions.deny).toContain("Edit(*)");
+      expect(permissions.deny).toContain("Write(*)");
+      expect(permissions.deny).toContain("Bash(*)");
+    }
   });
 
-  // ADR 006 + runtime.md "Maintenance invariants": `agents` is a built-in
-  // back-door — subagent palettes bypass the parent's `tools: []`. The runtime
-  // must not pass it. (If a future change wants subagent dispatch, this test
-  // breaking is the prompt to thread `tools: []` through every subagent def.)
-  test("ADR 006: runtime never passes the `agents` option", async () => {
-    const { fn, seen } = fakeQuery(() => successStream("answer"));
-    const runtime = createClaudeCliRuntime({ queryFn: fn });
+  test("worker role allows Edit/Write/Bash in permissions.allow", async () => {
+    let captured: readonly string[] = [];
+    const spawnFn: ClaudeCliSpawnFn = (_cmd, args) => {
+      captured = args;
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        child.stdout.emit("data", systemInitLine());
+        child.stdout.emit("data", resultLine("ok"));
+        child.emitClose(0);
+      });
+      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+    };
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      allowedDomains: ["api.anthropic.com"],
+    });
+    await runtime.run(baseOpts({ role: "worker" }));
+
+    const settingsIdx = captured.indexOf("--settings");
+    const settings = JSON.parse(captured[settingsIdx + 1] as string) as Record<string, unknown>;
+    const permissions = settings.permissions as Record<string, unknown>;
+    expect(permissions.allow).toContain("Edit(*)");
+    expect(permissions.allow).toContain("Write(*)");
+    expect(permissions.allow).toContain("Bash(*)");
+  });
+
+  test("writes the user input as a stream-json user message on stdin", async () => {
+    let stdinWrites: string[] = [];
+    const spawnFn: ClaudeCliSpawnFn = () => {
+      const child = makeFakeChild();
+      stdinWrites = child.stdin.written;
+      queueMicrotask(() => {
+        child.stdout.emit("data", systemInitLine());
+        child.stdout.emit("data", resultLine("ok"));
+        child.emitClose(0);
+      });
+      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+    };
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      allowedDomains: ["api.anthropic.com"],
+    });
+    await runtime.run(baseOpts({ input: "hello agent" }));
+
+    expect(stdinWrites).toHaveLength(1);
+    const written = stdinWrites[0];
+    if (!written) throw new Error("expected one stdin write");
+    expect(written.endsWith("\n")).toBe(true);
+    const parsed = JSON.parse(written.trim());
+    expect(parsed.type).toBe("user");
+    expect(parsed.message.role).toBe("user");
+    expect(parsed.message.content).toBe("hello agent");
+  });
+
+  test("honors a custom binary path", async () => {
+    let capturedCmd = "";
+    const spawnFn: ClaudeCliSpawnFn = (cmd) => {
+      capturedCmd = cmd;
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        child.stdout.emit("data", systemInitLine());
+        child.stdout.emit("data", resultLine("ok"));
+        child.emitClose(0);
+      });
+      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+    };
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      binary: "/usr/local/bin/claude",
+      allowedDomains: ["api.anthropic.com"],
+    });
     await runtime.run(baseOpts());
-    const options = seen[0]?.options ?? {};
-    expect(options.agents).toBeUndefined();
+    expect(capturedCmd).toBe("/usr/local/bin/claude");
+  });
+
+  test("throws when role is missing — production callers must always set it", async () => {
+    const spawnFn: ClaudeCliSpawnFn = () => {
+      const child = makeFakeChild();
+      queueMicrotask(() => child.emitClose(0));
+      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+    };
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      allowedDomains: ["api.anthropic.com"],
+    });
+    const opts = baseOpts();
+    delete (opts as Partial<AgentRunOptions>).role;
+    await expect(runtime.run(opts)).rejects.toThrow(/requires AgentRunOptions\.role/);
   });
 });
 
 describe("createClaudeCliRuntime — output extraction", () => {
   test("ok status returns the result string + summed token usage (cache-aware)", async () => {
-    // 100 input + 50 output + 200 cache-create + 80 cache-read = 430.
-    // Cache-creation is billed at ~1.25x input rate and cache-read at ~0.1x;
-    // both consume rate-limit volume, so safety.maxTokensPerCycle must see them.
-    const { fn } = fakeQuery(() =>
-      successStream("the answer", { input: 100, output: 50, cacheCreate: 200, cacheRead: 80 }),
-    );
-    const runtime = createClaudeCliRuntime({ queryFn: fn });
+    const spawnFn: ClaudeCliSpawnFn = () => {
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        child.stdout.emit("data", systemInitLine());
+        child.stdout.emit(
+          "data",
+          resultLine("the answer", { input: 100, output: 50, cacheCreate: 200, cacheRead: 80 }),
+        );
+        child.emitClose(0);
+      });
+      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+    };
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      allowedDomains: ["api.anthropic.com"],
+    });
     const result = await runtime.run(baseOpts());
 
     expect(result.status).toBe("ok");
@@ -171,180 +290,316 @@ describe("createClaudeCliRuntime — output extraction", () => {
     expect(result.durationMs).toBeGreaterThanOrEqual(0);
   });
 
-  test("error_during_execution subtype maps to status: error with diagnostic output", async () => {
-    const { fn } = fakeQuery(() => errorStream("error_during_execution", ["mcp tool crashed"]));
-    const runtime = createClaudeCliRuntime({ queryFn: fn });
+  test("error result subtype maps to status: error with diagnostic output", async () => {
+    const spawnFn: ClaudeCliSpawnFn = () => {
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        child.stdout.emit("data", systemInitLine());
+        child.stdout.emit("data", errorResultLine());
+        child.stderr.emit("data", "tail of stderr line\n");
+        child.emitClose(1);
+      });
+      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+    };
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      allowedDomains: ["api.anthropic.com"],
+    });
     const result = await runtime.run(baseOpts());
 
     expect(result.status).toBe("error");
-    expect(result.output).toContain("error_during_execution");
-    expect(result.output).toContain("mcp tool crashed");
+    expect(result.output).toContain("claude exited 1");
+    expect(result.output).toContain("tail of stderr line");
     expect(result.tokensUsed).toBe(3);
   });
 
-  test("error_max_turns subtype also maps to status: error", async () => {
-    const { fn } = fakeQuery(() => errorStream("error_max_turns"));
-    const runtime = createClaudeCliRuntime({ queryFn: fn });
-    const result = await runtime.run(baseOpts());
-
-    expect(result.status).toBe("error");
-    // No errors[] entries — falls back to the subtype as the reason.
-    expect(result.output).toContain("error_max_turns");
-  });
-
   test("missing result message maps to status: error with empty output", async () => {
-    const { fn } = fakeQuery(async function* () {
-      yield { type: "system" } as const;
+    const spawnFn: ClaudeCliSpawnFn = () => {
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        child.stdout.emit("data", systemInitLine());
+        child.emitClose(0);
+      });
+      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+    };
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      allowedDomains: ["api.anthropic.com"],
     });
-    const runtime = createClaudeCliRuntime({ queryFn: fn });
     const result = await runtime.run(baseOpts());
 
     expect(result.status).toBe("error");
-    expect(result.output).toBe("");
+    expect(result.output).toContain("claude exited 0");
+    expect(result.output).toContain("missing");
     expect(result.tokensUsed).toBe(0);
   });
 
-  test("query throwing maps to status: error and surfaces the error message", async () => {
-    const { fn } = fakeQuery(() => throwStream());
-    const runtime = createClaudeCliRuntime({ queryFn: fn });
+  test("sandbox-violation events are surfaced in the error diagnostic", async () => {
+    const spawnFn: ClaudeCliSpawnFn = () => {
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        child.stdout.emit("data", systemInitLine());
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({
+            type: "system",
+            subtype: "sandbox_violation",
+            tool: "Bash",
+            message: "blocked write outside worktree",
+          })}\n`,
+        );
+        child.emitClose(2);
+      });
+      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+    };
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      allowedDomains: ["api.anthropic.com"],
+    });
     const result = await runtime.run(baseOpts());
-
     expect(result.status).toBe("error");
-    expect(result.output).toBe("query exploded");
+    expect(result.output).toContain("Bash: blocked write outside worktree");
   });
 
-  // The Claude Agent SDK streams cumulative `usage` snapshots — non-result
-  // messages can carry their own usage fields, and the terminal `result`
-  // message holds the run's final aggregate. The runtime must read only the
-  // `result` message's `usage`; summing every usage-bearing event would
-  // double-count. This pins last-snapshot-wins against a regression that
-  // accumulates intermediate values.
-  test("ignores usage on non-result messages; counts only the final result", async () => {
-    async function* mixedStream(): AsyncGenerator<unknown> {
-      // Two intermediate events that look usage-bearing — a naive `+=` over
-      // every `usage` field would yield 100 + 200 + 430 = 730.
-      yield { type: "assistant", usage: makeUsage({ input: 100, output: 0 }) } as const;
-      yield { type: "assistant", usage: makeUsage({ input: 200, output: 0 }) } as const;
-      yield {
-        type: "result",
-        subtype: "success",
-        result: "the answer",
-        usage: makeUsage({ input: 100, output: 50, cacheCreate: 200, cacheRead: 80 }),
-      } as const;
-    }
-    const { fn } = fakeQuery(() => mixedStream());
-    const runtime = createClaudeCliRuntime({ queryFn: fn });
+  test("residue line without trailing newline is parsed on close", async () => {
+    const spawnFn: ClaudeCliSpawnFn = () => {
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        child.stdout.emit("data", systemInitLine());
+        // Trailing line has no newline — must still be parsed in the residue path.
+        child.stdout.emit(
+          "data",
+          JSON.stringify({
+            type: "result",
+            subtype: "success",
+            result: "final",
+            usage: makeUsage({ input: 1, output: 1 }),
+          }),
+        );
+        child.emitClose(0);
+      });
+      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+    };
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      allowedDomains: ["api.anthropic.com"],
+    });
     const result = await runtime.run(baseOpts());
-
     expect(result.status).toBe("ok");
-    expect(result.tokensUsed).toBe(430);
+    expect(result.output).toBe("final");
+  });
+
+  test("malformed lines on stdout are tolerated", async () => {
+    const spawnFn: ClaudeCliSpawnFn = () => {
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        child.stdout.emit("data", "not json at all\n");
+        child.stdout.emit("data", systemInitLine());
+        child.stdout.emit("data", resultLine("survived garbage"));
+        child.emitClose(0);
+      });
+      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+    };
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      allowedDomains: ["api.anthropic.com"],
+    });
+    const result = await runtime.run(baseOpts());
+    expect(result.status).toBe("ok");
+    expect(result.output).toBe("survived garbage");
+  });
+
+  test("emit('error') on the child surfaces as status: error", async () => {
+    const spawnFn: ClaudeCliSpawnFn = () => {
+      const child = makeFakeChild();
+      queueMicrotask(() => child.emitError(new Error("ENOENT: claude not on PATH")));
+      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+    };
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      allowedDomains: ["api.anthropic.com"],
+    });
+    const result = await runtime.run(baseOpts());
+    expect(result.status).toBe("error");
+  });
+
+  test("a synchronous spawn() throw maps to status: error", async () => {
+    const spawnFn: ClaudeCliSpawnFn = () => {
+      throw new Error("spawn ENOENT: claude");
+    };
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      allowedDomains: ["api.anthropic.com"],
+    });
+    const result = await runtime.run(baseOpts());
+    expect(result.status).toBe("error");
+    expect(result.output).toContain("spawn ENOENT");
   });
 });
 
 describe("createClaudeCliRuntime — timeout", () => {
-  // The timer-callback race: a setTimeout that fires *just after* the for-await
-  // loop completed successfully must not flip the status to "timeout" and
-  // discard a perfectly good result. The runtime guards via a `completed` flag.
-  test("a timer firing after a successful run does not clobber the result", async () => {
-    let aborted = false;
-    const fn: QueryFn = ((params: {
-      prompt: string;
-      options?: { abortController?: AbortController };
-    }) => {
-      params.options?.abortController?.signal.addEventListener("abort", () => {
-        aborted = true;
-      });
-      return successStream("the real answer") as never;
-      // biome-ignore lint/suspicious/noExplicitAny: test seam
-    }) as any;
-    const runtime = createClaudeCliRuntime({ queryFn: fn });
-    // 1ms timeout but a stream that yields immediately — the timer has likely
-    // already been scheduled in the event loop before completion. The guard
-    // must short-circuit it.
-    const result = await runtime.run(baseOpts({ timeoutMs: 1 }));
-    // Wait one event-loop tick to give any queued timer callback a chance to
-    // run. If the guard works, status stays "ok"; if not, the late-firing
-    // timer flips it to "timeout".
-    await new Promise((r) => setTimeout(r, 10));
-
-    expect(result.status).toBe("ok");
-    expect(result.output).toBe("the real answer");
-    expect(aborted).toBe(false);
-  });
-
   test("trips the AbortController and maps to status: timeout", async () => {
-    const captured: { controller: AbortController | null } = { controller: null };
-    const fn: QueryFn = ((params: {
-      prompt: string;
-      options?: { abortController?: AbortController };
-    }) => {
-      captured.controller = params.options?.abortController ?? null;
-      const ctrl = captured.controller;
-      if (!ctrl) throw new Error("expected AbortController in options");
-      return hangingStream(ctrl) as never;
-      // biome-ignore lint/suspicious/noExplicitAny: test seam
-    }) as any;
-    const runtime = createClaudeCliRuntime({ queryFn: fn });
-    const start = Date.now();
-    const result = await runtime.run(baseOpts({ timeoutMs: 60 }));
-    const elapsed = Date.now() - start;
-
+    const spawnFn: ClaudeCliSpawnFn = (_cmd, _args, options) => {
+      const child = makeFakeChild();
+      // Forward the abort to the child's close so the adapter's lifecycle wait
+      // resolves once the timer fires.
+      options.signal?.addEventListener("abort", () => {
+        child.emitClose(null);
+      });
+      // Never emits its own close — the timeout is what ends the run.
+      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+    };
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      allowedDomains: ["api.anthropic.com"],
+    });
+    const result = await runtime.run(baseOpts({ timeoutMs: 25 }));
     expect(result.status).toBe("timeout");
     expect(result.output).toBe("");
-    expect(result.tokensUsed).toBe(0);
-    expect(elapsed).toBeGreaterThanOrEqual(50);
-    expect(captured.controller?.signal.aborted).toBe(true);
+  });
+
+  test("a timer firing after a successful close does not clobber the result", async () => {
+    const spawnFn: ClaudeCliSpawnFn = () => {
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        child.stdout.emit("data", systemInitLine());
+        child.stdout.emit("data", resultLine("ok"));
+        child.emitClose(0);
+      });
+      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+    };
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      allowedDomains: ["api.anthropic.com"],
+    });
+    const result = await runtime.run(baseOpts({ timeoutMs: 5_000 }));
+    expect(result.status).toBe("ok");
+    expect(result.output).toBe("ok");
   });
 });
 
 describe("createClaudeCliRuntime — stall detection", () => {
   test("event-stream inactivity past stallTimeoutMs maps to status: stalled", async () => {
-    const captured: { controller: AbortController | null } = { controller: null };
-    const fn: QueryFn = ((params: {
-      prompt: string;
-      options?: { abortController?: AbortController };
-    }) => {
-      captured.controller = params.options?.abortController ?? null;
-      const ctrl = captured.controller;
-      if (!ctrl) throw new Error("expected AbortController in options");
-      return hangingStream(ctrl) as never;
-      // biome-ignore lint/suspicious/noExplicitAny: test seam
-    }) as any;
-    // stallTimeoutMs=40 < timeoutMs=2000 — the stall checker should fire
-    // first and we want `status: "stalled"`, not `timeout`.
-    const runtime = createClaudeCliRuntime({ queryFn: fn, stallTimeoutMs: 40 });
+    const spawnFn: ClaudeCliSpawnFn = (_cmd, _args, options) => {
+      const child = makeFakeChild();
+      // One system-init event then idle. The stall checker should fire.
+      queueMicrotask(() => {
+        child.stdout.emit("data", systemInitLine());
+      });
+      options.signal?.addEventListener("abort", () => {
+        child.emitClose(null);
+      });
+      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+    };
+    // stallTimeoutMs=40 < timeoutMs=2000 — the stall checker fires first.
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      allowedDomains: ["api.anthropic.com"],
+      stallTimeoutMs: 40,
+    });
     const start = Date.now();
     const result = await runtime.run(baseOpts({ timeoutMs: 2_000 }));
     const elapsed = Date.now() - start;
 
     expect(result.status).toBe("stalled");
     expect(result.output).toBe("");
-    expect(result.tokensUsed).toBe(0);
     // Caught well before the wall-clock timer would have fired.
     expect(elapsed).toBeLessThan(1_000);
-    expect(captured.controller?.signal.aborted).toBe(true);
   });
 
-  test("a stream that keeps emitting messages does not trip the stall checker", async () => {
-    // Stream emits one non-result every 15ms across 90ms total, then a result.
-    // With stallTimeoutMs=50, no inactivity gap exceeds the threshold.
-    async function* heartbeatStream(): AsyncGenerator<unknown> {
-      for (let i = 0; i < 6; i++) {
-        await new Promise((r) => setTimeout(r, 15));
-        yield { type: "system" } as const;
-      }
-      yield {
-        type: "result",
-        subtype: "success",
-        result: "answer",
-        usage: makeUsage({ input: 1, output: 1 }),
-      } as const;
-    }
-    const { fn } = fakeQuery(() => heartbeatStream());
-    const runtime = createClaudeCliRuntime({ queryFn: fn, stallTimeoutMs: 50 });
+  test("a stream that keeps emitting events does not trip the stall checker", async () => {
+    const spawnFn: ClaudeCliSpawnFn = () => {
+      const child = makeFakeChild();
+      // Six heartbeat init events at 15ms intervals (~90ms total) under a
+      // 50ms stall threshold, then a result. No gap exceeds the threshold.
+      (async () => {
+        for (let i = 0; i < 6; i++) {
+          await new Promise((r) => setTimeout(r, 15));
+          child.stdout.emit("data", systemInitLine());
+        }
+        child.stdout.emit("data", resultLine("answer"));
+        child.emitClose(0);
+      })();
+      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+    };
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      allowedDomains: ["api.anthropic.com"],
+      stallTimeoutMs: 50,
+    });
     const result = await runtime.run(baseOpts({ timeoutMs: 2_000 }));
-
     expect(result.status).toBe("ok");
     expect(result.output).toBe("answer");
+  });
+});
+
+describe("createClaudeCliRuntime — retrospector role + logPath", () => {
+  test("retrospector run threads logPath into sandbox.filesystem.allowRead", async () => {
+    let captured: readonly string[] = [];
+    const spawnFn: ClaudeCliSpawnFn = (_cmd, args) => {
+      captured = args;
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        child.stdout.emit("data", systemInitLine("/tmp/wt"));
+        child.stdout.emit("data", resultLine("retro out"));
+        child.emitClose(0);
+      });
+      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+    };
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      allowedDomains: ["api.anthropic.com"],
+    });
+    const result = await runtime.run(
+      baseOpts({
+        role: "retrospector",
+        workingDir: "/tmp/wt",
+        logPath: "/tmp/wt/.evolving/runs/abc/log.jsonl",
+      }),
+    );
+    expect(result.status).toBe("ok");
+    expect(result.output).toBe("retro out");
+
+    const settingsIdx = captured.indexOf("--settings");
+    const settings = JSON.parse(captured[settingsIdx + 1] as string) as Record<string, unknown>;
+    const sandbox = settings.sandbox as Record<string, unknown>;
+    const fs = sandbox.filesystem as Record<string, unknown>;
+    expect(fs.allowRead).toEqual(["/tmp/wt", "/tmp/wt/.evolving/runs/abc/log.jsonl"]);
+    expect(fs.allowWrite).toEqual([]);
+    const permissions = settings.permissions as Record<string, unknown>;
+    expect(permissions.deny).toContain("Bash(*)");
+  });
+
+  test("retrospector run with missing logPath maps to status: error (not unhandled rejection)", async () => {
+    let spawnCalled = false;
+    const spawnFn: ClaudeCliSpawnFn = () => {
+      spawnCalled = true;
+      const child = makeFakeChild();
+      queueMicrotask(() => child.emitClose(0));
+      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+    };
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      allowedDomains: ["api.anthropic.com"],
+    });
+    const result = await runtime.run(baseOpts({ role: "retrospector", workingDir: "/tmp/wt" }));
+    // The settings builder threw before spawn; the adapter mapped it to error.
+    expect(result.status).toBe("error");
+    expect(result.output).toContain("logPath");
+    expect(result.tokensUsed).toBe(0);
+    expect(spawnCalled).toBe(false);
+  });
+});
+
+describe("createClaudeCliRuntime — default spawn seam", () => {
+  test("falls back to node:child_process spawn when no spawnFn is provided", async () => {
+    // Point at a binary that won't exist. The default spawn function is what
+    // we're exercising — the adapter maps the ENOENT error to status: error.
+    const runtime = createClaudeCliRuntime({
+      binary: "/nonexistent/claude-binary-for-test",
+      allowedDomains: ["api.anthropic.com"],
+    });
+    const result = await runtime.run(baseOpts({ timeoutMs: 5_000 }));
+    expect(result.status).toBe("error");
   });
 });

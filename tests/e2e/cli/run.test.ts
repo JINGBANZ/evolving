@@ -520,8 +520,10 @@ describe("runCommand — coverage gaps from production paths", () => {
           call++;
           // Cycle 2 is the only keep cycle. We detect "keep cycle in progress"
           // by checking which agent role this call is for.
-          const isWorkerCall = opts.tools.some((t) => t.name === "writeFile");
-          const isGatekeeperCall = !isWorkerCall && opts.input.includes("## Task under review");
+          // Post-ADR 019 the orchestrator threads `role` directly; the
+          // adapter no longer receives a tool palette to disambiguate from.
+          const isWorkerCall = opts.role === "worker";
+          const isGatekeeperCall = opts.role === "gatekeeper";
           if (isWorkerCall) {
             // The Worker phase only fires on cycle 2. Make a real commit in
             // the worktree so DiffStats are valid.

@@ -49,7 +49,8 @@ interface RecordedCall {
   systemPrompt: string;
   input: string;
   timeoutMs: number;
-  toolNames: string[];
+  role?: AgentRole;
+  logPath?: string;
 }
 
 interface FakeRuntimeOptions {
@@ -65,7 +66,8 @@ function fakeRuntime(opts: FakeRuntimeOptions) {
         systemPrompt: o.systemPrompt,
         input: o.input,
         timeoutMs: o.timeoutMs,
-        toolNames: o.tools.map((t) => t.name),
+        role: o.role,
+        logPath: o.logPath,
       });
       const r = opts.responses[i++];
       if (!r) throw new Error(`fake runtime ran out of responses at call ${i}`);
@@ -172,12 +174,15 @@ describe("runAgent — system-prompt assembly", () => {
     expect(calls[0]?.timeoutMs).toBe(9 * 60_000);
   });
 
-  test("passes the role's toolset to the runtime", async () => {
+  test("passes the role to the runtime so the adapter can scope itself", async () => {
+    // Per ADR 019 the orchestrator no longer materializes a tool palette;
+    // adapters scope themselves from `role` (and, for the Retrospector,
+    // `logPath`).
     const { runtime, calls } = fakeRuntime({
       responses: [{ output: validScoutTaskJson, tokensUsed: 0, durationMs: 0, status: "ok" }],
     });
     await runScout(baseDeps(runtime), "x");
-    expect(calls[0]?.toolNames).toEqual(["readFile", "searchFiles", "listFiles"]);
+    expect(calls[0]?.role).toBe("scout");
   });
 });
 
@@ -432,6 +437,67 @@ describe("runAgent — runtime failure passthrough", () => {
       expect(result.runtimeStatus).toBe("timeout");
       expect(result.previousSchemaError).toBeTruthy();
     }
+  });
+});
+
+describe("runAgent — logPath role gating", () => {
+  test("retrospector role populates AgentRunOptions.logPath from toolsetPaths.logPath", async () => {
+    const validRetro = JSON.stringify({ windowSize: 20, patterns: [], suggestions: [] });
+    const { runtime, calls } = fakeRuntime({
+      responses: [{ output: validRetro, tokensUsed: 0, durationMs: 0, status: "ok" }],
+    });
+    await runRetrospector(baseDeps(runtime), "analyze");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.role).toBe("retrospector");
+    expect(calls[0]?.logPath).toBe("/tmp/evolving.log.jsonl");
+  });
+
+  test("scout role leaves AgentRunOptions.logPath undefined", async () => {
+    const { runtime, calls } = fakeRuntime({
+      responses: [{ output: validScoutTaskJson, tokensUsed: 0, durationMs: 0, status: "ok" }],
+    });
+    await runScout(baseDeps(runtime), "x");
+    expect(calls[0]?.role).toBe("scout");
+    expect(calls[0]?.logPath).toBeUndefined();
+  });
+
+  test("worker and gatekeeper roles leave AgentRunOptions.logPath undefined", async () => {
+    const { runtime, calls } = fakeRuntime({
+      responses: [
+        { output: '{"commitHash":"abc","notes":"."}', tokensUsed: 0, durationMs: 0, status: "ok" },
+        {
+          output: '{"status":"keep","reason":"ok","simplification":false,"learnings":"x"}',
+          tokensUsed: 0,
+          durationMs: 0,
+          status: "ok",
+        },
+      ],
+    });
+    await runWorker(baseDeps(runtime), "x");
+    await runGatekeeper(baseDeps(runtime), "x");
+    expect(calls[0]?.role).toBe("worker");
+    expect(calls[0]?.logPath).toBeUndefined();
+    expect(calls[1]?.role).toBe("gatekeeper");
+    expect(calls[1]?.logPath).toBeUndefined();
+  });
+
+  test("retrospector retry call also carries logPath (both attempts gated by role, not call number)", async () => {
+    const { runtime, calls } = fakeRuntime({
+      responses: [
+        // First retry-eligible: malformed retro output.
+        { output: "{ broken", tokensUsed: 1, durationMs: 1, status: "ok" },
+        {
+          output: JSON.stringify({ windowSize: 20, patterns: [], suggestions: [] }),
+          tokensUsed: 1,
+          durationMs: 1,
+          status: "ok",
+        },
+      ],
+    });
+    await runRetrospector(baseDeps(runtime), "analyze");
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.logPath).toBe("/tmp/evolving.log.jsonl");
+    expect(calls[1]?.logPath).toBe("/tmp/evolving.log.jsonl");
   });
 });
 

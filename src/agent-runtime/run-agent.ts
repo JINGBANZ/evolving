@@ -12,11 +12,14 @@
  *   3. **One-shot retry on malformed output.** Per spec §1: invalid →
  *      feed the Zod error back as the next user message; second failure
  *      crashes the cycle (returned here as `kind: "schema-failed"`).
- *   4. **Toolset selection.** `buildToolset(role, config, paths)`
- *      materializes the role's palette per spec §3 — Scout/Gatekeeper
- *      read-only, Worker writes, Retrospector log-scoped.
- *   5. **Per-phase timeout.** Translates `runtime.timeBudget.<phase>`
+ *   4. **Per-phase timeout.** Translates `runtime.timeBudget.<phase>`
  *      from minutes to ms when calling the runtime.
+ *
+ * Tool palette selection is no longer an orchestrator concern: per ADR 019
+ * the adapter chooses tools from its host based on the run's `role`. The
+ * orchestrator still threads `toolsetPaths` through `RunAgentBase` because
+ * the Retrospector's `logPath` is consumed by the claude-cli adapter to
+ * widen `sandbox.filesystem.allowRead`.
  *
  * The orchestrator (run-cycle) calls `runAgent({ role, ... })` and
  * branches on the discriminated result: `kind: "ok"` carries the
@@ -41,7 +44,8 @@ import {
 } from "../schema/agent-output.js";
 import type { Config } from "../schema/config.js";
 import type { AgentRuntime, AgentResult as RuntimeResult } from "./runtime.js";
-import { type AgentRole, buildToolset, type ToolsetPaths } from "./toolset.js";
+import type { ToolsetPaths } from "./toolset.js";
+import type { AgentRole } from "./types.js";
 
 export interface PreambleContext {
   cycleNumber: number;
@@ -67,9 +71,10 @@ export interface RunAgentBase {
   workingDir: string;
   preamble: PreambleContext;
   /**
-   * Sandbox the Worker's `runCommand` routes through. Threaded through to
-   * `buildToolset` for the worker role; required when the role is
-   * `worker`, ignored for read-only roles.
+   * Sandbox manager for orchestrator-side spawns (ADR 017). Carried on
+   * `RunAgentBase` so callers can thread it without per-role plumbing;
+   * the runtime path itself no longer consumes it after ADR 019's
+   * soft-retirement of the orchestrator-owned tool palette.
    */
   sandbox?: SandboxManager;
 }
@@ -165,18 +170,24 @@ export function runRetrospector(
 export async function runAgent<TOutput>(
   params: RunAgentParams<TOutput>,
 ): Promise<RunAgentResult<TOutput>> {
-  const tools = buildToolset(params.role, params.config, params.toolsetPaths, params.sandbox);
   const systemPrompt = assembleSystemPrompt(params);
   const timeoutMs = phaseTimeoutMs(params.role, params.config);
+
+  // Only the Retrospector reads the cycle log; gating the field by role
+  // keeps Scout/Worker/Gatekeeper sandboxes from gaining read access to
+  // a path they have no business touching. The claude-cli adapter
+  // widens `sandbox.filesystem.allowRead` to include this path; other
+  // adapters ignore the field. ADR 019.
+  const logPath = params.role === "retrospector" ? params.toolsetPaths.logPath : undefined;
 
   // First attempt.
   const first = await params.runtime.run({
     systemPrompt,
     input: params.input,
-    tools,
     timeoutMs,
     workingDir: params.workingDir,
     role: params.role,
+    logPath,
   });
   if (first.status !== "ok") return runtimeFailed(first);
 
@@ -197,10 +208,10 @@ export async function runAgent<TOutput>(
   const retry = await params.runtime.run({
     systemPrompt,
     input: retryInput,
-    tools,
     timeoutMs,
     workingDir: params.workingDir,
     role: params.role,
+    logPath,
   });
   const totalTokens = first.tokensUsed + retry.tokensUsed;
   const totalDuration = first.durationMs + retry.durationMs;

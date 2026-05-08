@@ -16,7 +16,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { runRetrospector } from "../agent-runtime/run-agent.js";
-import { type AgentRuntime, createClaudeCliRuntime } from "../agent-runtime/runtime.js";
+import { type AgentRuntime, runtimeFromConfig } from "../agent-runtime/runtime.js";
 import { loadConfig } from "../persistence/config-loader.js";
 import { loadHistory } from "../persistence/load-history.js";
 import { resolveRunPaths } from "../persistence/run-paths.js";
@@ -129,7 +129,11 @@ export async function retrospectCommand(
   // paying for an agent run. The mkdir is recursive + idempotent.
   await mkdir(layout.retrospectivesDir, { recursive: true });
 
-  const runtime = opts.runtimeFactory ? opts.runtimeFactory() : createClaudeCliRuntime();
+  // The dispatcher threads `runtime.allowedDomains` from the config into
+  // the constructed adapter; per-cycle `logPath` rides on
+  // `AgentRunOptions` and is set by `runAgent` only for the retrospector
+  // role, so retrospect's invocation here doesn't need to plumb it.
+  const runtime = opts.runtimeFactory ? opts.runtimeFactory() : runtimeFromConfig(config);
   const result = await runRetrospector(
     {
       runtime,

@@ -6,9 +6,10 @@
  * environment (e.g. `DEEPSEEK_API_KEY`). See `wiki/runtime.md`
  * §"Backend: ai-sdk" for the contract.
  *
- * AI SDK has no built-in tools; the orchestrator's `Tool<T>[]` palette is
- * adapted via `buildAiSdkTools`. ADR 006's "no host built-ins" invariant
- * is satisfied by construction here — there is no `tools: []` lever to set.
+ * AI SDK has no built-in tools and, per ADR 019, no longer threads the
+ * orchestrator-supplied palette either — the adapter currently runs with
+ * an empty `ToolSet`. The "drop ai-sdk entirely vs. resurface as canonical
+ * BYOK" decision is deferred to a future ADR.
  */
 
 import { deepseek } from "@ai-sdk/deepseek";
@@ -20,8 +21,6 @@ import type {
   ToolSet,
 } from "ai";
 import { generateText, stepCountIs } from "ai";
-import type { ToolContext } from "../../tool/types.js";
-import { buildAiSdkTools } from "../ai-sdk-tools.js";
 import type { AgentResult, AgentRunOptions, AgentRuntime } from "../types.js";
 
 /**
@@ -133,8 +132,10 @@ async function runOnceAiSdk(
   maxSteps: number,
   run: AgentRunOptions,
 ): Promise<AgentResult> {
-  const ctx: ToolContext = { cwd: run.workingDir };
-  const tools: ToolSet = buildAiSdkTools(run.tools, ctx);
+  // ai-sdk no longer threads the orchestrator-supplied palette per ADR 019.
+  // The "drop ai-sdk entirely vs. resurface as BYOK" decision is deferred to
+  // a future ADR; the adapter currently runs with an empty ToolSet.
+  const tools: ToolSet = {};
   const stop: StopCondition<ToolSet> = stepCountIs(maxSteps);
 
   const abortController = new AbortController();

@@ -60,14 +60,9 @@ function fakeRuntime(handlers: AgentRespHandler[]): {
 }
 
 function rolePromptForTool(opts: AgentRunOptions): AgentRole | null {
-  const names = opts.tools.map((t) => t.name);
-  if (names.includes("writeFile")) return "worker";
-  if (names.includes("readLog")) return "retrospector";
-  // Scout vs Gatekeeper share the same toolset; disambiguate by the
-  // input string, which the cycle loop tags with role-specific markers.
-  if (opts.input.includes("Goal:") && opts.input.includes("Baseline test results")) return "scout";
-  if (opts.input.includes("## Task under review")) return "gatekeeper";
-  return null;
+  // Post-ADR 019 the orchestrator threads `role` directly on the run options;
+  // adapters no longer receive a tool palette to disambiguate from.
+  return opts.role ?? null;
 }
 
 function ok(role: AgentRole, output: object, tokensUsed = 100): AgentRespHandler {

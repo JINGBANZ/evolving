@@ -119,7 +119,7 @@ interface AgentRuntime {
   run(opts: {
     systemPrompt: string
     input: string
-    tools: Tool[]
+    role: "scout" | "worker" | "gatekeeper" | "retrospector"
     timeoutMs: number
     workingDir: string
   }): Promise<AgentResult>
@@ -150,55 +150,26 @@ See [runtime.md](./runtime.md) for the invocation shape, tool wiring, tripwires,
 
 ## 3. Tool Permissions Per Agent
 
-```typescript
-const toolsets = {
-  scout:         [readFile, searchFiles, listFiles],
-  worker:        [readFile, writeFile, deleteFile, searchFiles, listFiles, runCommand],
-  gatekeeper:    [readFile, searchFiles, listFiles],
-  retrospector:  [readLog, readFile],  // readLog returns structured JSONL entries;
-                                       // readFile is scoped to `.evolving/prompts/*.md`
-}
-```
+Each adapter brings its own tools and configures the agent process with role-derived OS isolation. The orchestrator does not assemble a tool palette; it tells the adapter the role, and the adapter emits the per-role configuration its host expects. See [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md) for the rationale and [runtime.md](./runtime.md) for each adapter's wire shape.
 
-The Worker's `runCommand` spawns through the per-cycle [`SandboxManager`](./sandbox.md) — OS-level isolation (bwrap on Linux, sandbox-exec on macOS) is the sole process-isolation gate. Scout and Gatekeeper have no `runCommand`; they receive test results from the orchestrator as context. The orchestrator's `runTests` and `runMetrics` spawn through the same per-cycle sandbox.
+### Per-role tool surface
 
-Permission control is "which tools you pass in." The tool layer enforces cwd-scope on every path-bearing tool and blocks `.git/` segments at any depth on `writeFile` and `deleteFile`; process-level isolation is the sandbox layer's job.
+| Role | Tools | Notes |
+|------|-------|-------|
+| **Scout** | `Read`, `Glob`, `Grep` | Read-only. No edit, write, or bash. |
+| **Worker** | `Read`, `Edit`, `Write`, `Glob`, `Grep`, `Bash` | The only role with bash and write access. |
+| **Gatekeeper** | `Read`, `Glob`, `Grep` | Read-only. Receives test results from the orchestrator as context. |
+| **Retrospector** | `Read`, `Glob`, `Grep` | Read-only. Cycle-log access via a `Read` against `<runDir>/log.jsonl`, scoped by a path widening on the adapter's read-allow list. |
 
-### Tool Layer Contract
+The worktree is the agent's writable scope: the Worker writes inside it; Scout, Gatekeeper, and Retrospector read it; nothing escapes it. The boundary is a system property of the per-adapter sandbox, not a tool-layer convention.
 
-Every tool follows the same contract, enforced by the runtime wrapper:
+### Per-adapter enforcement
 
-- **Structured result, never throw.** Each tool returns `ToolResult { data: string, isError: boolean }`. Invalid input (Zod validation failure), execution errors, aborts, and timeouts all become `{ isError: true, data: "<error message>" }`. A tool throwing to the agent is a bug.
-- **Zod input schemas.** Every tool declares a Zod schema for its arguments. The runner validates before calling the tool body; schema failures become `isError: true` without invoking the underlying logic.
-- **Size handling is per-tool, not one-size-fits-all.** The principle: *let the agent decide what to look at; don't pick for it.* Blind head+tail truncation is forbidden — it can cut a diff or stack trace in the middle and lose the deciding detail. Each tool picks the strategy that fits its shape:
+The shape of the configuration is adapter-specific. The same role-to-permissions mapping flows through different surfaces depending on which backend is in use:
 
-| Tool | Strategy | Helper | Detail |
-|------|----------|--------|--------|
-| `readFile` | **Pagination.** | — (argument contract) | Takes `offset` + `limit` (lines). The agent iterates; nothing is ever cut in the middle. |
-| `searchFiles` | **Head-limit + `wasTruncated` flag.** | `src/tool/head-limit.ts` | Returns the first N matches with `{ items, wasTruncated, totalSeen }`. The agent refines the pattern when truncated. |
-| `listFiles` | **Head-limit + `wasTruncated` flag.** | `src/tool/head-limit.ts` | Same shape as `searchFiles`. |
-| `runCommand` | **Head + marker + spill.** | `src/tool/truncate-command-output.ts` | Returns the first N chars with `... [M lines truncated — full output at <path>] ...` appended. The full output is written to a temp file whose path is included in the marker, so the agent can `readFile` specific sections if the tail matters. Spawn goes through the per-cycle [sandbox](./sandbox.md). |
-| `readLog` | **Pagination (already).** | — (argument contract) | `limit` argument caps the window; further entries fetched by filtering or reducing the window. |
-
-- **Hard backstop.** Every tool declares a `maxResultSizeChars` (default 100,000). After the tool's own strategy runs, anything still exceeding this is hard-sliced as a last-resort safety net — never expected to fire in practice, but prevents a misconfigured tool from blowing the context window.
-
-The goal is that truncation is always **addressable**: the agent sees an explicit signal that there is more, plus a way to retrieve it (next page, temp file path, refined query). Silent data loss is the failure mode to avoid.
-
-### `readLog` (Retrospector only)
-
-A dedicated tool rather than `readFile` on `evolving.log.jsonl`, so the window-size cap is enforced in the tool itself and cannot be widened by prompt.
-
-```typescript
-// Input
-{
-  limit: number    // max entries to return; capped at config.retrospect.windowSize
-  status?: "keep" | "discard" | "crash" | "idle"  // optional filter
-}
-
-// Output (in ToolResult.data: a `// header` line per the tool layer
-// convention, then a JSON-encoded array on the next line)
-CycleEntry[]       // most recent first, parsed from JSONL
-```
+- **`claude-cli`** — Bash runs in Claude Code's OS sandbox (Seatbelt on macOS, [bubblewrap](https://github.com/containers/bubblewrap) on Linux) at the kernel level; `Read`, `Edit`, `Write`, `Glob`, and `Grep` are gated by Claude Code's permission rules in-process. Both surfaces consume the same `sandbox.filesystem.{allow,deny}{Read,Write}` + `sandbox.network.allowedDomains` + `permissions.{allow,deny}` settings the adapter emits per role. See the [Claude Code sandboxing docs](https://code.claude.com/docs/en/sandboxing) for the host-side mechanism and [runtime.md](./runtime.md#backend-claude-cli) for the role-to-settings mapping.
+- **`codex`** — All tools run inside the Codex host's OS sandbox: Seatbelt on macOS, Landlock on Linux. The adapter sets `--sandbox=read-only` for Scout, Gatekeeper, and Retrospector and `--sandbox=workspace-write` for Worker — a single kernel-level confinement covers shell and file edits uniformly. See [runtime.md](./runtime.md#backend-codex).
+- **`ai-sdk`** — No host sandbox is available. The adapter ships an empty `ToolSet`; it remains wired for power users who edit `evolving.config.json` by hand but is hidden from `evolving init`'s interactive picker per the deferred-decision pattern in [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md).
 
 ---
 
@@ -561,6 +532,11 @@ Only one evolving process can run **per run** at a time. Different runs can run 
       "gatekeeper": 3
     },
     "network": "allow",            // "allow" | "deny" — sandbox network policy. Optional; default "allow".
+    "allowedDomains": ["api.anthropic.com", "registry.npmjs.org"],
+                                   // Hosts the agent's bash sandbox can reach, threaded into claude-cli's
+                                   // inline --settings as sandbox.network.allowedDomains. Optional;
+                                   // dispatcher falls back to ["api.anthropic.com"] when omitted.
+                                   // See [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md).
     "env": {
       "passthrough": ["PATH", "HOME"]  // env vars forwarded into the sandbox by name. Optional; default [].
     }
@@ -606,32 +582,35 @@ Test-file globs are consumed by the [diff classifier](./decisions/002-diff-class
 
 ### Enforcement Model
 
-| What                      | Enforced by          | How                                              |
-|---------------------------|----------------------|--------------------------------------------------|
-| Path stays inside `cwd`   | Orchestrator (tool)  | `readFile`, `listFiles`, `searchFiles`, `writeFile`, `deleteFile` reject paths that resolve outside the configured working directory (layer-1 framework-disallowed) |
-| `.git/` segment           | Orchestrator (tool)  | `writeFile` and `deleteFile` reject any path with a `.git` segment at any depth (layer-1 framework-disallowed) — see [decisions/011](./decisions/011-git-segment-rejection-at-any-depth.md) |
-| Timeout                   | Orchestrator         | Process-level kill after configured time          |
-| Coverage threshold        | Orchestrator         | Checks coverage, injects hard constraint into Scout prompt |
-| Test command              | Orchestrator         | Orchestrator runs authoritative tests through the per-cycle sandbox; Worker may also run tests for self-correction (also sandbox-spawned) |
-| Process isolation         | Sandbox layer        | `runCommand`, `runTests`, and `runMetrics` all spawn through a per-cycle [`SandboxManager`](./sandbox.md) (bwrap on Linux, sandbox-exec on macOS); deny-list paths and network policy come from the sandbox profile |
-| Token budget              | Orchestrator         | Kills cycle if token ceiling exceeded. Counts uncached input + cache-creation + cache-read + output — cache-read tokens are billed less than uncached input but still consume rate-limit volume against the user's subscription. |
-| No-progress limit         | Orchestrator         | Exits loop with warning if last N cycles produced no `keep` |
-| Branch safety             | Orchestrator         | Verifies the run's `evolving/<runId>` branch before and after each phase |
-| Test-weakening guard      | Orchestrator (diff classifier) + Gatekeeper prompt | Classifier produces `DiffStats`; Gatekeeper treats `assertionsRemoved > 0` or `testsDeleted > 0` alongside added code as suspect. |
-| Scalar metric commands    | Orchestrator + sandbox | Metric commands spawn through the per-cycle sandbox; failures record `null`, never crash the cycle. |
-| Goal                      | Agent prompt         | Injected into Scout's system prompt               |
+The agent path and the orchestrator path are confined by separate sandbox layers. Adapters confine the agent process per role; the orchestrator's own subprocesses (`runTests`, `runMetrics`, `setup`) flow through `@anthropic-ai/sandbox-runtime` (ASRT) under [ADR 017](./decisions/017-asrt-process-sandbox.md). The same `ViolationSummary` schema unifies events from both surfaces in the cycle log.
+
+| What                                         | Enforced by                | How                                              |
+|----------------------------------------------|----------------------------|--------------------------------------------------|
+| Path stays inside cwd (agent path)           | Adapter sandbox            | claude-cli: `sandbox.filesystem.allow{Read,Write}` rules feed both Claude Code's permission gate (`Read`/`Edit`/`Write`/`Glob`/`Grep`) and the OS sandbox confining `Bash`. codex: `--sandbox=read-only|workspace-write` confines every tool via Seatbelt (macOS) or Landlock (Linux). See [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md). |
+| `.git/` write protection (agent path)        | Adapter sandbox            | claude-cli: `sandbox.filesystem.denyWrite` includes `<worktree>/.git`. codex: `workspace-write` doesn't extend write capability outside the worktree. |
+| Path stays inside cwd (orchestrator path)    | ASRT                       | `runTests`, `runMetrics`, and `setup` spawn through `SandboxManager.spawn()`; bwrap (Linux) / sandbox-exec (macOS) confines writes to the worktree. [ADR 017](./decisions/017-asrt-process-sandbox.md). |
+| Process isolation (agent bash)               | Adapter sandbox            | claude-cli: Claude Code's host sandbox (Seatbelt on macOS, bubblewrap on Linux), kernel-level. codex: `--sandbox=workspace-write` (Seatbelt/Landlock), kernel-level. [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md). |
+| Process isolation (orchestrator spawns)      | ASRT                       | bwrap (Linux) / sandbox-exec (macOS) for `runTests`, `runMetrics`, and `setup`. |
+| Timeout                                      | Orchestrator               | Per-phase + whole-cycle timers; `AbortController` on the agent subprocess. |
+| Coverage threshold                           | Orchestrator               | Checks coverage, injects hard constraint into Scout prompt. |
+| Test command                                 | Orchestrator + ASRT        | Orchestrator runs authoritative tests via `SandboxManager.spawn()`; Worker may also run tests in-cycle for self-correction (confined by the adapter sandbox). |
+| Token budget                                 | Orchestrator               | Kills cycle if token ceiling exceeded. Counts uncached input + cache-creation + cache-read + output — cache-read tokens are billed less than uncached input but still consume rate-limit volume against the user's subscription. |
+| No-progress limit                            | Orchestrator               | Exits loop with warning if last N cycles produce no `keep`. |
+| Branch safety                                | Orchestrator               | Verifies the run's `evolving/<runId>` branch before and after each phase. |
+| Test-weakening guard                         | Orchestrator (diff classifier) + Gatekeeper prompt | Classifier produces `DiffStats`; Gatekeeper treats `assertionsRemoved > 0` or `testsDeleted > 0` alongside added code as suspect. |
+| Scalar metric commands                       | Orchestrator + ASRT        | Metric commands spawn through `SandboxManager.spawn()`; failures record `null`, never crash the cycle. |
+| Goal                                         | Agent prompt               | Injected into Scout's system prompt. |
 
 ### Tool Filter Precedence
 
-Multiple layers can answer "is this tool call allowed?" The layers are always applied in this order, strictest first. A call must pass **every** applicable layer to succeed.
+Multiple layers can answer "is this tool call allowed?" The layers apply strictest first. A call must pass **every** applicable layer to succeed.
 
 | Order | Layer | Source | Can be overridden? |
 |-------|-------|--------|-------|
-| 1 | Framework-disallowed | Hard-coded in the evolving codebase (e.g., `writeFile` refusing `.git/`, the cwd-scope check on every path-bearing tool) | **No.** Cannot be overridden by any config. |
-| 2 | Role preset | Agent's default toolset (see the `toolsets` map in §3) | By editing the toolset per role. |
-| 3 | Sandbox profile | Per-cycle [`SandboxManager`](./sandbox.md) — OS-level isolation for every spawned process (`runCommand`, `runTests`, `runMetrics`) | By editing the sandbox profile inputs. |
+| 1 | Adapter sandbox (agent path) | Per-role configuration the adapter emits — claude-cli's inline `--settings` JSON (`sandbox.filesystem.{allow,deny}{Read,Write}`, `sandbox.network.allowedDomains`, `permissions.{allow,deny}`); codex's `--sandbox=read-only|workspace-write` flag. Confines the agent process at the kernel level (`Bash` for claude-cli; all tools for codex) and via the host's permission gate for claude-cli's file tools. | By editing the role-to-config mapping in the adapter (see [runtime.md](./runtime.md)). |
+| 2 | ASRT sandbox (orchestrator path) | Per-cycle [`SandboxManager`](./sandbox.md) wrapping `runTests`, `runMetrics`, and `setup`. bwrap on Linux, sandbox-exec on macOS. Disjoint from layer 1 — applies only to orchestrator-spawned processes. [ADR 017](./decisions/017-asrt-process-sandbox.md). | By editing `buildSandboxProfile` inputs. |
 
-Layer 1 is the last line of defense. Anything that could corrupt the repo or bypass the evolving safety model belongs here, never in the config. If a contributor finds themselves adding an option that would weaken layer 1, that is a signal the design is wrong.
+The two layers are disjoint by construction: layer 1 governs every byte the agent process can read or write; layer 2 governs every byte the orchestrator's own subprocesses can touch. There is no "framework-disallowed" tier above them — the agent never reaches the orchestrator's filesystem APIs, and the orchestrator never tunnels agent intent through its own spawns. If a contributor finds themselves wanting a third layer to police one of these two, that is a signal the design is wrong.
 
 ---
 

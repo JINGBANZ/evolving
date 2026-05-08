@@ -301,4 +301,41 @@ describe("config schema", () => {
   test("getTestFilePatterns: falls back to LEGACY_TEST_FILE_PATTERNS when diff is absent", () => {
     expect(getTestFilePatterns({ diff: undefined })).toEqual([...LEGACY_TEST_FILE_PATTERNS]);
   });
+
+  test("claude-cli runtime.allowedDomains is optional and absent when omitted", () => {
+    const result = config.safeParse(valid);
+    expect(result.success).toBe(true);
+    if (result.success && result.data.runtime.backend === "claude-cli") {
+      expect(result.data.runtime.allowedDomains).toBeUndefined();
+    }
+  });
+
+  test("claude-cli runtime.allowedDomains accepts an array of strings", () => {
+    const ok = structuredClone(valid) as unknown as Record<string, unknown>;
+    ok.runtime = {
+      backend: "claude-cli" as const,
+      timeoutMinutes: 15,
+      timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
+      allowedDomains: ["api.anthropic.com", "registry.npmjs.org"],
+    };
+    const result = config.safeParse(ok);
+    expect(result.success).toBe(true);
+    if (result.success && result.data.runtime.backend === "claude-cli") {
+      expect(result.data.runtime.allowedDomains).toEqual([
+        "api.anthropic.com",
+        "registry.npmjs.org",
+      ]);
+    }
+  });
+
+  test("claude-cli runtime.allowedDomains rejects non-string entries", () => {
+    const bad = structuredClone(valid) as unknown as Record<string, unknown>;
+    bad.runtime = {
+      backend: "claude-cli" as const,
+      timeoutMinutes: 15,
+      timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
+      allowedDomains: ["ok", 123],
+    };
+    expect(config.safeParse(bad).success).toBe(false);
+  });
 });

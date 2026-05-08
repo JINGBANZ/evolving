@@ -1,37 +1,36 @@
 /**
  * Agent runtime — the pluggable boundary that drives each pipeline phase
  * (Scout, Worker, Gatekeeper, Retrospector) as an agent session. Three
- * adapter modules ship under `./adapters/`: `claude-cli` (drives a Claude
- * Code subprocess via the Claude Agent SDK), `ai-sdk` (in-process AI SDK
- * call against a provider's native API), and `codex` (drives the OpenAI
- * Codex CLI as a subprocess via `codex exec --json`).
+ * adapter modules ship under `./adapters/`: `claude-cli` (spawns the
+ * `claude` CLI per phase, driving it via stream-json on stdin/stdout
+ * with per-role inline `--settings` JSON), `ai-sdk` (in-process call to
+ * AI SDK v6's `generateText` with an empty `ToolSet`; hidden from
+ * `evolving init`'s interactive picker), and `codex` (spawns
+ * `codex exec --json` per phase with per-role `--sandbox` flags).
  *
- * This module is the public surface: it re-exports the shared types and
- * each adapter's creator, and owns the {@link runtimeFromConfig} dispatcher
- * that selects an adapter from `evolving.config.json`. Per-adapter
- * implementation detail lives in the corresponding file under `./adapters/`.
+ * This module is the public surface: it re-exports each adapter's
+ * creator and the shared types, and owns the {@link runtimeFromConfig}
+ * dispatcher that selects an adapter from `evolving.config.json`.
+ * Per-adapter implementation detail lives in the corresponding file
+ * under `./adapters/`.
  *
- * **Tool palette discipline.** `claude-cli` and `ai-sdk` disable any host
- * built-in tools and surface only Evolving's `Tool<T>[]` — Claude CLI via
- * `mcpServers` + `tools: []`, AI SDK via the explicit `tools` parameter
- * (the SDK has no built-ins to disable). Per
- * [ADR 006](../../wiki/decisions/006-runtime-adapter.md). The `codex`
- * adapter takes the opposite path: codex brings its own tool palette
- * (shell + edit) and OS-level sandbox (Seatbelt / Landlock), and the
- * adapter does not inject Evolving's `Tool<T>[]`. Per
- * [ADR 018](../../wiki/decisions/018-adapters-bring-their-own-tools.md).
+ * **Per-role scope is the adapter's responsibility, not the orchestrator's.**
+ * `claude-cli` emits per-role inline `--settings` JSON gating reads, writes,
+ * shell, and network at the kernel + permission layers; `codex` flips
+ * `--sandbox=read-only|workspace-write` per role; `ai-sdk` runs without
+ * tool calls. The orchestrator passes the role through `AgentRunOptions`
+ * and lets each adapter map it to its host's confinement primitives. Per
+ * [ADR 019](../../wiki/decisions/019-claude-code-sandbox-supersedes-runcommand.md).
  *
- * **Streaming.** `claude-cli` and `ai-sdk` defer intermediate-event
- * parsing and return only the final aggregate result, per
- * [ADR 007](../../wiki/decisions/007-defer-streaming-and-loop-detector.md).
- * The `codex` adapter consumes its JSONL event stream line-by-line to
- * extract the final `agent_message` and per-turn token usage, but does
- * not surface intermediate events to the orchestrator either.
+ * **Streaming.** `claude-cli` and `codex` parse JSONL event streams from
+ * the subprocess line-by-line — claude-cli also tracks event arrival
+ * timestamps for stall detection. `ai-sdk` is a single `generateText`
+ * Promise resolution with no intermediate event channel.
  */
 
 import type { Config } from "../schema/config.js";
 import { createAiSdkRuntime } from "./adapters/ai-sdk.js";
-import { createClaudeCliRuntime } from "./adapters/claude-cli.js";
+import { createClaudeCliRuntime, type SpawnFn } from "./adapters/claude-cli.js";
 import { createCodexRuntime } from "./adapters/codex.js";
 import type { AgentRuntime } from "./types.js";
 
@@ -46,7 +45,9 @@ export {
 export {
   type ClaudeCliRuntimeOptions,
   createClaudeCliRuntime,
-  type QueryFn,
+  // Renamed at re-export to avoid a collision with the codex adapter's
+  // `SpawnFn` (same shape, different binary).
+  type SpawnFn as ClaudeCliSpawnFn,
 } from "./adapters/claude-cli.js";
 export {
   type CodexRuntimeOptions,
@@ -54,6 +55,23 @@ export {
   type SpawnFn,
 } from "./adapters/codex.js";
 export type { AgentResult, AgentRole, AgentRunOptions, AgentRuntime } from "./types.js";
+
+/**
+ * Optional per-backend test seams threaded into adapter constructors by
+ * {@link runtimeFromConfig}. Production callers omit this argument; tests
+ * pass a fake `claudeCliSpawn` so the dispatcher's threading of
+ * `allowedDomains` can be observed without a real `claude` binary on PATH.
+ *
+ * The seams are deliberately narrow — only the spawn injection points the
+ * existing adapter constructors already expose. Adding a knob here is
+ * cheaper than module-mocking `./adapters/claude-cli.js` (process-global
+ * + leaky across test files) and avoids inventing parallel construction
+ * APIs the dispatcher would have to maintain.
+ */
+export interface RuntimeFromConfigOverrides {
+  /** Replace the claude-cli adapter's `spawn` seam. */
+  claudeCliSpawn?: SpawnFn;
+}
 
 /**
  * Construct the right `AgentRuntime` for the configured backend. Called once
@@ -66,7 +84,10 @@ export type { AgentResult, AgentRole, AgentRunOptions, AgentRuntime } from "./ty
  * as a `cycle 1: crash` with the auth error in the log — caught by the
  * adapter's try/catch around `generateText`.
  */
-export function runtimeFromConfig(config: Config): AgentRuntime {
+export function runtimeFromConfig(
+  config: Config,
+  overrides: RuntimeFromConfigOverrides = {},
+): AgentRuntime {
   const r = config.runtime;
   // Exhaustiveness check — if a third backend lands in the config schema
   // and nobody updates this switch, TS fails compile here via the
@@ -75,7 +96,13 @@ export function runtimeFromConfig(config: Config): AgentRuntime {
   // exercising the defensive throw, so the per-file coverage floor holds.
   switch (r.backend) {
     case "claude-cli":
-      return createClaudeCliRuntime();
+      // Per-cycle `logPath` is threaded through `AgentRunOptions` (set only
+      // for the retrospector role by `runAgent`), not through the
+      // constructor — so the dispatcher only owns the `allowedDomains` knob.
+      return createClaudeCliRuntime({
+        allowedDomains: r.allowedDomains ?? ["api.anthropic.com"],
+        spawnFn: overrides.claudeCliSpawn,
+      });
     case "ai-sdk":
       return createAiSdkRuntime({ model: r.model, maxSteps: r.maxSteps });
     case "codex":
