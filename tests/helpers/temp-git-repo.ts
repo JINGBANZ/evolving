@@ -4,6 +4,39 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 /**
+ * Scope git's repo-discovery walk to the `os.tmpdir()` boundary for
+ * every git invocation in this test process (and any children it
+ * spawns via inherit-env).
+ *
+ * Why: when the test suite runs as the baseline command for `evolving
+ * run`, the sandbox rewrites `TMPDIR` to
+ * `<userRepo>/.evolving/runs/<runId>/sandbox-tmp/`. Any subdir of that
+ * is structurally inside the user repo's working tree, so
+ * `git rev-parse --is-inside-work-tree` walks up from the tmp dir and
+ * finds the user repo's `.git` — breaking tests that intentionally
+ * probe "is this cwd outside any git repo?". `GIT_CEILING_DIRECTORIES`
+ * tells git to stop the upward walk at the listed directories,
+ * without affecting discovery WITHIN the ceiling (a `git init`'d tmp
+ * repo at `tmpdir/foo/` is still findable from `tmpdir/foo/bar/`).
+ *
+ * On the host this is a no-op: `tmpdir()` (typically
+ * `/var/folders/...` on macOS, `/tmp` on Linux) is already outside any
+ * git repo, so the ceiling is never exercised.
+ *
+ * Prepend rather than overwrite to respect any ceiling the user
+ * configured at their shell level.
+ */
+export function composeGitCeiling(tmpdirPath: string, existing: string | undefined): string {
+  const ceiling = resolve(tmpdirPath);
+  return existing ? `${ceiling}:${existing}` : ceiling;
+}
+
+process.env.GIT_CEILING_DIRECTORIES = composeGitCeiling(
+  tmpdir(),
+  process.env.GIT_CEILING_DIRECTORIES,
+);
+
+/**
  * Postcondition guard: every `git init` in the test suite must run against a
  * path inside `os.tmpdir()`. If a programming error or env-var leak (see
  * `sanitizedGitEnv` below) ever pointed git at the host repo, this

@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { assertInsideTmpdir, sanitizedGitEnv } from "../../helpers/temp-git-repo.js";
+import {
+  assertInsideTmpdir,
+  composeGitCeiling,
+  sanitizedGitEnv,
+} from "../../helpers/temp-git-repo.js";
 
 describe("assertInsideTmpdir", () => {
   test("accepts a path inside os.tmpdir()", () => {
@@ -100,6 +104,32 @@ describe("sanitizedGitEnv", () => {
     } finally {
       // biome-ignore lint/suspicious/noExplicitAny: restore process.env
       (process as any).env = original;
+    }
+  });
+});
+
+describe("composeGitCeiling + module-load side effect", () => {
+  test("returns the tmpdir path when no existing ceiling is set", () => {
+    expect(composeGitCeiling("/var/folders/zz/T", undefined)).toBe("/var/folders/zz/T");
+  });
+
+  test("prepends the tmpdir path to any preexisting ceiling so user shell config is preserved", () => {
+    expect(composeGitCeiling("/var/folders/zz/T", "/etc/git-stop:/opt/repos")).toBe(
+      "/var/folders/zz/T:/etc/git-stop:/opt/repos",
+    );
+  });
+
+  test("import-time side effect installed the tmpdir ceiling on process.env", () => {
+    // Importing the helper module runs the side effect at load time.
+    // Verify the live env var includes the (resolved) tmpdir so any git
+    // child spawned from this test process stops its parent-walk at the
+    // tmpdir boundary — required for `assertInsideGitRepo` tests to
+    // pass when TMPDIR is rewritten into the user repo by the sandbox.
+    const installed = process.env.GIT_CEILING_DIRECTORIES;
+    expect(installed).toBeDefined();
+    if (installed) {
+      const head = installed.split(":")[0];
+      expect(head).toBe(tmpdir());
     }
   });
 });
