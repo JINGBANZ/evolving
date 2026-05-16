@@ -122,6 +122,7 @@ const dispatch = async (): Promise<never> => {
       r.kind === "branch-error" ||
       r.kind === "dirty-tree" ||
       r.kind === "config-error" ||
+      r.kind === "preflight-test-failed" ||
       r.kind === "run-not-found" ||
       r.kind === "run-ambiguous"
     ) {

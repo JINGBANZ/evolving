@@ -194,6 +194,45 @@ describe("runCommand — preflight (run-path layout)", () => {
     });
   });
 
+  test("aborts with preflight-test-failed when the testing.command exits non-zero", async () => {
+    // Use a test command that always fails. The preflight should catch
+    // this BEFORE the cycle loop runs — saving the user the cost of
+    // N silent crash cycles before `maxCyclesWithoutProgress` trips.
+    await withInitedRepo(
+      async ({ cwd, paths }) => {
+        const { io, lines } = captureIO();
+        const r = await runCommand(
+          { cwd, once: true },
+          {
+            print: io.print,
+            runtimeFactory: fakeIdleRuntime,
+            installSignalHandlers: noopSignals,
+          },
+        );
+        expect(r.kind).toBe("preflight-test-failed");
+        if (r.kind === "preflight-test-failed") {
+          // The reason includes the command name and the pass/fail tally
+          // so the user can immediately see what was checked.
+          expect(r.reason).toContain("baseline preflight");
+          expect(r.reason).toContain("sh -c 'echo broken; exit 1'");
+          expect(r.failed >= 0).toBe(true);
+        }
+        // The CLI prints the reason + summary so a tail of stdout is
+        // enough to diagnose; the user shouldn't need to open log.jsonl.
+        const out = lines.join("\n");
+        expect(out).toContain("baseline preflight");
+        expect(out).toContain("run `sh -c 'echo broken; exit 1'` locally to debug.");
+        // The early-return path must still release the lock; otherwise
+        // a follow-up `evolving run` would refuse to start.
+        expect(existsSync(paths.lockFile)).toBe(false);
+        // Preflight aborted before the loop, so no cycle entry was
+        // written to the run-dir log.
+        expect(existsSync(paths.logFile)).toBe(false);
+      },
+      { testCommand: "sh -c 'echo broken; exit 1'" },
+    );
+  });
+
   test("aborts with config-error when evolving.config.json is missing", async () => {
     await withInitedRepo(async ({ cwd }) => {
       rmSync(join(cwd, "evolving.config.json"));

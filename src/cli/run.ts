@@ -43,6 +43,7 @@ import { resolveRunPaths } from "../persistence/run-paths.js";
 import { type RunRecord, resolveRun } from "../persistence/run-registry.js";
 import { createSandboxManager, type SandboxManager } from "../sandbox/manager.js";
 import { buildSandboxProfile } from "../sandbox/profile.js";
+import { runBaselinePreflight } from "./baseline-preflight.js";
 
 export interface RunCommandOptions {
   cwd: string;
@@ -92,6 +93,7 @@ export type RunCommandExit =
   | { kind: "branch-error"; reason: string }
   | { kind: "dirty-tree"; reason: string }
   | { kind: "config-error"; reason: string }
+  | { kind: "preflight-test-failed"; reason: string; passed: number; failed: number }
   | { kind: "stopped"; reason: string; cyclesRan: number }
   | { kind: "run-not-found"; reason: string }
   | { kind: "run-ambiguous"; reason: string; runs: readonly RunRecord[] };
@@ -285,6 +287,35 @@ export async function runCommand(
     network,
     envPassthrough,
   });
+
+  // Baseline preflight — fail fast if the test command itself is
+  // broken in the sandbox. Without this, every cycle silently crashes
+  // at `baseline → runtime_error` until `safety.maxCyclesWithoutProgress`
+  // trips, wasting the user's time and producing nothing actionable.
+  // The lock is already held; release it before returning the
+  // preflight-failed exit so a follow-up `evolving run` isn't blocked.
+  const preflight = await runBaselinePreflight({
+    cwd: cycleCwd,
+    command: config.testing.command,
+    sandbox,
+  });
+  if (!preflight.ok) {
+    const reason =
+      `baseline preflight: \`${config.testing.command}\` failed ` +
+      `(${preflight.passed} pass / ${preflight.failed} fail) — ` +
+      `the project's test command must succeed before any cycle runs.`;
+    io.print(reason);
+    io.print(preflight.summary);
+    io.print(`run \`${config.testing.command}\` locally to debug.`);
+    await releaseLock(layout.lockPath);
+    removeSignals();
+    return {
+      kind: "preflight-test-failed",
+      reason,
+      passed: preflight.passed,
+      failed: preflight.failed,
+    };
+  }
 
   // Loop.
   let cyclesRan = 0;
