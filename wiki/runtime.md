@@ -127,7 +127,7 @@ Models are passed as strings (`"<provider>/<model>"`). The runtime resolves the 
 
 ### Tool injection
 
-The adapter passes an empty `ToolSet` to `generateText`. Pending the deferred ADR 020 decision (drop ai-sdk entirely vs. resurface as the canonical BYOK path), the backend runs without tool calls. Sessions return whatever text the model produces from prompt + system content alone.
+The adapter passes an empty `ToolSet` to `generateText`. Pending a deferred follow-up ADR (drop ai-sdk entirely vs. resurface as the canonical BYOK path), the backend runs without tool calls. Sessions return whatever text the model produces from prompt + system content alone.
 
 ### Status mapping
 
@@ -144,7 +144,7 @@ Token totals come from `result.totalUsage.inputTokens + outputTokens`. AI SDK's 
 
 ### Maintenance invariants
 
-- **AI SDK has no built-in tools to disable.** Unlike Claude Code, there is no `tools: []` lever — tools are *only* what the runtime passes in. The current `ToolSet` is empty per [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md); a future ADR 020 decides whether to keep the backend at all.
+- **AI SDK has no built-in tools to disable.** Unlike Claude Code, there is no `tools: []` lever — tools are *only* what the runtime passes in. The current `ToolSet` is empty per [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md); a future ADR decides whether to keep the backend at all.
 - **The `ai` package is pinned in `package.json`.** When upgrading, audit `LanguageModelUsage` (token field shape), `GenerateTextResult.finishReason` enum members, and the `tool({ inputSchema, execute })` shape — all three are read directly by the runtime.
 - **`stopWhen` must be set.** The AI SDK default is `stepCountIs(1)`, which means no tool loop. The runtime sets `stepCountIs(maxSteps)` explicitly; do not drop this in any refactor.
 
