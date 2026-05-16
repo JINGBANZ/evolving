@@ -81,9 +81,11 @@ describe("runTests — sandbox.spawn integration", () => {
     expect(result.raw).toContain("All files");
   });
 
-  test("non-zero exit yields success: false even when output looks healthy", async () => {
+  test("non-zero exit + parsed failure → success: false", async () => {
+    // The unambiguous case: runner reported a failing test AND exited
+    // non-zero. Both signals agree; orchestrator treats as failed.
     const sandbox = makeMockSandbox({
-      result: { stdout: "5 pass\n", exitCode: 1 },
+      result: { stdout: "5 pass\n1 fail\n", exitCode: 1 },
     });
     const result = await runTests({
       cwd: "/tmp/work",
@@ -92,6 +94,56 @@ describe("runTests — sandbox.spawn integration", () => {
     });
     expect(result.success).toBe(false);
     expect(result.passed).toBe(5);
+    expect(result.failed).toBe(1);
+  });
+
+  test("non-zero exit + zero parsed failures + parsed passes → success: true (secondary gate trip)", async () => {
+    // Common in production: bun's coverage threshold trips on a clean
+    // suite (a skipped describe drops a file below the per-file
+    // threshold). The runner exits 1 but no test actually failed.
+    // Treating that as baseline failure forces users to either disable
+    // their coverage gate or split their bunfig — neither is acceptable.
+    // Evolving adapts to the project's runner; the orchestrator's own
+    // coverage gate (`config.testing.coverageThreshold`) ingests the
+    // parsed `coverage` number and is the place to react to coverage
+    // changes, not the runner exit code.
+    const sandbox = makeMockSandbox({
+      result: {
+        stdout: "796 pass\n0 fail\nAll files | 73.91 |\nERROR: coverage below threshold\n",
+        exitCode: 1,
+      },
+    });
+    const result = await runTests({
+      cwd: "/tmp/work",
+      command: "bun test",
+      sandbox,
+    });
+    expect(result.success).toBe(true);
+    expect(result.passed).toBe(796);
+    expect(result.failed).toBe(0);
+    expect(result.coverage).toBe(73.91);
+  });
+
+  test("non-zero exit + zero parsed passes → success: false (runner crashed before reporting)", async () => {
+    // The runner exited non-zero without printing a recognizable
+    // pass/fail summary. Could be a syntax error in a test file, a
+    // missing dependency, or a runner crash. Treat as failure — we
+    // have no evidence the suite actually ran.
+    const sandbox = makeMockSandbox({
+      result: {
+        stdout: "",
+        stderr: "error: Cannot find module 'foo'\n",
+        exitCode: 1,
+      },
+    });
+    const result = await runTests({
+      cwd: "/tmp/work",
+      command: "bun test",
+      sandbox,
+    });
+    expect(result.success).toBe(false);
+    expect(result.passed).toBe(0);
+    expect(result.failed).toBe(0);
   });
 
   test("timedOut: true yields success: false regardless of exit code", async () => {

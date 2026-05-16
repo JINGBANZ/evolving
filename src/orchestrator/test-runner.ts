@@ -9,9 +9,31 @@
  * `runTests` shells out via the per-cycle `SandboxManager` (so the test
  * command runs under the same fs/network restrictions as Worker tools),
  * captures combined stdout/stderr, and extracts what it can from the
- * output. Anything unparseable becomes `0` for counts and `0` for
- * coverage — `success` is driven by exit code, which is the single
- * non-fuzzy signal we always have.
+ * output.
+ *
+ * **`success` semantics.** A test runner's exit code conflates two
+ * distinct outcomes: "a test failed" and "a secondary gate the runner
+ * also enforces tripped" (bun coverage threshold, jest --maxWorkers
+ * resource gate, vitest --bail, mutation-score floors, lint-in-test).
+ * The orchestrator only cares about the first — a coverage-threshold
+ * trip is the user's host-side hygiene contract, not a regression the
+ * agent should react to (and the orchestrator has its own coverage
+ * gate via `config.testing.coverageThreshold` that ingests the parsed
+ * `coverage` number). So `success` is:
+ *
+ *   - false if the runner timed out (no result either way);
+ *   - true if exit code is 0 (unambiguously clean);
+ *   - true if exit code is non-zero AND we parsed `passed > 0` AND
+ *     `failed === 0` — proves the runner actually ran a non-empty
+ *     suite and reported no failures, so the non-zero exit is from a
+ *     secondary gate, not a test failure;
+ *   - false otherwise (crashed before reporting anything, parser
+ *     couldn't find counts, or failures were reported).
+ *
+ * This means the orchestrator does not require users to disable their
+ * coverage threshold or split their bunfig to run `evolving run`
+ * against their own repo — evolving adapts to the project's test
+ * runner, not the other way around.
  *
  * **Why the parsers are loose.** Different test runners (vitest, jest,
  * bun, pytest, …) format their summaries differently. We try a small set
@@ -51,7 +73,13 @@ export async function runTests(opts: RunTestsOptions): Promise<TestResult> {
   const { cwd, command, sandbox, timeoutMs = DEFAULT_TIMEOUT_MS } = opts;
 
   const r = await sandbox.spawn({ command, cwd, timeoutMs });
-  const success = r.exitCode === 0 && !r.timedOut;
   const raw = `${r.stdout}${r.stderr ? `\n--- stderr ---\n${r.stderr}` : ""}`;
-  return parseTestOutput(raw, success);
+  // Parse first so we can use `passed` / `failed` to disambiguate a
+  // non-zero exit from a secondary runner gate vs. an actual test
+  // failure. See the module comment for `success` semantics.
+  const parsed = parseTestOutput(raw, false);
+  const cleanExit = r.exitCode === 0 && !r.timedOut;
+  const passedWithSecondaryGateTrip =
+    !r.timedOut && r.exitCode !== 0 && parsed.passed > 0 && parsed.failed === 0;
+  return { ...parsed, success: cleanExit || passedWithSecondaryGateTrip };
 }
