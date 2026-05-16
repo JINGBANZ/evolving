@@ -88,6 +88,10 @@ export interface RunSetupArgs {
   userRepoRoot: string;
   worktreeRoot: string;
   runId: string;
+  /** Pre-created `$HOME` for the sandboxed setup spawn. */
+  sandboxHome: string;
+  /** Pre-created `$TMPDIR` for the sandboxed setup spawn. */
+  sandboxTmp: string;
   envPassthrough: string[];
 }
 
@@ -443,12 +447,14 @@ export async function initCommand(
   });
 
   // 6b. Pre-create the sandbox-private $HOME and $TMPDIR. Toolchains
-  // (notably bun on macOS) probe TMPDIR before they'll write into it; an
-  // empty path under the worktree-allow region isn't enough on its own.
-  // `removeWorktree` cleans up the parent on rollback, so no separate
-  // rollback step is needed.
-  mkdirSync(join(worktreeRoot, ".home"), { recursive: true, mode: 0o755 });
-  mkdirSync(join(worktreeRoot, ".tmp"), { recursive: true, mode: 0o755 });
+  // (notably bun on macOS) probe TMPDIR before they'll write into it, so
+  // the directories must exist on disk before the first sandboxed spawn.
+  // They live under `.evolving/runs/<runId>/` (alongside lock, log.jsonl,
+  // last-install, violations) — outside the worktree so toolchain caches
+  // written via $HOME never show up in the worktree's `git status`. The
+  // `rmRunDir` rollback already covers them on init failure.
+  mkdirSync(paths.sandboxHomeDir, { recursive: true, mode: 0o755 });
+  mkdirSync(paths.sandboxTmpDir, { recursive: true, mode: 0o755 });
 
   // 7. Setup detection. Multi-ecosystem fail-closed.
   const detection = detectSetup(worktreeRoot);
@@ -472,6 +478,8 @@ export async function initCommand(
         userRepoRoot: opts.cwd,
         worktreeRoot,
         runId,
+        sandboxHome: paths.sandboxHomeDir,
+        sandboxTmp: paths.sandboxTmpDir,
         envPassthrough: ["PATH"],
       });
       if (result.exitCode !== 0) {
@@ -571,6 +579,8 @@ const defaultRunSetup: RunSetupFn = async (args) => {
     userRepoRoot: args.userRepoRoot,
     worktreeRoot: args.worktreeRoot,
     runId: args.runId,
+    sandboxHome: args.sandboxHome,
+    sandboxTmp: args.sandboxTmp,
     network: "allow",
     envPassthrough: args.envPassthrough,
     homePath: homedir(),

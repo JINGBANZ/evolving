@@ -31,14 +31,14 @@ Preflight is implemented in [`src/sandbox/preflight.ts`](../src/sandbox/prefligh
 
 ## Filesystem policy
 
-The profile is built by [`src/sandbox/profile.ts`](../src/sandbox/profile.ts) (`buildSandboxProfile(inputs) → SandboxProfile`) — a pure function that takes the user repo root, the worktree root, the run id, the network policy, the env passthrough list, and the user's `$HOME`, and produces the deny / allow lists below. No I/O, no platform branching; the profile is the single source of truth that both Linux and macOS enforcement targets are derived from.
+The profile is built by [`src/sandbox/profile.ts`](../src/sandbox/profile.ts) (`buildSandboxProfile(inputs) → SandboxProfile`) — a pure function that takes the user repo root, the worktree root, the run id, the per-run sandbox `$HOME` and `$TMPDIR` paths, the network policy, the env passthrough list, and the user's `$HOME`, and produces the deny / allow lists below. No I/O, no platform branching; the profile is the single source of truth that both Linux and macOS enforcement targets are derived from.
 
 ### Filesystem read
 
 The model is **default-allow with deny carve-outs**: the agent reads everything required for binaries to run (`/usr/bin`, `/lib`, `/etc/resolv.conf`, the user's repo, the worktree) without an explicit allow list, and the deny list excises credential subtrees from that default. ASRT's `allowRead` is reserved for re-allowing within a denied region — it is intentionally empty here, since nothing the agent legitimately reads sits inside the credential roots. (A broad re-allow like `/` would be a security regression on macOS Seatbelt, which uses last-match-wins ordering and would un-do every deny — the unit test in `tests/unit/sandbox/profile.test.ts` ("fsRead.allow contains no ancestor of any deny entry") guards against that mistake.)
 
 **Read-write** (separate from this section — see Filesystem write):
-- `<worktreeRoot>` (the agent's `cwd`) and `<worktreeRoot>/.home` (the rewritten `$HOME`).
+- `<worktreeRoot>` (the agent's `cwd`) and `<userRepo>/.evolving/runs/<runId>/sandbox-home/` (the rewritten `$HOME`).
 
 **Read-deny** (under `<userHome>`):
 - `~/.ssh/`
@@ -55,8 +55,8 @@ Symlink canonicalization (S-R4-5) is enforced by the underlying sandbox: bwrap o
 
 **Allow:**
 - `<worktreeRoot>` — the agent's working tree.
-- `<worktreeRoot>/.home/` — rewritten `$HOME`.
-- `<worktreeRoot>/.tmp/` — rewritten `$TMPDIR` on macOS (see Environment).
+- `<userRepo>/.evolving/runs/<runId>/sandbox-home/` — rewritten `$HOME`. Lives in the per-run state dir, not inside the worktree, so toolchain caches written via `$HOME` (e.g. `~/.bun/`, `~/.cache/`) never appear in the worktree's `git status`.
+- `<userRepo>/.evolving/runs/<runId>/sandbox-tmp/` — rewritten `$TMPDIR` on macOS (see Environment).
 - `<userRepo>/.git/objects/` — so commits the agent makes inside the worktree can write objects to the shared object database.
 - `<userRepo>/.git/refs/heads/evolving/<runId>` — the run's branch ref, pre-created at `git worktree add` time as a loose ref (S-R4-1) so the bind matches a real file rather than a `packed-refs` entry.
 - `<userRepo>/.git/refs/stash` and `<userRepo>/.git/logs/refs/stash` — covers the case where a tool stashes during cycle work (S-R4-4).
@@ -82,9 +82,9 @@ Implementation: read-only bind-mounts on Linux (kernel-level, symlink-race resis
 
 ## Environment
 
-`$HOME` is rewritten to `<worktreeRoot>/.home/` — a fresh empty directory created at `evolving init` time, before the first sandboxed spawn. The agent's child processes see an empty home, so configuration discovery (`~/.config/...`, `~/.cache/...`) lands in the worktree, not the user's real home.
+`$HOME` is rewritten to `<userRepo>/.evolving/runs/<runId>/sandbox-home/` — a fresh empty directory created at `evolving init` time, before the first sandboxed spawn. The agent's child processes see an empty home, so configuration discovery (`~/.config/...`, `~/.cache/...`) lands in the per-run state dir, not the user's real home. The directory lives alongside the rest of per-run state (lock, log.jsonl, last-install, violations) — outside the worktree by design, so toolchain caches written via `$HOME` never appear in the worktree's `git status`. See [decisions/020](./decisions/020-sandbox-home-tmp-outside-worktree.md) for the rationale.
 
-The default env allow-set is `PATH`, `LANG`, `LC_*`, `TERM`. Plus, on macOS only, `TMPDIR` is set to `<worktreeRoot>/.tmp/` (also pre-created at init) so toolchains that consult `$TMPDIR` instead of `/tmp` keep their temp files inside the worktree. Both directories are in the filesystem write-allow set above.
+The default env allow-set is `PATH`, `LANG`, `LC_*`, `TERM`. Plus, on macOS only, `TMPDIR` is set to `<userRepo>/.evolving/runs/<runId>/sandbox-tmp/` (also pre-created at init) so toolchains that consult `$TMPDIR` instead of `/tmp` keep their temp files in the per-run state dir. Both directories are in the filesystem write-allow set above.
 
 The default scrub patterns drop variables matching:
 - `*_TOKEN`, `*_KEY`, `*_SECRET`, `*PASSWORD*`

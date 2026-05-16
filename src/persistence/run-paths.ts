@@ -31,6 +31,20 @@ export interface RunPaths {
   lastInstall: string;
   /** Per-run sandbox-violation records. Gitignored. */
   violationsDir: string;
+  /**
+   * Sandbox-private `$HOME` for this run's agent processes. Pre-created at
+   * init time and reused across cycles so toolchain caches (e.g. `~/.bun`,
+   * `~/.cache`) persist. Lives in the gitignored `.evolving/runs/<runId>/`
+   * tree so it never appears in the worktree's `git status`.
+   */
+  sandboxHomeDir: string;
+  /**
+   * Sandbox-private `$TMPDIR` for this run's agent processes. macOS toolchains
+   * (notably bun) probe TMPDIR before they'll write into it, so the dir is
+   * pre-created at init time. Same per-run gitignored location as
+   * `sandboxHomeDir` — outside the worktree by design.
+   */
+  sandboxTmpDir: string;
   /** This run's git worktree checkout: `.evolving/worktrees/<runId>/`. */
   worktreeDir: string;
   /** Shared per-agent system prompts. Tracked. Run-independent. */
@@ -51,6 +65,8 @@ export function resolveRunPaths(userRepoRoot: string, runId: string): RunPaths {
     labelFile: join(runDir, "label"),
     lastInstall: join(runDir, "last-install"),
     violationsDir: join(runDir, "violations"),
+    sandboxHomeDir: join(runDir, "sandbox-home"),
+    sandboxTmpDir: join(runDir, "sandbox-tmp"),
     worktreeDir: join(evolving, "worktrees", runId),
     promptsDir: join(evolving, "prompts"),
     retrospectivesDir: join(evolving, "retrospectives"),

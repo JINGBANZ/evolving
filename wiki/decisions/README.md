@@ -71,3 +71,4 @@ When a decision is reversed, write a new ADR that supersedes the old one. Update
 - [017 — `@anthropic-ai/sandbox-runtime` for OS process isolation](./017-asrt-process-sandbox.md)
 - [018 — Agent adapters bring their own tools; orchestrator scopes via invocation flags](./018-adapters-bring-their-own-tools.md)
 - [019 — claude-cli adapter relies on Claude Code's host tools and sandbox; drops the Agent SDK](./019-claude-code-sandbox-supersedes-runcommand.md)
+- [020 — Sandbox `$HOME` and `$TMPDIR` live outside the worktree (per-run state dir)](./020-sandbox-home-tmp-outside-worktree.md)

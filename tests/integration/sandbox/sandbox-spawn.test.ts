@@ -98,10 +98,12 @@ describe("sandbox manager — real subprocess integration", () => {
     const runId = "abc123";
     worktreeRoot = join(userRepoRoot, ".evolving", "worktrees", runId);
     mkdirSync(worktreeRoot, { recursive: true });
-    sandboxHome = join(worktreeRoot, ".home");
+    const runDir = join(userRepoRoot, ".evolving", "runs", runId);
+    sandboxHome = join(runDir, "sandbox-home");
+    const sandboxTmp = join(runDir, "sandbox-tmp");
     mkdirSync(sandboxHome, { recursive: true });
     if (process.platform === "darwin") {
-      mkdirSync(join(worktreeRoot, ".tmp"), { recursive: true });
+      mkdirSync(sandboxTmp, { recursive: true });
     }
 
     // bwrap binds `<userGit>/worktrees/<runId>/{HEAD,…}` and
@@ -135,6 +137,8 @@ describe("sandbox manager — real subprocess integration", () => {
       userRepoRoot,
       worktreeRoot,
       runId,
+      sandboxHome,
+      sandboxTmp,
       network: "deny",
       envPassthrough: [],
       homePath: process.env.HOME ?? "/tmp",

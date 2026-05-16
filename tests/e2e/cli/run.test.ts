@@ -150,6 +150,8 @@ function captureSandbox(
       userRepoRoot: args.userRepoRoot,
       worktreeRoot: args.worktreeRoot,
       runId: args.runId,
+      sandboxHome: args.sandboxHome,
+      sandboxTmp: args.sandboxTmp,
       network: options.network ?? args.network,
       envPassthrough: [...args.envPassthrough],
       homePath: tmpdir(),
@@ -353,7 +355,7 @@ describe("runCommand — selector resolution", () => {
     });
   });
 
-  test("threads sandbox factory args (worktreeRoot + runId) and writes to run-dir log", async () => {
+  test("threads sandbox factory args (worktreeRoot + runId + sandbox dirs) and writes to run-dir log", async () => {
     await withInitedRepo(async ({ cwd, runId, worktreeRoot, paths }) => {
       const captured: { args?: SandboxFactoryArgs } = {};
       const factory = captureSandbox(captured);
@@ -374,6 +376,13 @@ describe("runCommand — selector resolution", () => {
         expect(captured.args.userRepoRoot).toBe(cwd);
         expect(captured.args.worktreeRoot).toBe(worktreeRoot);
         expect(captured.args.runId).toBe(runId);
+        // The sandbox-private $HOME/$TMPDIR live under the per-run state dir
+        // (`.evolving/runs/<runId>/`), NOT inside the worktree. This is what
+        // keeps the worktree's `git status` clean across cycles.
+        expect(captured.args.sandboxHome).toBe(paths.sandboxHomeDir);
+        expect(captured.args.sandboxTmp).toBe(paths.sandboxTmpDir);
+        expect(captured.args.sandboxHome.startsWith(worktreeRoot)).toBe(false);
+        expect(captured.args.sandboxTmp.startsWith(worktreeRoot)).toBe(false);
       }
       // The cycle wrote its log to the run-dir, confirming run.ts threaded
       // the run-keyed logFile (toolsetPaths.logPath = paths.logFile).

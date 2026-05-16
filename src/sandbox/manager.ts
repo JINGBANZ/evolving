@@ -167,9 +167,10 @@ function filterEnv(
   }
   // Passthrough must not clobber the keys we explicitly manage above:
   // a user accidentally listing "HOME" in `runtime.env.passthrough` would
-  // otherwise un-do the `$HOME` rewrite into `<worktreeRoot>/.home` and
-  // leak their real home directory into the sandbox. Same logic for
-  // PATH/LANG/TERM/TMPDIR — those have intentional sandbox values.
+  // otherwise un-do the `$HOME` rewrite into the sandbox-private
+  // `.evolving/runs/<runId>/sandbox-home/` and leak their real home
+  // directory into the sandbox. Same logic for PATH/LANG/TERM/TMPDIR —
+  // those have intentional sandbox values.
   const managed = new Set(["HOME", "PATH", "LANG", "TERM", "TMPDIR"]);
   for (const key of profile.env.passthrough) {
     if (managed.has(key)) continue;

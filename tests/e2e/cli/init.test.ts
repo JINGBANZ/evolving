@@ -270,6 +270,16 @@ describe("initCommand", () => {
           preflightDeps: { platform: "linux", hasCommand: () => true },
           runSetup: async (args) => {
             calls.push(args.command);
+            // The sandbox-private $HOME/$TMPDIR are pre-created at init
+            // time (so toolchain probes work on the very first spawn) and
+            // live under the per-run state dir, NOT inside the worktree.
+            expect(args.sandboxHome).toBe(join(cwd, ".evolving/runs/pmtest00/sandbox-home"));
+            expect(args.sandboxTmp).toBe(join(cwd, ".evolving/runs/pmtest00/sandbox-tmp"));
+            expect(existsSync(args.sandboxHome)).toBe(true);
+            expect(existsSync(args.sandboxTmp)).toBe(true);
+            // Confirm they're NOT inside the worktree — the whole point.
+            expect(args.sandboxHome.startsWith(args.worktreeRoot)).toBe(false);
+            expect(args.sandboxTmp.startsWith(args.worktreeRoot)).toBe(false);
             return { exitCode: 0, stderr: "" };
           },
           randomRunId: fixedRunIds(["pmtest00"]),

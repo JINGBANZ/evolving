@@ -44,6 +44,10 @@ The wiki describes the contract; the code implements it. Implementation is allow
 
 New agent roles, new tools, new CLI commands, and new log entry types are all defined in `wiki/specification.md`. Extend the existing schemas; don't invent parallel ones. If the spec doesn't cover what you need, say so explicitly rather than improvising.
 
+### Fix the root cause. Don't patch around it.
+
+**Patching the symptom is tech debt.** Find the root cause and fix it — the optimal, future-proof solution, even when it's bigger. "Minimum-necessary change" prevents scope creep; it does not license symptomatic patches. When both options exist, name them and let the human pick.
+
 ### Intermediate docs are scratch; the wiki is the durable home.
 
 Design specs, implementation plans, brainstorm notes, and other intermediate artifacts (e.g., anything a session-level workflow produces under `docs/`, `docs/superpowers/`, `docs/plans/`, or similar) may be created freely during work on a section — they are useful working memory.

@@ -951,7 +951,16 @@ describe("runCycle — diff classification + integration", () => {
  */
 async function withWorktreeSetup(
   runId: string,
-  fn: (paths: { repoRoot: string; worktreeRoot: string }) => Promise<void>,
+  fn: (paths: {
+    repoRoot: string;
+    worktreeRoot: string;
+    /**
+     * Production-shaped per-run state dir (`<repoRoot>/.evolving/runs/<runId>/`).
+     * Pre-created so tests can place install stamps and other per-run artifacts
+     * here without needing their own mkdir step.
+     */
+    runDir: string;
+  }) => Promise<void>,
 ): Promise<void> {
   const repoRoot = mkdtempSync(join(tmpdir(), "evolving-wt-"));
   assertInsideTmpdir(repoRoot);
@@ -975,7 +984,9 @@ exit 0
 `,
     );
     runSync(worktreeRoot, "chmod", ["+x", "test.sh"]);
-    await fn({ repoRoot, worktreeRoot });
+    const runDir = join(repoRoot, ".evolving", "runs", runId);
+    mkdirSync(runDir, { recursive: true });
+    await fn({ repoRoot, worktreeRoot, runDir });
   } finally {
     rmSync(repoRoot, { recursive: true, force: true });
   }
@@ -1138,8 +1149,8 @@ describe("runCycle — preflight phase (Task 27)", () => {
 
 describe("runCycle — setup phase (Task 27)", () => {
   test("setup runs when installedSentinel is missing", async () => {
-    await withWorktreeSetup("setup1", async ({ worktreeRoot }) => {
-      const stamp = join(worktreeRoot, ".home", "last-install");
+    await withWorktreeSetup("setup1", async ({ worktreeRoot, runDir }) => {
+      const stamp = join(runDir, "last-install");
       writeFileSync(join(worktreeRoot, "package.json"), '{"name":"x"}');
       // Sentinel `node_modules` does NOT exist → setup must run.
       const setupCommands: string[] = [];
@@ -1196,9 +1207,8 @@ describe("runCycle — setup phase (Task 27)", () => {
   });
 
   test("setup runs when markerFile hash differs from stored stamp", async () => {
-    await withWorktreeSetup("setup2", async ({ worktreeRoot }) => {
-      const stamp = join(worktreeRoot, ".home", "last-install");
-      mkdirSync(join(worktreeRoot, ".home"));
+    await withWorktreeSetup("setup2", async ({ worktreeRoot, runDir }) => {
+      const stamp = join(runDir, "last-install");
       // Sentinel is present, but the stored stamp doesn't match the
       // current marker contents — setup must re-run.
       mkdirSync(join(worktreeRoot, "node_modules"));
@@ -1250,9 +1260,8 @@ describe("runCycle — setup phase (Task 27)", () => {
   });
 
   test("setup is skipped when marker hash matches stored stamp", async () => {
-    await withWorktreeSetup("setup3", async ({ worktreeRoot }) => {
-      const stamp = join(worktreeRoot, ".home", "last-install");
-      mkdirSync(join(worktreeRoot, ".home"));
+    await withWorktreeSetup("setup3", async ({ worktreeRoot, runDir }) => {
+      const stamp = join(runDir, "last-install");
       mkdirSync(join(worktreeRoot, "node_modules"));
       const marker = '{"name":"x"}';
       writeFileSync(join(worktreeRoot, "package.json"), marker);
@@ -1293,9 +1302,8 @@ describe("runCycle — setup phase (Task 27)", () => {
   });
 
   test("setup failure mid-run → phase: setup crash; next cycle could retry", async () => {
-    await withWorktreeSetup("setup4", async ({ worktreeRoot }) => {
-      const stamp = join(worktreeRoot, ".home", "last-install");
-      mkdirSync(join(worktreeRoot, ".home"));
+    await withWorktreeSetup("setup4", async ({ worktreeRoot, runDir }) => {
+      const stamp = join(runDir, "last-install");
       writeFileSync(join(worktreeRoot, "package.json"), '{"name":"x"}');
 
       const { sandbox } = scriptedSandbox([
@@ -1345,8 +1353,8 @@ describe("runCycle — setup phase (Task 27)", () => {
   });
 
   test("setup timeout surfaces as setup crash", async () => {
-    await withWorktreeSetup("setup5", async ({ worktreeRoot }) => {
-      const stamp = join(worktreeRoot, ".home", "last-install");
+    await withWorktreeSetup("setup5", async ({ worktreeRoot, runDir }) => {
+      const stamp = join(runDir, "last-install");
       writeFileSync(join(worktreeRoot, "package.json"), '{"name":"x"}');
       const { sandbox } = scriptedSandbox([
         {
@@ -1414,8 +1422,8 @@ describe("runCycle — setup phase (Task 27)", () => {
   });
 
   test("setup with empty installedSentinel and missing markerFile → re-installs every cycle", async () => {
-    await withWorktreeSetup("setup7", async ({ worktreeRoot }) => {
-      const stamp = join(worktreeRoot, ".home", "last-install");
+    await withWorktreeSetup("setup7", async ({ worktreeRoot, runDir }) => {
+      const stamp = join(runDir, "last-install");
       let setupRan = 0;
       const { sandbox } = scriptedSandbox([
         {

@@ -5,6 +5,8 @@ const inputs = {
   userRepoRoot: "/u/repo",
   worktreeRoot: "/u/repo/.evolving/worktrees/abc12345",
   runId: "abc12345",
+  sandboxHome: "/u/repo/.evolving/runs/abc12345/sandbox-home",
+  sandboxTmp: "/u/repo/.evolving/runs/abc12345/sandbox-tmp",
   network: "allow" as const,
   envPassthrough: ["FOO_BAR"],
   homePath: "/u/forrest",
@@ -87,15 +89,22 @@ describe("buildSandboxProfile", () => {
     expect(p.env.scrubPatterns).toContain("GITHUB_TOKEN");
     expect(p.env.passthrough).toContain("FOO_BAR");
   });
-  test("HOME rewritten to <worktree>/.home", () => {
-    expect(buildSandboxProfile(inputs).env.home).toBe("/u/repo/.evolving/worktrees/abc12345/.home");
+  test("HOME rewritten to the per-run sandbox-home dir", () => {
+    expect(buildSandboxProfile(inputs).env.home).toBe(
+      "/u/repo/.evolving/runs/abc12345/sandbox-home",
+    );
   });
-  test("TMPDIR rewritten to <worktree>/.tmp", () => {
-    expect(buildSandboxProfile(inputs).env.tmp).toBe("/u/repo/.evolving/worktrees/abc12345/.tmp");
+  test("TMPDIR rewritten to the per-run sandbox-tmp dir", () => {
+    expect(buildSandboxProfile(inputs).env.tmp).toBe("/u/repo/.evolving/runs/abc12345/sandbox-tmp");
   });
-  test("<worktree>/.tmp is read-write so toolchains can use TMPDIR", () => {
+  test("sandbox-tmp is read-write so toolchains can use TMPDIR", () => {
     expect(buildSandboxProfile(inputs).fsWrite.allow).toContain(
-      "/u/repo/.evolving/worktrees/abc12345/.tmp",
+      "/u/repo/.evolving/runs/abc12345/sandbox-tmp",
+    );
+  });
+  test("sandbox-home is read-write so toolchains can use HOME", () => {
+    expect(buildSandboxProfile(inputs).fsWrite.allow).toContain(
+      "/u/repo/.evolving/runs/abc12345/sandbox-home",
     );
   });
 });

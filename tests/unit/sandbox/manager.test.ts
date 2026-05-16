@@ -13,6 +13,8 @@ const baseInputs = {
   userRepoRoot: "/u/repo",
   worktreeRoot: "/u/repo/.evolving/worktrees/abc12345",
   runId: "abc12345",
+  sandboxHome: "/u/repo/.evolving/runs/abc12345/sandbox-home",
+  sandboxTmp: "/u/repo/.evolving/runs/abc12345/sandbox-tmp",
   network: "allow" as const,
   envPassthrough: ["FOO_BAR"],
   homePath: "/u/forrest",
@@ -302,7 +304,7 @@ describe("createSandboxManager", () => {
     expect("FOO_BAR" in env).toBe(false);
   });
 
-  test("spawn: macOS sets TMPDIR to <worktree>/.tmp", async () => {
+  test("spawn: macOS sets TMPDIR to the per-run sandbox-tmp dir", async () => {
     const { adapter, captured } = makeAdapter();
     const profile = buildSandboxProfile(baseInputs);
     const mgr = createSandboxManager({
@@ -312,7 +314,7 @@ describe("createSandboxManager", () => {
       platform: "darwin",
     });
     await mgr.spawn({ command: "echo", cwd: "/work", timeoutMs: 1000 });
-    expect(captured.spawnCalls[0]?.env.TMPDIR).toBe("/u/repo/.evolving/worktrees/abc12345/.tmp");
+    expect(captured.spawnCalls[0]?.env.TMPDIR).toBe("/u/repo/.evolving/runs/abc12345/sandbox-tmp");
   });
 
   test("spawn: Linux does NOT set TMPDIR", async () => {
@@ -436,7 +438,7 @@ describe("createSandboxManager", () => {
     await mgr.spawn({ command: "echo", cwd: "/work", timeoutMs: 1000, env: {} });
     const env = captured.spawnCalls[0]?.env ?? {};
     if (process.platform === "darwin") {
-      expect(env.TMPDIR).toBe("/u/repo/.evolving/worktrees/abc12345/.tmp");
+      expect(env.TMPDIR).toBe("/u/repo/.evolving/runs/abc12345/sandbox-tmp");
     } else {
       expect("TMPDIR" in env).toBe(false);
     }

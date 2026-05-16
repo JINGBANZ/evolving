@@ -24,6 +24,7 @@
  * terminal.
  */
 
+import { mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -75,6 +76,8 @@ export interface SandboxFactoryArgs {
   userRepoRoot: string;
   worktreeRoot: string;
   runId: string;
+  sandboxHome: string;
+  sandboxTmp: string;
   network: "allow" | "deny";
   envPassthrough: readonly string[];
 }
@@ -111,6 +114,8 @@ interface Layout {
   worktreeRoot: string;
   lastInstall: string;
   violationsDir: string;
+  sandboxHomeDir: string;
+  sandboxTmpDir: string;
   retrospectorReadGlobs: readonly string[];
 }
 
@@ -147,6 +152,8 @@ function runLayout(cwd: string, runId: string): Layout {
     worktreeRoot: paths.worktreeDir,
     lastInstall: paths.lastInstall,
     violationsDir: paths.violationsDir,
+    sandboxHomeDir: paths.sandboxHomeDir,
+    sandboxTmpDir: paths.sandboxTmpDir,
     // Retrospector reads from the shared `.evolving/prompts/` dir under
     // the run-path layout — prompts are run-independent (spec §11).
     retrospectorReadGlobs: [".evolving/prompts/*.md"],
@@ -259,7 +266,13 @@ export async function runCommand(
     retrospectorReadGlobs: layout.retrospectorReadGlobs,
   };
 
-  // Per-run sandbox: build once, reuse across cycles.
+  // Per-run sandbox: build once, reuse across cycles. The sandbox-private
+  // $HOME / $TMPDIR live under `.evolving/runs/<runId>/` (init pre-creates
+  // them); re-ensure they exist here so a manual `rm -rf` of the run state
+  // between cycles is not fatal — `mkdir { recursive: true }` is a no-op
+  // when they already exist.
+  mkdirSync(layout.sandboxHomeDir, { recursive: true, mode: 0o755 });
+  mkdirSync(layout.sandboxTmpDir, { recursive: true, mode: 0o755 });
   const sandboxFactory = io.sandboxFactory ?? defaultSandboxFactory;
   const network = config.runtime.network ?? "allow";
   const envPassthrough = config.runtime.env?.passthrough ?? [];
@@ -267,6 +280,8 @@ export async function runCommand(
     userRepoRoot: opts.cwd,
     worktreeRoot: layout.worktreeRoot,
     runId: layout.runId,
+    sandboxHome: layout.sandboxHomeDir,
+    sandboxTmp: layout.sandboxTmpDir,
     network,
     envPassthrough,
   });
@@ -366,6 +381,8 @@ const defaultSandboxFactory = (args: SandboxFactoryArgs): SandboxManager => {
     userRepoRoot: args.userRepoRoot,
     worktreeRoot: args.worktreeRoot,
     runId: args.runId,
+    sandboxHome: args.sandboxHome,
+    sandboxTmp: args.sandboxTmp,
     network: args.network,
     envPassthrough: [...args.envPassthrough],
     homePath: homedir(),

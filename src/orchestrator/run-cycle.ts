@@ -692,10 +692,17 @@ function buildCycleSandbox(deps: CycleDeps): SandboxManager {
   const network = deps.config.runtime.network ?? "allow";
   const envPassthrough = deps.config.runtime.env?.passthrough ?? [];
   const userRepoRoot = deps.worktreeRoot ? dirname(dirname(dirname(deps.worktreeRoot))) : deps.cwd;
+  // Test-fallback shape: production callers always supply `deps.sandbox`,
+  // so this path is only hit by the cwd-only test fixtures. Synthesize
+  // sandbox $HOME / $TMPDIR under `deps.cwd` — they don't need to exist on
+  // disk unless the fallback sandbox actually spawns a process that reads
+  // them, which the cwd-only tests don't.
   const profile = buildSandboxProfile({
     userRepoRoot,
     worktreeRoot: deps.worktreeRoot ?? deps.cwd,
     runId: deps.runId ?? `cycle-${deps.cycleNumber}`,
+    sandboxHome: join(deps.cwd, ".sandbox-home"),
+    sandboxTmp: join(deps.cwd, ".sandbox-tmp"),
     network,
     envPassthrough,
     homePath: homedir(),

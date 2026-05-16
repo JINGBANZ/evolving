@@ -6,6 +6,16 @@ export interface SandboxProfileInputs {
   userRepoRoot: string;
   worktreeRoot: string;
   runId: string;
+  /**
+   * Sandbox-private `$HOME` for the agent's processes. Lives outside the
+   * worktree (under `.evolving/runs/<runId>/sandbox-home/`) so toolchain
+   * caches written via `$HOME` never appear in the worktree's `git status`.
+   */
+  sandboxHome: string;
+  /**
+   * Sandbox-private `$TMPDIR`. Outside the worktree alongside `sandboxHome`.
+   */
+  sandboxTmp: string;
   network: Network;
   envPassthrough: string[];
   homePath: string;
@@ -55,8 +65,6 @@ const PER_WORKTREE_RW = [
 export function buildSandboxProfile(i: SandboxProfileInputs): SandboxProfile {
   const userGit = join(i.userRepoRoot, ".git");
   const perWtree = join(userGit, "worktrees", i.runId);
-  const sandboxHome = join(i.worktreeRoot, ".home");
-  const sandboxTmp = join(i.worktreeRoot, ".tmp");
   return {
     // ASRT's read model is default-allow-with-carve-outs: `deny` carves the
     // credential subtrees out of an otherwise-readable root, and `allow` is
@@ -72,8 +80,8 @@ export function buildSandboxProfile(i: SandboxProfileInputs): SandboxProfile {
     fsWrite: {
       allow: [
         i.worktreeRoot,
-        sandboxHome,
-        sandboxTmp,
+        i.sandboxHome,
+        i.sandboxTmp,
         join(userGit, "objects"),
         join(userGit, "refs", "heads", "evolving", i.runId),
         join(userGit, "refs", "stash"),
@@ -96,8 +104,8 @@ export function buildSandboxProfile(i: SandboxProfileInputs): SandboxProfile {
     },
     network: { mode: i.network },
     env: {
-      home: sandboxHome,
-      tmp: sandboxTmp,
+      home: i.sandboxHome,
+      tmp: i.sandboxTmp,
       scrubPatterns: DEFAULT_ENV_SCRUB,
       passthrough: i.envPassthrough,
     },
