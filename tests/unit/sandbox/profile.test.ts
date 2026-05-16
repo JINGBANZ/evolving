@@ -82,6 +82,14 @@ describe("buildSandboxProfile", () => {
   test("network: 'deny' produces no-network profile", () => {
     expect(buildSandboxProfile({ ...inputs, network: "deny" }).network.mode).toBe("deny");
   });
+  test("allowGitConfig=true drops ASRT's universal .git/config write deny", () => {
+    // Required for `git init` to succeed inside `sandboxTmp` — git writes
+    // `core.repositoryformatversion` to the new repo's `.git/config` on
+    // every init. ASRT's mandatory `**\/.git/config` deny would otherwise
+    // make every test-suite `withTempGitRepo` call fail with EPERM. Our
+    // own `fsWrite.deny` still protects the user repo's `.git/config`.
+    expect(buildSandboxProfile(inputs).allowGitConfig).toBe(true);
+  });
   test("env scrub drops AWS_*, *_TOKEN, GITHUB_TOKEN by default", () => {
     const p = buildSandboxProfile(inputs);
     expect(p.env.scrubPatterns).toContain("AWS_*");

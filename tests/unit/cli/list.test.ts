@@ -5,7 +5,7 @@ import { listCommand, type RunListRecord, renderRunsList } from "../../../src/cl
 import { addWorktree } from "../../../src/git/worktree.js";
 import { resolveRunPaths } from "../../../src/persistence/run-paths.js";
 import type { CycleEntry } from "../../../src/schema/log-entry.js";
-import { withTempGitRepo } from "../../helpers/temp-git-repo.js";
+import { sanitizedGitEnv, withTempGitRepo } from "../../helpers/temp-git-repo.js";
 
 function captureIO() {
   const lines: string[] = [];
@@ -66,8 +66,9 @@ function writeLog(logPath: string, entries: CycleEntry[]): void {
 async function setupBase(repo: string): Promise<void> {
   writeFileSync(join(repo, "a.txt"), "x");
   const { spawnSync } = await import("node:child_process");
-  spawnSync("git", ["add", "."], { cwd: repo });
-  spawnSync("git", ["commit", "-m", "init"], { cwd: repo });
+  const env = sanitizedGitEnv();
+  spawnSync("git", ["add", "."], { cwd: repo, env });
+  spawnSync("git", ["commit", "-m", "init"], { cwd: repo, env });
 }
 
 describe("listCommand", () => {

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { uninstallCommand } from "../../../src/cli/uninstall.js";
 import { addWorktree, listEvolvingWorktrees } from "../../../src/git/worktree.js";
 import { resolveRunPaths } from "../../../src/persistence/run-paths.js";
-import { withTempGitRepo } from "../../helpers/temp-git-repo.js";
+import { sanitizedGitEnv, withTempGitRepo } from "../../helpers/temp-git-repo.js";
 
 function captureIO() {
   const lines: string[] = [];
@@ -28,8 +28,9 @@ afterEach(() => {
 
 async function setupBase(repo: string): Promise<void> {
   writeFileSync(join(repo, "a.txt"), "x");
-  spawnSync("git", ["add", "."], { cwd: repo });
-  spawnSync("git", ["commit", "-m", "init"], { cwd: repo });
+  const env = sanitizedGitEnv();
+  spawnSync("git", ["add", "."], { cwd: repo, env });
+  spawnSync("git", ["commit", "-m", "init"], { cwd: repo, env });
 }
 
 function branchExists(repo: string, branch: string): boolean {

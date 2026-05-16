@@ -164,10 +164,7 @@ async function withCycleRepo(setup: RepoSetup, fn: (cwd: string) => Promise<void
   const cwd = mkdtempSync(join(tmpdir(), "evolving-cycle-"));
   assertInsideTmpdir(cwd);
   try {
-    runSync(cwd, "git", ["init", "-q", "-b", "main"]);
-    runSync(cwd, "git", ["config", "--local", "user.email", "test@evolving.local"]);
-    runSync(cwd, "git", ["config", "--local", "user.name", "Evolving Test"]);
-    runSync(cwd, "git", ["config", "--local", "commit.gpgsign", "false"]);
+    runSync(cwd, "git", ["init", "--template=", "-q", "-b", "main"]);
     // Initial commit so HEAD has a hash.
     writeFileSync(join(cwd, "README.md"), "seed");
     runSync(cwd, "git", ["add", "README.md"]);
@@ -965,10 +962,7 @@ async function withWorktreeSetup(
   const repoRoot = mkdtempSync(join(tmpdir(), "evolving-wt-"));
   assertInsideTmpdir(repoRoot);
   try {
-    runSync(repoRoot, "git", ["init", "-q", "-b", "main"]);
-    runSync(repoRoot, "git", ["config", "--local", "user.email", "test@evolving.local"]);
-    runSync(repoRoot, "git", ["config", "--local", "user.name", "Evolving Test"]);
-    runSync(repoRoot, "git", ["config", "--local", "commit.gpgsign", "false"]);
+    runSync(repoRoot, "git", ["init", "--template=", "-q", "-b", "main"]);
     writeFileSync(join(repoRoot, "README.md"), "seed");
     runSync(repoRoot, "git", ["add", "README.md"]);
     runSync(repoRoot, "git", ["commit", "-q", "-m", "seed"]);

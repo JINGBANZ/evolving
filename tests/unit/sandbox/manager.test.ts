@@ -220,6 +220,23 @@ describe("createSandboxManager", () => {
     expect(fs?.denyWrite).toEqual(profile.fsWrite.deny);
   });
 
+  test("filesystem mapping: allowGitConfig forwarded from profile", async () => {
+    // The profile sets this to `true` so `git init` inside `sandboxTmp`
+    // can write `<tmprepo>/.git/config`. The manager must hand the flag
+    // through to ASRT — without that wiring, ASRT keeps its mandatory
+    // universal `**\/.git/config` deny and every `git init` fails.
+    const { adapter, captured } = makeAdapter();
+    const profile = buildSandboxProfile(baseInputs);
+    const mgr = createSandboxManager({
+      profile,
+      asrt: adapter,
+      spawn: makeSpawn(undefined, captured),
+      platform: "linux",
+    });
+    await mgr.spawn({ command: "echo", cwd: "/work", timeoutMs: 1000 });
+    expect(captured.initCalls[0]?.filesystem.allowGitConfig).toBe(true);
+  });
+
   test("spawn: HOME is set to profile.env.home in the spawned env", async () => {
     const { adapter, captured } = makeAdapter();
     const profile = buildSandboxProfile(baseInputs);

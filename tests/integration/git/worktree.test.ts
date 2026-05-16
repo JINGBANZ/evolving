@@ -17,10 +17,15 @@ import {
   removeWorktree,
   scrubBareRepoPlants,
 } from "../../../src/git/worktree.js";
-import { withTempGitRepo } from "../../helpers/temp-git-repo.js";
+import { sanitizedGitEnv, withTempGitRepo } from "../../helpers/temp-git-repo.js";
 
 function git(cwd: string, args: string[]): string {
-  const r = spawnSync("git", args, { cwd, stdio: "pipe", encoding: "utf8" });
+  const r = spawnSync("git", args, {
+    cwd,
+    stdio: "pipe",
+    encoding: "utf8",
+    env: sanitizedGitEnv(),
+  });
   if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`);
   return r.stdout.trim();
 }

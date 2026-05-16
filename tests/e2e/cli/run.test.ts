@@ -53,10 +53,7 @@ async function withInitedRepo(
   assertInsideTmpdir(cwd);
   const runId = opts.runId ?? "abc12345";
   try {
-    runSync(cwd, "git", ["init", "-q", "-b", "main"]);
-    runSync(cwd, "git", ["config", "--local", "user.email", "t@t.local"]);
-    runSync(cwd, "git", ["config", "--local", "user.name", "T"]);
-    runSync(cwd, "git", ["config", "--local", "commit.gpgsign", "false"]);
+    runSync(cwd, "git", ["init", "--template=", "-q", "-b", "main"]);
     writeFileSync(join(cwd, "README.md"), "seed");
     runSync(cwd, "git", ["add", "README.md"]);
     runSync(cwd, "git", ["commit", "-q", "-m", "seed"]);

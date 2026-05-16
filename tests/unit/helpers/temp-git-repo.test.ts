@@ -59,4 +59,47 @@ describe("sanitizedGitEnv", () => {
       (process as any).env = original;
     }
   });
+
+  test("injects identity + commit.gpgsign=false so test git calls work without writing .git/config", () => {
+    const env = sanitizedGitEnv();
+    expect(env.GIT_AUTHOR_NAME).toBe("Evolving Test");
+    expect(env.GIT_AUTHOR_EMAIL).toBe("test@evolving.local");
+    expect(env.GIT_COMMITTER_NAME).toBe("Evolving Test");
+    expect(env.GIT_COMMITTER_EMAIL).toBe("test@evolving.local");
+    // GIT_CONFIG_COUNT/KEY_n/VALUE_n is git's documented mechanism for
+    // injecting in-memory config — equivalent to `-c commit.gpgsign=false`
+    // on every invocation.
+    expect(env.GIT_CONFIG_COUNT).toBe("1");
+    expect(env.GIT_CONFIG_KEY_0).toBe("commit.gpgsign");
+    expect(env.GIT_CONFIG_VALUE_0).toBe("false");
+  });
+
+  test("clears inherited GIT_CONFIG_* slots so our COUNT=1 isn't shadowed", () => {
+    const original = process.env;
+    const stubbed = {
+      ...original,
+      GIT_CONFIG_COUNT: "2",
+      GIT_CONFIG_KEY_0: "core.hooksPath",
+      GIT_CONFIG_VALUE_0: "/tmp/evil-hooks",
+      GIT_CONFIG_KEY_1: "user.email",
+      GIT_CONFIG_VALUE_1: "leaked@example.com",
+    };
+    // biome-ignore lint/suspicious/noExplicitAny: test seam — temporarily swap process.env
+    (process as any).env = stubbed;
+    try {
+      const env = sanitizedGitEnv();
+      // Our injection overrides whatever the parent set.
+      expect(env.GIT_CONFIG_COUNT).toBe("1");
+      expect(env.GIT_CONFIG_KEY_0).toBe("commit.gpgsign");
+      expect(env.GIT_CONFIG_VALUE_0).toBe("false");
+      // The parent's KEY_1/VALUE_1 must not survive — otherwise git
+      // would still read `user.email=leaked@example.com` from slot 1
+      // if some other code later bumped COUNT.
+      expect(env.GIT_CONFIG_KEY_1).toBeUndefined();
+      expect(env.GIT_CONFIG_VALUE_1).toBeUndefined();
+    } finally {
+      // biome-ignore lint/suspicious/noExplicitAny: restore process.env
+      (process as any).env = original;
+    }
+  });
 });

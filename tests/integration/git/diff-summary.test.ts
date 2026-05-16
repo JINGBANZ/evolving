@@ -3,10 +3,15 @@ import { spawnSync } from "node:child_process";
 import { renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getGitDiffSummary, normalizeRenamePath } from "../../../src/git/diff-summary.js";
-import { withTempGitRepo } from "../../helpers/temp-git-repo.js";
+import { sanitizedGitEnv, withTempGitRepo } from "../../helpers/temp-git-repo.js";
 
 function git(repo: string, args: string[]): void {
-  const r = spawnSync("git", args, { cwd: repo, stdio: "pipe", encoding: "utf8" });
+  const r = spawnSync("git", args, {
+    cwd: repo,
+    stdio: "pipe",
+    encoding: "utf8",
+    env: sanitizedGitEnv(),
+  });
   if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`);
 }
 

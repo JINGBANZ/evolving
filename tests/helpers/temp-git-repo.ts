@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 /**
- * Postcondition guard: every `git config --local` and `git init` in the test
- * suite must run against a path inside `os.tmpdir()`. If a programming error
- * or env-var leak (see `sanitizedEnv` below) ever pointed git at the host
- * repo, this assertion fires before git can touch `.git/config`.
+ * Postcondition guard: every `git init` in the test suite must run against a
+ * path inside `os.tmpdir()`. If a programming error or env-var leak (see
+ * `sanitizedGitEnv` below) ever pointed git at the host repo, this
+ * assertion fires before git can touch the host worktree.
  *
  * Exported so the per-file helpers in `tests/e2e/**` can share the same
  * defensive boundary.
@@ -24,9 +24,8 @@ export function assertInsideTmpdir(path: string): void {
 
 /**
  * Strip GIT_* env vars inherited from a parent git invocation (e.g. a
- * pre-push hook). Without this, `git init` and `git config --local` here
- * silently target the outer repo's gitdir/index — `git config --local`
- * ignores the `cwd` argument when `GIT_DIR` is set in the environment.
+ * pre-push hook). Without this, `git init` here silently targets the
+ * outer repo's gitdir/index.
  *
  * `.husky/pre-push` does its own strip, but it (a) misses `GIT_COMMON_DIR`
  * and (b) only protects test runs invoked from `git push` — a manual
@@ -41,10 +40,39 @@ const GIT_ENV_VARS_TO_STRIP = [
   "GIT_COMMON_DIR",
 ] as const;
 
+/**
+ * Identity + config injected into every test-suite git invocation via
+ * environment variables instead of `git config --local`.
+ *
+ * Why env, not file: ASRT's macOS sandbox profile applies a mandatory
+ * `**\/.git/config` write deny to every confined process. Writing
+ * `<tmprepo>/.git/config` therefore fails with `Operation not permitted`
+ * whenever the test suite runs inside `evolving run` (where `bun test`
+ * is the configured baseline command). `GIT_AUTHOR_*` / `GIT_COMMITTER_*`
+ * provide identity without touching any config file; `GIT_CONFIG_COUNT`
+ * + `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` inject in-memory config
+ * entries that override the user's global `commit.gpgsign` (so test
+ * commits don't try to invoke gpg on hosts that opt into signing).
+ */
+const INJECTED_GIT_ENV = {
+  GIT_AUTHOR_NAME: "Evolving Test",
+  GIT_AUTHOR_EMAIL: "test@evolving.local",
+  GIT_COMMITTER_NAME: "Evolving Test",
+  GIT_COMMITTER_EMAIL: "test@evolving.local",
+  GIT_CONFIG_COUNT: "1",
+  GIT_CONFIG_KEY_0: "commit.gpgsign",
+  GIT_CONFIG_VALUE_0: "false",
+} as const;
+
 export function sanitizedGitEnv(): NodeJS.ProcessEnv {
-  const env = { ...process.env };
+  const env: NodeJS.ProcessEnv = { ...process.env };
   for (const key of GIT_ENV_VARS_TO_STRIP) delete env[key];
-  return env;
+  // Clear any inherited GIT_CONFIG_* slots so our `GIT_CONFIG_COUNT=1`
+  // below isn't shadowed by a higher-count set from the parent process.
+  for (const key of Object.keys(env)) {
+    if (key.startsWith("GIT_CONFIG_")) delete env[key];
+  }
+  return { ...env, ...INJECTED_GIT_ENV };
 }
 
 function runSync(cwd: string, cmd: string, args: string[]): void {
@@ -66,10 +94,11 @@ export async function withTempGitRepo(
   const repoPath = mkdtempSync(join(tmpdir(), "evolving-test-"));
   assertInsideTmpdir(repoPath);
   try {
-    runSync(repoPath, "git", ["init", "-q", "-b", "main"]);
-    runSync(repoPath, "git", ["config", "--local", "user.email", "test@evolving.local"]);
-    runSync(repoPath, "git", ["config", "--local", "user.name", "Evolving Test"]);
-    runSync(repoPath, "git", ["config", "--local", "commit.gpgsign", "false"]);
+    // `--template=` (empty) skips copying hook samples into `.git/hooks/`.
+    // ASRT's macOS sandbox enforces a mandatory `**\/.git/hooks/**` write
+    // deny, so the template copy would fail under `evolving run`. The
+    // samples are inert by default; tests never depend on them.
+    runSync(repoPath, "git", ["init", "--template=", "-q", "-b", "main"]);
     await setup(repoPath);
     await testFn(repoPath);
   } finally {

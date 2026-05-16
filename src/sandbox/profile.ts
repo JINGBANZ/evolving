@@ -24,6 +24,23 @@ export interface SandboxProfileInputs {
 export interface SandboxProfile {
   fsRead: { allow: string[]; deny: string[] };
   fsWrite: { allow: string[]; deny: string[] };
+  /**
+   * Opt out of ASRT's mandatory universal `**\/.git/config` write deny.
+   *
+   * ASRT applies that deny to every confined process as a default-safe
+   * guard for the cwd's `.git/config`. Evolving has its own explicit
+   * deny for the user repo's `.git/config` and the whole worktree
+   * `.git` subtree (see `fsWrite.deny` below), so the universal glob
+   * is redundant for the paths we care about — and it blocks legitimate
+   * `git init` calls in `sandboxTmp` (e.g., the project's own test
+   * suite running under `evolving run`, where every `git init` writes
+   * `core.repositoryformatversion` to the new repo's `.git/config`).
+   *
+   * Setting `true` here drops only the universal glob, not our targeted
+   * denies. The agent still cannot write the user repo's `.git/config`,
+   * `.git/hooks`, or any path under the worktree's `.git`.
+   */
+  allowGitConfig: boolean;
   network: { mode: Network };
   env: { home: string; tmp: string; scrubPatterns: string[]; passthrough: string[] };
 }
@@ -102,6 +119,7 @@ export function buildSandboxProfile(i: SandboxProfileInputs): SandboxProfile {
         join(perWtree, "gitdir"),
       ],
     },
+    allowGitConfig: true,
     network: { mode: i.network },
     env: {
       home: i.sandboxHome,

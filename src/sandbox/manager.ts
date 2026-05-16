@@ -124,6 +124,10 @@ function profileToAsrtConfig(p: SandboxProfile): SandboxRuntimeConfig {
       denyRead: p.fsRead.deny,
       allowWrite: p.fsWrite.allow,
       denyWrite: p.fsWrite.deny,
+      // Drop ASRT's universal `**\/.git/config` write deny. See
+      // {@link SandboxProfile.allowGitConfig} for why this is safe in
+      // evolving's profile.
+      allowGitConfig: p.allowGitConfig,
     },
   };
 }

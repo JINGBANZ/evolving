@@ -28,10 +28,9 @@ async function withRepo(fn: (cwd: string) => Promise<void>): Promise<void> {
   const cwd = mkdtempSync(join(tmpdir(), "evolving-init-"));
   assertInsideTmpdir(cwd);
   try {
-    runSync(cwd, "git", ["init", "-q", "-b", "main"]);
-    runSync(cwd, "git", ["config", "--local", "user.email", "t@t.local"]);
-    runSync(cwd, "git", ["config", "--local", "user.name", "T"]);
-    runSync(cwd, "git", ["config", "--local", "commit.gpgsign", "false"]);
+    // `--template=` skips hook-sample copy; identity + commit.gpgsign=false
+    // are injected via `sanitizedGitEnv()`. See `tests/helpers/temp-git-repo.ts`.
+    runSync(cwd, "git", ["init", "--template=", "-q", "-b", "main"]);
     writeFileSync(join(cwd, "README.md"), "seed");
     runSync(cwd, "git", ["add", "README.md"]);
     runSync(cwd, "git", ["commit", "-q", "-m", "seed"]);
@@ -189,17 +188,18 @@ describe("initCommand", () => {
     const cwd = mkdtempSync(join(tmpdir(), "evolving-init-reftable-"));
     assertInsideTmpdir(cwd);
     try {
-      const init = spawnSync("git", ["init", "--ref-format=reftable", "-q", "-b", "main"], {
-        cwd,
-        encoding: "utf8",
-        env: sanitizedGitEnv(),
-      });
+      const init = spawnSync(
+        "git",
+        ["init", "--template=", "--ref-format=reftable", "-q", "-b", "main"],
+        {
+          cwd,
+          encoding: "utf8",
+          env: sanitizedGitEnv(),
+        },
+      );
       // Skip on git versions that don't support reftable — older CI hosts
       // print "unknown switch" for `--ref-format`.
       if (init.status !== 0) return;
-      runSync(cwd, "git", ["config", "--local", "user.email", "t@t.local"]);
-      runSync(cwd, "git", ["config", "--local", "user.name", "T"]);
-      runSync(cwd, "git", ["config", "--local", "commit.gpgsign", "false"]);
       writeFileSync(join(cwd, "README.md"), "seed");
       runSync(cwd, "git", ["add", "README.md"]);
       runSync(cwd, "git", ["commit", "-q", "-m", "seed"]);
