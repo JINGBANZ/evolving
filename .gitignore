@@ -7,3 +7,7 @@ coverage/
 docs/superpowers/
 .claude/worktrees/
 .env
+# evolving
+.evolving/runs/
+.evolving/worktrees/
+.evolving/retrospectives/

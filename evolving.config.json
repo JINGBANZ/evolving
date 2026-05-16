@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "goal": "simplify the codebase and refactoring while mainting the same capability",
+  "testing": {
+    "command": "npm test",
+    "coverageThreshold": 80
+  },
+  "runtime": {
+    "backend": "claude-cli",
+    "timeoutMinutes": 15,
+    "timeBudget": {
+      "scout": 3,
+      "worker": 9,
+      "gatekeeper": 3
+    }
+  },
+  "safety": {
+    "maxCyclesWithoutProgress": 5,
+    "maxTokensPerCycle": 100000,
+    "maxTotalTokens": 1000000
+  },
+  "retrospect": {
+    "windowSize": 20
+  },
+  "metrics": {},
+  "setup": {
+    "command": "bun install --frozen-lockfile --ignore-scripts",
+    "markerFile": "bun.lock",
+    "installedSentinel": "node_modules"
+  }
+}
