@@ -71,6 +71,8 @@ Symlink canonicalization (S-R4-5) is enforced by the underlying sandbox: bwrap o
 
 Implementation: read-only bind-mounts on Linux (kernel-level, symlink-race resistant); canonicalized-subpath deny rules on macOS.
 
+> **ASRT universal git denies.** ASRT applies two mandatory write-deny rules to every confined process: `**/.git/hooks/**` (always) and `**/.git/config` (unless `filesystem.allowGitConfig: true`). They're intended as default-safe guards for the cwd's `.git`, but as universal globs they also block legitimate `git init` calls in `$TMPDIR` — the project's test suite, for example, creates temporary git repos under `sandbox-tmp`, and `git init` both writes the new repo's `.git/config` and copies hook samples into `.git/hooks/`. Evolving sets `allowGitConfig: true` so the `.git/config` glob is dropped (the targeted denies above still protect the user repo's `.git/config` and the whole worktree `.git` subtree); for `.git/hooks`, project test helpers pass `git init --template=` to skip the hook-sample copy. See [decisions/021](./decisions/021-allow-git-config-relax-asrt-default.md) for why the relaxation is safe in evolving's profile.
+
 ## Network
 
 `runtime.network` in `evolving.config.json` is `"allow"` (default) or `"deny"`. v2 will support per-host allow / deny lists.
