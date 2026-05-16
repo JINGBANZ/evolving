@@ -86,7 +86,7 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 
 ### Authoritative test runner
 
-- `src/orchestrator/test-runner.ts` (`runTests(opts) → TestResult`; `parseTestOutput(raw, success)`) — orchestrator-owned test execution per spec §4. Spawns through the per-cycle `SandboxManager`, the same isolation gate `runCommand` and `runMetrics` use. Captures combined stdout/stderr; parses passed/failed/skipped/coverage best-effort across bun, jest, vitest, and istanbul-style outputs; falls back to 0 + the verbatim `raw` field when patterns don't match. `success` is driven by exit code — the single non-fuzzy signal we always have. The Worker may run tests during its phase for self-correction, but the Gatekeeper sees only `runTests`'s output.
+- `src/orchestrator/test-runner.ts` (`runTests(opts) → TestResult`; `parseTestOutput(raw, success)`) — orchestrator-owned test execution per spec §4. Spawns through the per-cycle `SandboxManager`, the same isolation gate `runCommand` and `runMetrics` use. Captures combined stdout/stderr; parses passed/failed/skipped/coverage best-effort across bun, jest, vitest, and istanbul-style outputs; falls back to 0 + the verbatim `raw` field when patterns don't match. `success` is computed from exit code AND parsed counts so a runner's secondary gate (bun coverage threshold, jest `--maxWorkers`, vitest `--bail`, lint-in-test, mutation-score floors) tripping with `failed === 0` doesn't masquerade as a test failure — see spec §4 and [ADR 022](./decisions/022-test-runner-success-tolerates-secondary-gates.md). The Worker may run tests during its phase for self-correction, but the Gatekeeper sees only `runTests`'s output.
 
 ### Cycle loop
 

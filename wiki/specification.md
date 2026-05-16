@@ -182,9 +182,18 @@ interface TestResult {
   skipped: number
   coverage: number          // percentage, 0-100
   raw: string               // full test output for agent context
-  success: boolean          // all tests passed
+  success: boolean          // true iff the suite ran and reported no failures
 }
 ```
+
+**`success` rules.** Test-runner exit codes conflate "a test failed" with "a secondary gate the runner also enforces tripped" (bun coverage threshold, jest `--maxWorkers` resource gates, vitest `--bail`, mutation-score floors, lint-in-test). The orchestrator only cares about the first, so the field is computed from both the exit code and the parsed counts:
+
+- **timed out → false** (no result either way)
+- **exit code 0 → true**
+- **exit code ≠ 0, `passed > 0`, `failed === 0` → true** — proves the runner actually executed a non-empty suite and reported no failures, so the non-zero exit is from a secondary gate
+- **otherwise → false** (the runner crashed before reporting, the parser couldn't find counts, or failures were reported)
+
+Coverage continues to flow through `coverage` so the orchestrator's own coverage gate (`config.testing.coverageThreshold`) can react to it without depending on the runner's exit code. See [decisions/022](./decisions/022-test-runner-success-tolerates-secondary-gates.md).
 
 ---
 
