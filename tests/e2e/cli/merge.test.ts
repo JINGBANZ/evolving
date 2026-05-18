@@ -4,17 +4,28 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { defaultConfirm, mergeCommand } from "../../../src/cli/merge.js";
-import { withTempGitRepo } from "../../helpers/temp-git-repo.js";
+import { sanitizedGitEnv, withTempGitRepo } from "../../helpers/temp-git-repo.js";
 
+// Pass `env: sanitizedGitEnv()` rather than relying on inherited process.env.
+// Bun's `spawnSync` snapshots `process.env` at startup, so the module-level
+// identity injection in `temp-git-repo.ts` doesn't reach `spawnSync` calls
+// that omit the option — `git commit` then fails on CI runners with no
+// global user.name / user.email. (Async `spawn` reads process.env live, which
+// is why production `runGit` and the `init`/`run` e2e tests aren't affected.)
 function runSync(cwd: string, cmd: string, args: string[]): void {
-  const r = spawnSync(cmd, args, { cwd, stdio: "pipe", encoding: "utf8" });
+  const r = spawnSync(cmd, args, { cwd, stdio: "pipe", encoding: "utf8", env: sanitizedGitEnv() });
   if (r.status !== 0) {
     throw new Error(`[${cmd} ${args.join(" ")}] failed: ${r.stdout}\n${r.stderr}`);
   }
 }
 
 function git(cwd: string, ...args: string[]): string {
-  const r = spawnSync("git", args, { cwd, stdio: "pipe", encoding: "utf8" });
+  const r = spawnSync("git", args, {
+    cwd,
+    stdio: "pipe",
+    encoding: "utf8",
+    env: sanitizedGitEnv(),
+  });
   if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
   return r.stdout.trim();
 }
