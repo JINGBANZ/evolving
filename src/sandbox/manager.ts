@@ -52,6 +52,15 @@ export interface AsrtAdapter {
     customConfig?: Partial<SandboxRuntimeConfig>,
     abortSignal?: AbortSignal,
   ): Promise<string>;
+  // On Linux, bwrap creates empty files on the host filesystem as mount
+  // points for non-existent deny paths (e.g. `.git/packed-refs`,
+  // `.git/refs/remotes`). ASRT tracks them in an internal set and
+  // expects the caller to invoke this after each sandboxed command exits
+  // so the files don't leak. Without it, every cycle's wrap leaves
+  // ghost dotfiles in the user repo and bumps an internal active-sandbox
+  // counter that never decrements — eventually breaking subsequent
+  // cycles' bwrap setup. No-op on macOS.
+  cleanupAfterCommand(): void;
   getSandboxViolationStore(): SandboxViolationStore;
 }
 
@@ -65,6 +74,7 @@ export const defaultAsrtAdapter: AsrtAdapter = {
   updateConfig: (c) => AsrtSandboxManager.updateConfig(c),
   wrapWithSandbox: (cmd, binShell, customConfig, abortSignal) =>
     AsrtSandboxManager.wrapWithSandbox(cmd, binShell, customConfig, abortSignal),
+  cleanupAfterCommand: () => AsrtSandboxManager.cleanupAfterCommand(),
   getSandboxViolationStore: () => AsrtSandboxManager.getSandboxViolationStore(),
 };
 
@@ -266,6 +276,12 @@ export function createSandboxManager(opts: CreateSandboxManagerOpts): SandboxMan
         clearTimeout(timer);
         if (priorClaudeTmpdir === undefined) delete process.env.CLAUDE_TMPDIR;
         else process.env.CLAUDE_TMPDIR = priorClaudeTmpdir;
+        // Decrement ASRT's active-sandbox counter and remove any host
+        // mount-point files bwrap created for non-existent deny paths.
+        // Skipping this leaks empty files into the user repo (e.g.
+        // `.git/packed-refs`, `.git/refs/remotes`) and bumps an internal
+        // counter that never decrements.
+        asrt.cleanupAfterCommand();
       }
     },
     violations() {

@@ -36,6 +36,7 @@ interface Captured {
   }>;
   spawnCalls: Array<{ cmd: string; cwd: string; env: Record<string, string>; signal: AbortSignal }>;
   updateConfigCalls: SandboxRuntimeConfig[];
+  cleanupCalls: number;
 }
 
 function makeAdapter(opts?: {
@@ -53,6 +54,7 @@ function makeAdapter(opts?: {
     wrapCalls: [],
     spawnCalls: [],
     updateConfigCalls: [],
+    cleanupCalls: 0,
   };
   const store = opts?.store ?? makeStore();
   const adapter: AsrtAdapter = {
@@ -72,6 +74,9 @@ function makeAdapter(opts?: {
           captured.wrapCalls.push({ command: cmd, binShell, customConfig, abortSignal });
           return `WRAPPED(${cmd})`;
         },
+    cleanupAfterCommand: () => {
+      captured.cleanupCalls++;
+    },
     getSandboxViolationStore: () => store,
   };
   return { adapter, captured, store };
@@ -379,7 +384,7 @@ describe("createSandboxManager", () => {
 
   test("spawn: timeout aborts and returns timedOut: true with empty stdout/stderr", async () => {
     const store = makeStore();
-    const { adapter } = makeAdapter({ store });
+    const { adapter, captured } = makeAdapter({ store });
     const profile = buildSandboxProfile(baseInputs);
     const mgr = createSandboxManager({
       profile,
@@ -399,10 +404,15 @@ describe("createSandboxManager", () => {
     expect(r.stderr).toBe("");
     expect(r.exitCode).toBe(null);
     expect(r.violations).toBe(store);
+    // The timeout path returns from the catch block, but cleanup must still
+    // run from the `finally` — otherwise ASRT's bwrap mount-point counter
+    // leaks across spawns and host mount-point files (`.git/packed-refs`,
+    // etc.) accumulate in the user repo.
+    expect(captured.cleanupCalls).toBe(1);
   });
 
   test("spawn: non-timeout error rethrows", async () => {
-    const { adapter } = makeAdapter();
+    const { adapter, captured } = makeAdapter();
     const profile = buildSandboxProfile(baseInputs);
     const mgr = createSandboxManager({
       profile,
@@ -415,6 +425,8 @@ describe("createSandboxManager", () => {
     await expect(mgr.spawn({ command: "echo", cwd: "/work", timeoutMs: 1000 })).rejects.toThrow(
       "boom",
     );
+    // Same invariant on the rethrow path: cleanup runs from `finally`.
+    expect(captured.cleanupCalls).toBe(1);
   });
 
   test("spawn: returns the violations store from ASRT", async () => {
@@ -505,9 +517,15 @@ describe("createSandboxManager", () => {
       const fakeStore = makeStore();
       const initialize = mock(async (_c: SandboxRuntimeConfig) => {});
       const wrapWithSandbox = mock(async (cmd: string) => `WRAPPED(${cmd})`);
+      const cleanupAfterCommand = mock(() => {});
       const getSandboxViolationStore = mock(() => fakeStore);
       mock.module("@anthropic-ai/sandbox-runtime", () => ({
-        SandboxManager: { initialize, wrapWithSandbox, getSandboxViolationStore },
+        SandboxManager: {
+          initialize,
+          wrapWithSandbox,
+          cleanupAfterCommand,
+          getSandboxViolationStore,
+        },
       }));
       // Re-import after mocking so the adapter binds to the mocked singleton.
       const mod = await import("../../../src/sandbox/manager.js");
@@ -519,6 +537,8 @@ describe("createSandboxManager", () => {
       expect(initialize).toHaveBeenCalledTimes(1);
       const wrapped = await mod.defaultAsrtAdapter.wrapWithSandbox("ls", "/bin/sh");
       expect(wrapped).toBe("WRAPPED(ls)");
+      mod.defaultAsrtAdapter.cleanupAfterCommand();
+      expect(cleanupAfterCommand).toHaveBeenCalledTimes(1);
       expect(mod.defaultAsrtAdapter.getSandboxViolationStore()).toBe(fakeStore);
     } finally {
       mock.module("@anthropic-ai/sandbox-runtime", () => ({
