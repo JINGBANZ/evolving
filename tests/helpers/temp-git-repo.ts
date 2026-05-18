@@ -37,6 +37,50 @@ process.env.GIT_CEILING_DIRECTORIES = composeGitCeiling(
 );
 
 /**
+ * Identity + config injected into every test-suite git invocation via
+ * environment variables instead of `git config --local`.
+ *
+ * Why env, not file: ASRT's macOS sandbox profile applies a mandatory
+ * `**\/.git/config` write deny to every confined process. Writing
+ * `<tmprepo>/.git/config` therefore fails with `Operation not permitted`
+ * whenever the test suite runs inside `evolving run` (where `bun test`
+ * is the configured baseline command). `GIT_AUTHOR_*` / `GIT_COMMITTER_*`
+ * provide identity without touching any config file; `GIT_CONFIG_COUNT`
+ * + `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` inject in-memory config
+ * entries that override the user's global `commit.gpgsign` (so test
+ * commits don't try to invoke gpg on hosts that opt into signing).
+ */
+const INJECTED_GIT_ENV = {
+  GIT_AUTHOR_NAME: "Evolving Test",
+  GIT_AUTHOR_EMAIL: "test@evolving.local",
+  GIT_COMMITTER_NAME: "Evolving Test",
+  GIT_COMMITTER_EMAIL: "test@evolving.local",
+  GIT_CONFIG_COUNT: "1",
+  GIT_CONFIG_KEY_0: "commit.gpgsign",
+  GIT_CONFIG_VALUE_0: "false",
+} as const;
+
+/**
+ * Apply {@link INJECTED_GIT_ENV} to the test process's own env so any `git`
+ * subprocess spawned WITHOUT an explicit `env` option (notably `runGit`
+ * inside `initCommand` -> `commitScaffold`, which the run/init e2e tests
+ * exercise via the production code path) inherits a deterministic identity.
+ *
+ * Without this, on a CI runner with no global `user.email`/`user.name` the
+ * scaffold commit fails, init returns `git-error`, the init rollback
+ * removes the worktree, and downstream test setup writing into the now-
+ * missing worktree crashes with ENOENT.
+ *
+ * Strip-then-inject mirrors `sanitizedGitEnv()`'s discipline so a parent
+ * shell's pre-existing `GIT_CONFIG_COUNT` (and the matching key/value
+ * slots) can't shadow our `COUNT=1` entry.
+ */
+for (const key of Object.keys(process.env)) {
+  if (key.startsWith("GIT_CONFIG_")) delete process.env[key];
+}
+Object.assign(process.env, INJECTED_GIT_ENV);
+
+/**
  * Postcondition guard: every `git init` in the test suite must run against a
  * path inside `os.tmpdir()`. If a programming error or env-var leak (see
  * `sanitizedGitEnv` below) ever pointed git at the host repo, this
@@ -72,30 +116,6 @@ const GIT_ENV_VARS_TO_STRIP = [
   "GIT_PREFIX",
   "GIT_COMMON_DIR",
 ] as const;
-
-/**
- * Identity + config injected into every test-suite git invocation via
- * environment variables instead of `git config --local`.
- *
- * Why env, not file: ASRT's macOS sandbox profile applies a mandatory
- * `**\/.git/config` write deny to every confined process. Writing
- * `<tmprepo>/.git/config` therefore fails with `Operation not permitted`
- * whenever the test suite runs inside `evolving run` (where `bun test`
- * is the configured baseline command). `GIT_AUTHOR_*` / `GIT_COMMITTER_*`
- * provide identity without touching any config file; `GIT_CONFIG_COUNT`
- * + `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` inject in-memory config
- * entries that override the user's global `commit.gpgsign` (so test
- * commits don't try to invoke gpg on hosts that opt into signing).
- */
-const INJECTED_GIT_ENV = {
-  GIT_AUTHOR_NAME: "Evolving Test",
-  GIT_AUTHOR_EMAIL: "test@evolving.local",
-  GIT_COMMITTER_NAME: "Evolving Test",
-  GIT_COMMITTER_EMAIL: "test@evolving.local",
-  GIT_CONFIG_COUNT: "1",
-  GIT_CONFIG_KEY_0: "commit.gpgsign",
-  GIT_CONFIG_VALUE_0: "false",
-} as const;
 
 export function sanitizedGitEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
