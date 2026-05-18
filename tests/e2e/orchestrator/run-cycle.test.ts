@@ -174,24 +174,45 @@ async function withCycleRepo(setup: RepoSetup, fn: (cwd: string) => Promise<void
     // and `<userGit>/refs/heads/evolving/<runId>` as RW carve-outs out of an
     // otherwise read-only `.git`. In production those paths are created by
     // `git worktree add`; here cwd is a plain `git init` repo, so we
-    // pre-create the skeleton bwrap needs as bind-mount targets — without
-    // it, bwrap fails with `Can't mkdir … : Read-only file system` on the
-    // first cycle's bwrap setup. Cover the cycle-numbers all tests use
-    // (1 single-cycle, 1–3 multi-cycle).
+    // pre-create the skeleton bwrap binds into. Cover the cycle numbers
+    // all tests use (1 single-cycle, 1–3 multi-cycle).
+    //
+    // The `gitdir` and `commondir` pointer files MUST be non-empty.
+    // Linux git's housekeeping (auto-triggered between cycles via the
+    // orchestrator's `git rev-parse` and `git diff` calls) treats a
+    // worktree with empty pointer files as broken and prunes the whole
+    // `<runId>/` directory. After the prune, bwrap's setup for the next
+    // sandbox spawn hits `Can't mkdir … .git/worktrees: Read-only file
+    // system` and the cycle crashes at the baseline phase. macOS git
+    // does not prune as aggressively, which is why this only manifested
+    // on the Linux CI runner.
+    //
+    // We write byte content that resembles what `git worktree add`
+    // produces. The `gitdir` target does not have to exist on disk —
+    // current Linux git only checks that the pointer is non-empty
+    // before granting the worktree a stay of execution. If a future
+    // git release starts validating the target's existence, we'll need
+    // to materialize a `worktree-cycle-N/` directory too.
     for (const n of [1, 2, 3]) {
       const wt = join(cwd, ".git", "worktrees", `cycle-${n}`);
       mkdirSync(wt, { recursive: true });
+      // Non-empty pointer files keep git's prune sweep at bay.
+      // `commondir = ../..` resolves from `<cwd>/.git/worktrees/cycle-N/`
+      // to `<cwd>/.git/`.
+      writeFileSync(join(wt, "gitdir"), `${join(cwd, `worktree-cycle-${n}`, ".git")}\n`);
+      writeFileSync(join(wt, "commondir"), "../..\n");
+      writeFileSync(join(wt, "config.worktree"), "");
+      writeFileSync(join(wt, "HEAD"), "ref: refs/heads/main\n");
+      // The remaining files only need to exist as bind targets; bwrap
+      // doesn't care about contents and the sandboxed test command
+      // never reads them.
       for (const f of [
-        "HEAD",
         "index",
         "ORIG_HEAD",
         "FETCH_HEAD",
         "MERGE_HEAD",
         "MERGE_MSG",
         "COMMIT_EDITMSG",
-        "config.worktree",
-        "commondir",
-        "gitdir",
       ]) {
         writeFileSync(join(wt, f), "");
       }
