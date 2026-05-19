@@ -343,6 +343,18 @@ export async function runCommand(
     signal: runAbort.signal,
   });
   if (!preflight.ok) {
+    if ("aborted" in preflight && preflight.aborted) {
+      // User Ctrl+C during preflight — don't surface as a misleading
+      // "test command failed" since no test actually failed. The lock
+      // and signal handlers still need to be cleaned up before we exit.
+      await releaseLock(layout.lockPath);
+      removeSignals();
+      return {
+        kind: "stopped",
+        reason: "baseline preflight cancelled by user",
+        cyclesRan: 0,
+      };
+    }
     const reason =
       `baseline preflight: \`${config.testing.command}\` failed ` +
       `(${preflight.passed} pass / ${preflight.failed} fail) — ` +

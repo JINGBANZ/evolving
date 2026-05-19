@@ -1104,6 +1104,7 @@ const passingTestSpawn: SandboxedSpawnResult = {
   exitCode: 0,
   violations: { violations: [] } as unknown as SandboxedSpawnResult["violations"],
   timedOut: false,
+  aborted: false,
 };
 
 describe("runCycle — preflight phase (Task 27)", () => {
@@ -1244,6 +1245,7 @@ describe("runCycle — setup phase (Task 27)", () => {
             exitCode: 0,
             violations: { violations: [] } as unknown as SandboxedSpawnResult["violations"],
             timedOut: false,
+            aborted: false,
           },
         },
         { match: () => true, result: passingTestSpawn },
@@ -1306,6 +1308,7 @@ describe("runCycle — setup phase (Task 27)", () => {
             exitCode: 0,
             violations: { violations: [] } as unknown as SandboxedSpawnResult["violations"],
             timedOut: false,
+            aborted: false,
           },
         },
         { match: () => true, result: passingTestSpawn },
@@ -1396,6 +1399,7 @@ describe("runCycle — setup phase (Task 27)", () => {
             exitCode: 127,
             violations: { violations: [] } as unknown as SandboxedSpawnResult["violations"],
             timedOut: false,
+            aborted: false,
           },
         },
       ]);
@@ -1446,6 +1450,7 @@ describe("runCycle — setup phase (Task 27)", () => {
             exitCode: null,
             violations: { violations: [] } as unknown as SandboxedSpawnResult["violations"],
             timedOut: true,
+            aborted: false,
           },
         },
       ]);
@@ -1515,6 +1520,7 @@ describe("runCycle — setup phase (Task 27)", () => {
             exitCode: 0,
             violations: { violations: [] } as unknown as SandboxedSpawnResult["violations"],
             timedOut: false,
+            aborted: false,
           },
         },
         { match: () => true, result: passingTestSpawn },
@@ -1664,6 +1670,89 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCycle — abort short-circuit", ()
         expect(result.tokens.scout).toBe(5);
         expect(result.tokens.worker).toBe(0);
         expect(result.tokens.gatekeeper).toBe(0);
+      }
+    });
+  });
+
+  test("setup-phase sandbox abort surfaces as interrupted, not a setup-timeout crash", async () => {
+    // Regression: previously, a sandbox.spawn returning `timedOut: true`
+    // (pre-aborted external signal or mid-flight chained abort) caused
+    // run-cycle to throw "setup command timed out after Nms" and record a
+    // `phase: setup` crash for what was actually a user Ctrl+C. The fix
+    // splits the spawn result's `aborted` flag from `timedOut` and routes
+    // the abort path to `interruptedEntryOf` instead.
+    await withWorktreeSetup("abort-setup", async ({ worktreeRoot, runDir }) => {
+      const stamp = join(runDir, "last-install");
+      writeFileSync(join(worktreeRoot, "package.json"), '{"name":"x"}');
+      const { sandbox } = scriptedSandbox([
+        {
+          match: (o) => o.command.includes("install"),
+          result: {
+            stdout: "",
+            stderr: "",
+            exitCode: null,
+            violations: { violations: [] } as unknown as SandboxedSpawnResult["violations"],
+            timedOut: false,
+            aborted: true,
+          },
+        },
+        { match: () => true, result: passingTestSpawn },
+      ]);
+      const { runtime } = fakeRuntime([ok("scout", idleScout)]);
+      const config: Partial<Config> = {
+        setup: {
+          command: "npm install",
+          markerFile: "package.json",
+          installedSentinel: "node_modules", // missing → setup must run
+        },
+      };
+      const result = await runCycle({
+        ...baseDeps(worktreeRoot, runtime, config),
+        runId: "abort-setup",
+        worktreeRoot,
+        sandbox,
+        lastInstallStamp: stamp,
+      });
+      expect(result.status).toBe("idle");
+      if (result.status === "idle") {
+        expect(result.learnings).toContain("interrupted");
+      }
+    });
+  });
+
+  test("baseline-tests sandbox abort surfaces as interrupted, not a baseline crash", async () => {
+    // Mirror of the setup-abort regression: a Ctrl+C during baseline tests
+    // would previously land as a `phase: baseline` crash with a misleading
+    // "timed out" error. The fix routes the abort flag through `runTests`
+    // back to the orchestrator's interrupted short-circuit.
+    await withWorktreeSetup("abort-baseline", async ({ worktreeRoot }) => {
+      const { sandbox } = scriptedSandbox([
+        {
+          match: () => true,
+          result: {
+            stdout: "",
+            stderr: "",
+            exitCode: null,
+            violations: { violations: [] } as unknown as SandboxedSpawnResult["violations"],
+            timedOut: false,
+            aborted: true,
+          },
+        },
+      ]);
+      const runtime: AgentRuntime = {
+        async run() {
+          throw new Error("agent must not run when baseline tests abort");
+        },
+      };
+      const result = await runCycle({
+        ...baseDeps(worktreeRoot, runtime),
+        runId: "abort-baseline",
+        worktreeRoot,
+        sandbox,
+      });
+      expect(result.status).toBe("idle");
+      if (result.status === "idle") {
+        expect(result.learnings).toContain("interrupted");
       }
     });
   });

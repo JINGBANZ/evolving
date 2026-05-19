@@ -326,6 +326,20 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
         timeoutMs: SETUP_TIMEOUT_MS,
         signal: deps.signal,
       });
+      // Caller-driven abort short-circuits before the timeout / non-zero
+      // diagnostics so a user Ctrl+C in the middle of `setup.command`
+      // surfaces as an interrupted cycle, not a misleading "setup timed
+      // out after 900000ms" crash.
+      if (r.aborted) {
+        return interruptedEntryOf(
+          deps,
+          "scout",
+          startedAt,
+          tokenTotals,
+          baselineSnap,
+          finalizeViolations(),
+        );
+      }
       if (r.timedOut) {
         throw new Error(`setup command timed out after ${SETUP_TIMEOUT_MS}ms`);
       }
@@ -346,6 +360,19 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       sandbox,
       signal: deps.signal,
     });
+    // Treat a sandbox-aborted baseline as user-cancellation, not a runtime
+    // crash. Otherwise a Ctrl+C during baseline tests would surface as
+    // `phase: "baseline"` + a misleading "timed out" error string.
+    if (baseline.aborted) {
+      return interruptedEntryOf(
+        deps,
+        "scout",
+        startedAt,
+        tokenTotals,
+        undefined,
+        finalizeViolations(),
+      );
+    }
     baselineSnap = toSnapshot(baseline);
     if (!baseline.success) {
       return crashEntry(
@@ -499,6 +526,18 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       sandbox,
       signal: deps.signal,
     });
+    // Aborted post-work tests: same handling as the baseline path — surface
+    // as interrupted so the cycle isn't misclassified as a runtime crash.
+    if (postWork.aborted) {
+      return interruptedEntryOf(
+        deps,
+        "worker",
+        startedAt,
+        tokenTotals,
+        baselineSnap,
+        finalizeViolations(),
+      );
+    }
     postWorkSnap = toSnapshot(postWork);
     const postWorkMetrics = await runMetrics({
       cwd: deps.cwd,

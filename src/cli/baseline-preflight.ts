@@ -36,8 +36,10 @@ export interface BaselinePreflightOptions {
 
 export type BaselinePreflightResult =
   | { ok: true; passed: number; failed: number; coverage: number }
+  | { ok: false; aborted: true }
   | {
       ok: false;
+      aborted?: false;
       passed: number;
       failed: number;
       coverage: number;
@@ -59,6 +61,9 @@ export async function runBaselinePreflight(
     timeoutMs: opts.timeoutMs,
     signal: opts.signal,
   });
+  if (result.aborted) {
+    return { ok: false, aborted: true };
+  }
   if (result.success) {
     return {
       ok: true,

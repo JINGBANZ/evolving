@@ -50,6 +50,7 @@ function noopSandbox(): SandboxManager {
         // biome-ignore lint/suspicious/noExplicitAny: tests don't exercise the violations store
         violations: {} as any,
         timedOut: false,
+        aborted: false,
       };
     },
     // biome-ignore lint/suspicious/noExplicitAny: tests don't exercise the violations store
@@ -93,6 +94,7 @@ describe("buildToolset", () => {
           // biome-ignore lint/suspicious/noExplicitAny: tests don't exercise the violations store
           violations: {} as any,
           timedOut: false,
+          aborted: false,
         };
       },
       // biome-ignore lint/suspicious/noExplicitAny: tests don't exercise the violations store
@@ -131,6 +133,7 @@ describe("buildToolset", () => {
           // biome-ignore lint/suspicious/noExplicitAny: tests don't exercise the violations store
           violations: {} as any,
           timedOut: false,
+          aborted: false,
         };
       },
       // biome-ignore lint/suspicious/noExplicitAny: tests don't exercise the violations store

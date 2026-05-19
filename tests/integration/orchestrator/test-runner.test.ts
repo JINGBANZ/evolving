@@ -24,6 +24,7 @@ function makeMockSandbox(opts: MockOpts = {}): MockSandbox {
     stderr: "",
     exitCode: 0,
     timedOut: false,
+    aborted: false,
     violations,
   };
   return {

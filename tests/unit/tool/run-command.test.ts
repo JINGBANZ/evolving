@@ -53,6 +53,7 @@ describe("createRunCommand", () => {
       stderr: "",
       exitCode: 0,
       timedOut: false,
+      aborted: false,
       // biome-ignore lint/suspicious/noExplicitAny: test stub
       violations: emptyViolations as any,
     }));
@@ -78,6 +79,7 @@ describe("createRunCommand", () => {
       stderr: "",
       exitCode: 0,
       timedOut: false,
+      aborted: false,
       // biome-ignore lint/suspicious/noExplicitAny: test stub
       violations: emptyViolations as any,
     }));
@@ -92,6 +94,7 @@ describe("createRunCommand", () => {
       stderr: "ERR",
       exitCode: 0,
       timedOut: false,
+      aborted: false,
       // biome-ignore lint/suspicious/noExplicitAny: test stub
       violations: emptyViolations as any,
     }));
@@ -107,6 +110,7 @@ describe("createRunCommand", () => {
       stderr: "",
       exitCode: 0,
       timedOut: false,
+      aborted: false,
       // biome-ignore lint/suspicious/noExplicitAny: test stub
       violations: emptyViolations as any,
     }));
@@ -122,6 +126,7 @@ describe("createRunCommand", () => {
       stderr: "fail",
       exitCode: 2,
       timedOut: false,
+      aborted: false,
       // biome-ignore lint/suspicious/noExplicitAny: test stub
       violations: emptyViolations as any,
     }));
@@ -139,6 +144,7 @@ describe("createRunCommand", () => {
       stderr: "",
       exitCode: null,
       timedOut: true,
+      aborted: false,
       // biome-ignore lint/suspicious/noExplicitAny: test stub
       violations: emptyViolations as any,
     }));
@@ -154,6 +160,7 @@ describe("createRunCommand", () => {
       stderr: "",
       exitCode: 0,
       timedOut: false,
+      aborted: false,
       // biome-ignore lint/suspicious/noExplicitAny: test stub
       violations: emptyViolations as any,
     }));
@@ -169,6 +176,7 @@ describe("createRunCommand", () => {
       stderr: "",
       exitCode: 0,
       timedOut: false,
+      aborted: false,
       // biome-ignore lint/suspicious/noExplicitAny: test stub
       violations: emptyViolations as any,
     }));

@@ -399,7 +399,11 @@ describe("createSandboxManager", () => {
       platform: "linux",
     });
     const r = await mgr.spawn({ command: "sleep 60", cwd: "/work", timeoutMs: 10 });
+    // Wall-clock timeout: `timedOut: true` (runtime crash) and `aborted: false`
+    // — the discriminator the orchestrator uses to decide whether to record
+    // a `phase: setup` crash vs short-circuit to interrupted.
     expect(r.timedOut).toBe(true);
+    expect(r.aborted).toBe(false);
     expect(r.stdout).toBe("");
     expect(r.stderr).toBe("");
     expect(r.exitCode).toBe(null);
@@ -450,9 +454,12 @@ describe("createSandboxManager", () => {
     external.abort();
     const r = await promise;
     expect(childSawAbort).toBe(true);
-    // Externally-cancelled returns the same shape as the wall-clock timeout
-    // path — see SandboxedSpawnOpts.signal docstring.
-    expect(r.timedOut).toBe(true);
+    // Externally-cancelled is distinguishable from wall-clock timeout via
+    // the `aborted` flag; orchestrator callers (run-cycle setup / baseline
+    // / post-work / metrics) treat the two differently — abort is the
+    // user's intent, timeout is a runtime crash.
+    expect(r.aborted).toBe(true);
+    expect(r.timedOut).toBe(false);
     expect(r.stdout).toBe("");
     expect(r.stderr).toBe("");
     expect(r.exitCode).toBe(null);
@@ -484,7 +491,10 @@ describe("createSandboxManager", () => {
       timeoutMs: 1000,
       signal: external,
     });
-    expect(r.timedOut).toBe(true);
+    // Pre-aborted signal: `aborted: true` (caller intent) NOT `timedOut: true`
+    // (wall-clock crash) so orchestrator callers can short-circuit cleanly.
+    expect(r.aborted).toBe(true);
+    expect(r.timedOut).toBe(false);
     expect(r.stdout).toBe("");
     expect(r.stderr).toBe("");
     expect(r.exitCode).toBe(null);

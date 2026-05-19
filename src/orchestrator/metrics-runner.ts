@@ -93,6 +93,15 @@ export async function runMetrics(opts: RunMetricsOptions): Promise<MetricSnapsho
       emit(onResult, { name, value: null, reason: "skipped" });
       continue;
     }
+    // Short-circuit when the caller's signal already fired — no point
+    // dispatching the remaining metrics through the sandbox's pre-aborted
+    // path one by one. The orchestrator's own abort short-circuit will
+    // unwind the cycle once metrics return.
+    if (signal?.aborted) {
+      out[name] = null;
+      emit(onResult, { name, value: null, reason: "skipped" });
+      continue;
+    }
     const result = await runOne(entry, cwd, sandbox, timeoutMs, signal);
     out[name] = result.value;
     emit(onResult, { name, ...result });
@@ -136,6 +145,9 @@ async function runOne(
   // `SandboxedSpawnResult` contract, `exitCode === null` only occurs when
   // `timedOut === true`, so the timeout check below covers that case.
   const r = await sandbox.spawn({ command: entry.command, cwd, timeoutMs, signal });
+  // Caller-driven abort short-circuits to "skipped" — a user Ctrl+C in the
+  // middle of a metric command is not a misconfiguration to surface.
+  if (r.aborted) return { value: null, reason: "skipped" };
   if (r.timedOut) return { value: null, reason: "timeout" };
   if (r.exitCode !== 0) return { value: null, reason: "non-zero-exit" };
 
