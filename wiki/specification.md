@@ -116,23 +116,45 @@ The Retrospector is forbidden from writing to `.evolving/prompts/`. The markdown
 
 ```typescript
 interface AgentRuntime {
-  run(opts: {
-    systemPrompt: string
-    input: string
-    role: "scout" | "worker" | "gatekeeper" | "retrospector"
-    timeoutMs: number
-    workingDir: string
-  }): Promise<AgentResult>
+  run(opts: AgentRunOptions): Promise<AgentResult>
+}
+
+interface AgentRunOptions {
+  systemPrompt: string
+  input: string
+  role: "scout" | "worker" | "gatekeeper" | "retrospector"
+  timeoutMs: number
+  workingDir: string
+  /**
+   * Optional caller-owned AbortSignal. When provided, the adapter chains it
+   * to its own internal AbortController so the spawned child (or in-process
+   * SDK call) is killed promptly when the signal fires. A run cancelled this
+   * way returns `status: "aborted"`. Adapters also short-circuit before
+   * spawning when the signal is already aborted on entry.
+   */
+  signal?: AbortSignal
+  // Additional fields (logPath, onActivity, role) are adapter-specific;
+  // see runtime.md for each backend's wire shape.
 }
 
 interface AgentResult {
   output: string
   tokensUsed: number
   durationMs: number
-  status: "ok" | "stalled" | "timeout" | "error"
-  // stalled: runtime detected event-stream inactivity past its threshold and aborted.
-  //          Distinct from timeout: stall = "agent stopped emitting events";
-  //          timeout = "wall-clock budget elapsed regardless of activity."
+  /**
+   * - `ok`      — the agent produced a structured result.
+   * - `stalled` — the runtime detected event-stream inactivity past its
+   *               threshold and aborted. Distinct from `timeout`: stall =
+   *               "agent stopped emitting events"; timeout = "wall-clock
+   *               budget elapsed regardless of activity." Currently produced
+   *               by the `claude-cli` backend only.
+   * - `timeout` — the wall-clock budget timer fired.
+   * - `error`   — anything else (SDK error, non-stop finishReason, etc.).
+   * - `aborted` — the caller-supplied `signal` fired; the child was killed
+   *               and no result is available. Distinct from `stalled` /
+   *               `timeout`, which are owned by the adapter's internal timers.
+   */
+  status: "ok" | "stalled" | "timeout" | "error" | "aborted"
 }
 ```
 
@@ -143,6 +165,43 @@ Three backends ship; the user picks via `runtime.backend` in `evolving.config.js
 - **`claude-cli`** — shells out to the `claude` CLI as a fresh subprocess per phase. Uses the existing Claude subscription; no API key required.
 - **`ai-sdk`** — bring-your-own-API-key. Calls AI SDK v6's `generateText` in-process against a provider-native package (e.g. `@ai-sdk/deepseek`). Takes `model: "<provider>/<model>"` (e.g. `"deepseek/deepseek-v4"`); the runtime resolves the prefix to a wired provider and reads the provider's own key from the environment (`DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, etc.). `evolving init` captures the key at setup time and writes it to `<repo>/.env` (gitignored).
 - **`codex`** — drives the OpenAI Codex CLI as a fresh subprocess per phase via `codex exec --json`. Codex brings its own tool palette (shell + edit) and OS-level sandbox (Seatbelt on macOS, Landlock on Linux); the adapter sets `--sandbox=read-only` for Scout/Gatekeeper/Retrospector and `--sandbox=workspace-write` for Worker. The adapter assumes the user has already configured codex (e.g. via `codex login`); evolving does not capture or persist credentials. Per [ADR 018](./decisions/018-adapters-bring-their-own-tools.md).
+
+### Orchestrator-side wrapper (`runAgent`)
+
+The orchestrator does not call `AgentRuntime.run` directly. It calls `runAgent` (implemented in `src/agent-runtime/run-agent.ts`), which adds schema validation, one-shot retry, and system-prompt assembly. `runAgent` returns a discriminated `RunAgentResult`:
+
+```typescript
+type RunAgentResult<TOutput> =
+  | { kind: "ok"; output: TOutput; rawOutput: string; tokensUsed: number; durationMs: number }
+  | { kind: "schema-failed"; rawOutput: string; zodError: string; tokensUsed: number; durationMs: number }
+  | { kind: "runtime-failed"; rawOutput: string; runtimeStatus: "stalled" | "timeout" | "error";
+      tokensUsed: number; durationMs: number; previousSchemaError?: string }
+  | { kind: "aborted"; rawOutput: string; tokensUsed: number; durationMs: number }
+  // `aborted` — the caller-supplied signal fired during the run (first call or retry).
+  // Distinct from `runtime-failed`: abort is "user requested stop", not a transient
+  // failure worth surfacing as a crash. The cycle does NOT retry an aborted run.
+```
+
+`runAgent` is called through a `RunAgentBase` context object shared by all four role helpers (`runScout`, `runWorker`, `runGatekeeper`, `runRetrospector`). Relevant fields:
+
+```typescript
+interface RunAgentBase {
+  runtime: AgentRuntime
+  config: Config
+  rolePrompts: Record<AgentRole, string>
+  toolsetPaths: ToolsetPaths
+  workingDir: string
+  preamble: PreambleContext
+  /**
+   * Optional caller-owned AbortSignal. Forwarded verbatim into every
+   * `runtime.run(...)` call (first attempt + schema-retry). When the signal
+   * fires, the adapter returns `status: "aborted"` and `runAgent` surfaces
+   * it as `{ kind: "aborted" }` — no retry, no remapping to error.
+   */
+  signal?: AbortSignal
+  // onActivity omitted here — see runtime.md
+}
+```
 
 See [runtime.md](./runtime.md) for the invocation shape, tool wiring, tripwires, and maintenance invariants of each backend, and [runtime-backend-survey.md](./runtime-backend-survey.md) for evaluations of additional candidate backends.
 
@@ -294,6 +353,16 @@ type CrashReason =
 
 interface IdleEntry extends CycleEntryBase {
   status: "idle"
+  // `idle` covers two distinct situations:
+  //   1. Scout returned `kind: "idle"` — nothing actionable this cycle.
+  //      The `learnings` field is the Scout's own explanation.
+  //   2. A caller-supplied AbortSignal fired mid-phase — the cycle was
+  //      interrupted before it could produce a keep/discard/crash. No commit
+  //      was made. The `learnings` field identifies the phase that was
+  //      interrupted (e.g., "cycle interrupted by caller during worker phase;
+  //      no commit produced."). See [ADR 023](./decisions/023-idle-status-for-interrupted-cycles.md)
+  //      for the rationale behind reusing `idle` rather than introducing a
+  //      new status.
 }
 
 // Produced by the orchestrator's diff classifier after the Worker phase.
@@ -328,9 +397,36 @@ type CycleEntry = KeepEntry | DiscardEntry | CrashEntry | IdleEntry
 ## 6. Orchestrator Pseudocode
 
 ```typescript
-async function runCycle(config: Config, history: CycleEntry[]): Promise<void> {
+interface CycleDeps {
+  config: Config
+  history: readonly CycleEntry[]
+  runtime: AgentRuntime
+  // ... other fields (sandbox, paths, callbacks) ...
+  /**
+   * Optional caller-owned AbortSignal. Forwarded into every agent runtime
+   * call and every `sandbox.spawn` call (runTests, runMetrics, setup).
+   * When the signal fires mid-phase, the adapter returns `status: "aborted"`,
+   * `runAgent` surfaces it as `{ kind: "aborted" }`, and the cycle
+   * short-circuits: skips remaining phases (no Gatekeeper if Worker aborted,
+   * no Worker if Scout aborted), does not commit, and returns an `IdleEntry`
+   * with a `learnings` string identifying the interrupted phase.
+   *
+   * The cycle does NOT call `gitResetTo(checkpoint)` on the abort path —
+   * that is the SIGINT handler's responsibility (see §9).
+   */
+  signal?: AbortSignal
+}
+
+async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
   let task: ScoutTaskOutput | null = null
   let phase: string = "preflight"
+
+  // Top-level pre-abort check: if the signal is already aborted before the
+  // cycle starts, return an idle entry immediately without running baseline
+  // tests or touching the sandbox.
+  if (deps.signal?.aborted) {
+    return idleEntry({ learnings: "cycle interrupted by caller before baseline; no commit produced." })
+  }
 
   try {
     // Preflight: scrub bare-repo plants before any git or spawn touches the
@@ -349,15 +445,16 @@ async function runCycle(config: Config, history: CycleEntry[]): Promise<void> {
     // (or timeout), throw → caught as a `phase: "setup"` crash.
     phase = "setup"
     if (await needsReinstall(config.setup, lastInstallStamp)) {
-      const r = await sandbox.spawn({ command: config.setup.command, cwd, timeoutMs })
+      const r = await sandbox.spawn({ command: config.setup.command, cwd, timeoutMs, signal: deps.signal })
       if (r.exitCode !== 0 || r.timedOut) throw setupError(r)
       await updateLastInstallStamp(config.setup, lastInstallStamp)
     }
 
     phase = "baseline"
-    // Run baseline tests at cycle start — shared by Scout and Gatekeeper
-    const baseline = await runTests(config.testing.command)
-    const baselineMetrics = await runMetrics(config.metrics, cycleNumber)  // ScalarStats, null entries on failure/skip
+    // Run baseline tests at cycle start — shared by Scout and Gatekeeper.
+    // `signal` is threaded so SIGINT cancels a slow test run immediately.
+    const baseline = await runTests(config.testing.command, { signal: deps.signal })
+    const baselineMetrics = await runMetrics(config.metrics, cycleNumber, { signal: deps.signal })
 
     // Check coverage — if below threshold, inject constraint into Scout prompt
     const coverageMet = baseline.coverage >= config.testing.coverageThreshold
@@ -366,32 +463,35 @@ async function runCycle(config: Config, history: CycleEntry[]): Promise<void> {
       : "Coverage is below threshold. You MUST pick a task that adds tests."
 
     phase = "scout"
-    const scoutResult: ScoutOutput = await runAgent("scout", {
-      goal: config.goal,
-      history: summarizeHistory(history),
-      baseline,
-      constraint: scoutConstraint,
-    })
+    const scoutResult = await runScout(base, { ... })
 
-    if (scoutResult.kind === "idle") {
-      appendLog({ status: "idle", learnings: scoutResult.learnings, ... })
-      return
+    // Abort short-circuit: applies after every agent phase.
+    if (scoutResult.kind === "aborted") {
+      return idleEntry({ learnings: "cycle interrupted by caller during scout phase; no commit produced." })
     }
-    task = scoutResult  // narrowed to ScoutTaskOutput
+    if (scoutResult.kind !== "ok") throw toCrashCause(scoutResult)
+    if (scoutResult.output.kind === "idle") {
+      return idleEntry({ learnings: scoutResult.output.learnings })
+    }
+    task = scoutResult.output  // narrowed to ScoutTaskOutput
 
     phase = "worker"
-    const workerOutput = await runAgent("worker", { task })
+    const workerResult = await runWorker(base, { task })
     // Worker's commit step uses a path-scoped add — `git add <task.where...>`,
     // NEVER `git add -A` / `git add .`. This keeps accidental untracked files
     // (editor scratch, `.env`, build artifacts) out of the cycle commit.
     // The Worker may touch files beyond `task.where` (subject to the tool
     // layer's cwd-scope and `.git/` checks); the Gatekeeper sees this via
     // DiffStats and weighs scope creep accordingly.
+    if (workerResult.kind === "aborted") {
+      return idleEntry({ learnings: "cycle interrupted by caller during worker phase; no commit produced." })
+    }
+    if (workerResult.kind !== "ok") throw toCrashCause(workerResult)
 
     // Orchestrator runs authoritative tests — Worker may have run tests too, but these are the official results
     phase = "test"
-    const testResults = await runTests(config.testing.command)
-    const postWorkMetrics = await runMetrics(config.metrics, cycleNumber)
+    const testResults = await runTests(config.testing.command, { signal: deps.signal })
+    const postWorkMetrics = await runMetrics(config.metrics, cycleNumber, { signal: deps.signal })
     const scalarStats = mergeMetrics(baselineMetrics, postWorkMetrics)  // ScalarStats — see §5
 
     phase = "diff-classifier"
@@ -405,43 +505,36 @@ async function runCycle(config: Config, history: CycleEntry[]): Promise<void> {
     )
 
     phase = "gatekeeper"
-    const verdict = await runAgent("gatekeeper", {
-      task,
-      diff: getDiff(checkpoint),
-      diffStats,
-      scalarStats,
-      workerNotes: workerOutput.notes,
-      testResults,
-      baseline,
-    })
+    const verdict = await runGatekeeper(base, { ... })
+    if (verdict.kind === "aborted") {
+      return idleEntry({ learnings: "cycle interrupted by caller during gatekeeper phase; no commit produced." })
+    }
+    if (verdict.kind !== "ok") throw toCrashCause(verdict)
 
-    if (verdict.status === "keep") {
-      appendLog({
-        status: "keep",
+    if (verdict.output.status === "keep") {
+      return keepEntry({
         commit: getCurrentCommitHash(),
         task: task.what,
-        description: workerOutput.notes,
+        description: workerResult.output.notes,
         diffStats,
         metrics: scalarStats,
-        learnings: verdict.learnings,
+        learnings: verdict.output.learnings,
         ...
       })
     } else {
       gitResetTo(checkpoint)
-      appendLog({
-        status: "discard",
+      return discardEntry({
         task: task.what,
-        reason: verdict.reason,
+        reason: verdict.output.reason,
         diffStats,
         metrics: scalarStats,
-        learnings: verdict.learnings,  // durable lesson from the attempt
+        learnings: verdict.output.learnings,
         ...
       })
     }
   } catch (error) {
     gitResetTo(checkpoint)
-    appendLog({
-      status: "crash",
+    return crashEntry({
       task: task?.what ?? null,
       phase,
       error: error.message,
@@ -451,6 +544,8 @@ async function runCycle(config: Config, history: CycleEntry[]): Promise<void> {
   }
 }
 ```
+
+**Abort short-circuit rule.** When `deps.signal` fires during any agent phase, `runAgent` surfaces `{ kind: "aborted" }` and `runCycle` immediately returns an `IdleEntry`. Remaining phases are skipped — if the Scout aborted, neither the Worker nor the Gatekeeper run; if the Worker aborted, the Gatekeeper does not run and no commit is made. The `learnings` string identifies the interrupted phase (e.g., `"cycle interrupted by caller during worker phase; no commit produced."`). The cycle does **not** call `gitResetTo` on the abort path; that is the SIGINT handler's responsibility (see §9).
 
 **`gitResetTo(checkpoint)` scope.** Implemented as `git reset --hard <checkpoint>` — restores all tracked files to the checkpoint state. It **must not** call `git clean -fd` or any variant that removes untracked files. Rationale: the user's own uncommitted work (editor tabs, scratch notes, local configs) lives outside evolving's tracked paths; a cycle's failure must not destroy it. Untracked Worker-created files survive a discard, but the path-scoped `git add` above keeps them out of the cycle commit. The lockfile, log, and anything under `.evolving/` that's gitignored also survives unchanged.
 
@@ -512,9 +607,39 @@ The Scout never reads the raw log file directly. The orchestrator always mediate
 
 Only one evolving process can run **per run** at a time. Different runs can run in parallel — each run lives on its own `evolving/<runId>` branch in its own worktree. See [decisions/016](./decisions/016-random-suffixed-runs.md).
 
-- On startup, the orchestrator creates the lockfile at `.evolving/runs/<runId>/lock`, containing `{ pid, startedAt, tag }` (the `tag` field is an internal payload string that carries the runId).
-- On exit (clean or crash), the lock is removed. The orchestrator registers `SIGINT` and `SIGTERM` handlers that: (1) reset git to the current cycle's checkpoint if a Worker phase is in progress, (2) remove the lock file, (3) exit cleanly.
+- On startup, the orchestrator creates the lockfile at `.evolving/runs/<runId>/lock`, containing `{ pid, startedAt, runId }`.
+- On exit (clean or crash), the lock is released in the `finally` block.
 - If a lock exists at startup: check if the PID is still alive. If yes, refuse to start that run. If the process is dead (stale lock), remove it and proceed with a warning.
+
+### Two-stage Ctrl+C (`evolving run`)
+
+`evolving run` handles SIGINT with a two-stage protocol so users can interrupt cleanly without always forcing a hard abort. See [ADR 023](./decisions/023-idle-status-for-interrupted-cycles.md) for the design rationale.
+
+**First SIGINT (graceful):**
+
+- Prints: `"received SIGINT — finishing current cycle then exiting (press Ctrl+C again to abort now)"`
+- Sets an `interrupted` flag. The in-flight cycle runs to completion on its own (keep / discard / idle / crash).
+- The loop boundary check exits naturally after the cycle finishes.
+- The worktree is **not** reset — the cycle completed legitimately.
+- The lock is released in the natural `finally` path.
+- The 8-second safety-net timer is **not** armed (the cycle is still running; a forced exit would kill it mid-flight).
+
+**Second SIGINT (hard abort):**
+
+- Prints: `"received SIGINT again — aborting now"`
+- Aborts the top-level `AbortController` (`runAbort`). The signal propagates through `CycleDeps.signal` into every agent adapter and `sandbox.spawn` call.
+- The adapter returns `status: "aborted"`; the cycle short-circuits to an `IdleEntry` per the abort short-circuit rule in §6.
+- The `finally` block runs `scrubBareRepoPlants` then `git reset --hard <currentCheckpoint>`, reverting all tracked files to the last cycle's commit. Untracked files in the worktree are **not** removed (`git clean` is never called).
+- The lock is released, signal handlers are removed.
+- An `.unref()`'d `process.exit(130)` fallback is armed with an 8-second delay (`HARD_ABORT_GRACE_MS = 8_000`). The natural unwind normally exits first; the fallback fires only if the cleanup path is wedged (e.g., a stuck adapter). Being `.unref()`'d means it does not prevent the process from exiting sooner if the event loop drains naturally.
+
+**Third+ SIGINT:** re-entrancy guard — swallowed silently. The abort controller has already fired; additional signals would only produce duplicate log lines.
+
+**SIGTERM:** always behaves as the hard path (second SIGINT). Service managers send SIGTERM as their only signal; there is no "polite" SIGTERM equivalent. SIGTERM sets both `interrupted` and `aborted`, aborts `runAbort`, and reports `{ armFallback: true }`. A subsequent SIGTERM or SIGINT is swallowed by the same re-entrancy guard as the third+ SIGINT case: `aborted` is already true, the controller has already fired.
+
+**Hard-abort reset scope:** `git reset --hard <checkpoint>` restores all tracked files. `git clean` is never called. Untracked files (editor scratch, `.env`, build artifacts, lock file, log) survive the reset unchanged.
+
+**Pre-cycle reach:** `runAbort.signal` is also threaded into `runBaselinePreflight` so a hard SIGINT (or SIGTERM) during the pre-loop baseline test invocation kills the test subprocess instead of waiting on its full timeout. No reset runs in this case — the cycle loop has not opened yet, so there is no per-cycle checkpoint to reset to.
 
 ---
 
@@ -600,7 +725,7 @@ The agent path and the orchestrator path are confined by separate sandbox layers
 | Path stays inside cwd (orchestrator path)    | ASRT                       | `runTests`, `runMetrics`, and `setup` spawn through `SandboxManager.spawn()`; bwrap (Linux) / sandbox-exec (macOS) confines writes to the worktree. [ADR 017](./decisions/017-asrt-process-sandbox.md). |
 | Process isolation (agent bash)               | Adapter sandbox            | claude-cli: Claude Code's host sandbox (Seatbelt on macOS, bubblewrap on Linux), kernel-level. codex: `--sandbox=workspace-write` (Seatbelt/Landlock), kernel-level. [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md). |
 | Process isolation (orchestrator spawns)      | ASRT                       | bwrap (Linux) / sandbox-exec (macOS) for `runTests`, `runMetrics`, and `setup`. |
-| Timeout                                      | Orchestrator               | Per-phase + whole-cycle timers; `AbortController` on the agent subprocess. |
+| Timeout / abort                              | Orchestrator               | Per-phase + whole-cycle timers; `AbortController` on the agent subprocess. `SandboxManager.spawn` accepts an optional `signal?: AbortSignal` that chains into its per-call timeout controller — an external abort kills the spawned child immediately (same result shape as a wall-clock timeout). The cycle threads its `CycleDeps.signal` through all `spawn` calls so SIGINT tears down test-runner / metrics / bash-tool subprocesses alongside the agent. |
 | Coverage threshold                           | Orchestrator               | Checks coverage, injects hard constraint into Scout prompt. |
 | Test command                                 | Orchestrator + ASRT        | Orchestrator runs authoritative tests via `SandboxManager.spawn()`; Worker may also run tests in-cycle for self-correction (confined by the adapter sandbox). |
 | Token budget                                 | Orchestrator               | Kills cycle if token ceiling exceeded. Counts uncached input + cache-creation + cache-read + output — cache-read tokens are billed less than uncached input but still consume rate-limit volume against the user's subscription. |

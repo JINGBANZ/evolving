@@ -8,9 +8,9 @@ It is a pluggable boundary. Three backends ship: `claude-cli` (drives a Claude C
 
 The authoritative type definition lives in [specification.md §2](./specification.md#2-agent-runtime-interface). In summary:
 
-- `run({ systemPrompt, input, role, timeoutMs, workingDir }) → AgentResult`
+- `run(opts: AgentRunOptions) → AgentResult`; `AgentRunOptions` includes `signal?: AbortSignal`
 - `AgentResult = { output, tokensUsed, durationMs, status }`
-- `status ∈ { "ok", "stalled", "timeout", "error" }`
+- `status ∈ { "ok", "stalled", "timeout", "error", "aborted" }` — `"aborted"` fires when the caller-supplied `signal` fires; distinct from adapter-internal `stalled` / `timeout`
 
 The orchestrator calls `run()` once per phase. It never nests runtime calls or reuses an `AgentRuntime` across phases.
 
@@ -82,6 +82,7 @@ Four mechanisms can terminate a phase:
 
 - **Per-phase wall-clock budget** — `runtime.timeBudget.<phase>` from config (see [specification.md §7](./specification.md#7-time-budget-allocation-defaults)). The runtime owns this — a `setTimeout` aborts the `AbortController` passed to `spawn`, the child is torn down, and the runtime returns `status: "timeout"`. The orchestrator translates that into a `crash` cycle with `phase: <name>` and `crashReason: timed_out`.
 - **Event-stream stall detection** — the adapter tracks the timestamp of the most recent non-empty stdout line (parsed or not) and aborts when the gap exceeds an inactivity threshold (120s, defined as `STALL_TIMEOUT_MS` in [`src/agent-runtime/adapters/claude-cli.ts`](../src/agent-runtime/adapters/claude-cli.ts); no config knob exposed). Distinct from the wall-clock budget: stall fires when the agent stops emitting *any* output (a hung inference, a stuck tool call, a gateway-side hang); wall-clock fires when the budget elapses regardless of activity. Treating unparsed lines as proof of life prevents false stalls during pure tool-use loops, whose `tool_use` / `tool_result` JSON the parser drops from the typed event stream. Returns `status: "stalled"`, surfaced as `crashReason: stalled`. A constructor-time `stallTimeoutMs` override exists for tests only.
+- **Caller-supplied `AgentRunOptions.signal`** — the adapter chains this into its race-guarded `AbortController` alongside the per-phase timer. When the signal fires (e.g., second SIGINT hard-abort from the CLI — see [specification.md §9](./specification.md#9-concurrency--locking)), the child is torn down and the adapter returns `status: "aborted"`. Pre-aborted signals short-circuit before spawning. Distinct from `timeout` / `stalled`, which are owned by the adapter's internal timers.
 - **Cumulative token cap** — `safety.maxTokensPerCycle`. Evaluated after each phase returns. If the running total exceeds the cap, the cycle resolves as `crash` with `crashReason: token_budget_exhausted`.
 - **Whole-cycle timeout** — `runtime.timeoutMinutes`. The outer cap; kills anything still running when the cycle exceeds it.
 
@@ -136,6 +137,7 @@ The adapter passes an empty `ToolSet` to `generateText`. Pending a deferred foll
 - `finishReason === "stop"` → `status: "ok"`, `output: result.text`.
 - Any other `finishReason` (`tool-calls` from step-cap exhaustion, `length` from truncated output, `error`, etc.) → `status: "error"` with `output: "agent ended with finishReason=<reason>: <text>"`. The diagnostic shape parallels the `claude-cli` backend's `errorOutputOf` so crash-learnings consumes a uniform format.
 - `abortSignal` aborted by the timeout timer → `status: "timeout"`.
+- `abortSignal` aborted by the caller-supplied `AgentRunOptions.signal` → `status: "aborted"` (distinguished from timeout at the adapter level; the race-guarded `AbortController` merges both signals).
 - `generateText` itself throwing (auth, network) → `status: "error"` with the error message as output.
 
 Stall detection is **not** implemented for this backend. AI SDK's `generateText` is a single Promise resolution with no intermediate event channel; mid-call inactivity is not observable without switching to `streamText`. A hung provider request thus surfaces as a wall-clock `timeout` rather than a `stalled` signal. If stall granularity becomes important here, the path is `generateText` → `streamText` plus a chunk-arrival timestamp — same shape as the `claude-cli` backend tracks today.
@@ -188,6 +190,7 @@ Other event types (`thread.started`, `turn.started`, `item.started` for text-sty
 - Exit `0` → `status: "ok"`, `output: <final agent_message text>`.
 - Non-zero exit → `status: "error"`, `output: codex exec exited <code>: <error events; or "no error event"> [stderr: <last 3 lines>]`.
 - Timeout (`AbortController` fires) → `status: "timeout"`.
+- Caller-supplied `AgentRunOptions.signal` fired → `status: "aborted"` (chain into the adapter's internal controller; pre-aborted signals short-circuit before spawn).
 - Synchronous spawn throw or child `'error'` event → `status: "error"`.
 
 ### Authentication
