@@ -19,7 +19,7 @@
  * without `runAgent`), the safer `read-only` default applies.
  */
 
-import { type ChildProcess, spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { errorMessage } from "../../tool/error-message.js";
 import type {
   AgentActivityEvent,
@@ -30,17 +30,9 @@ import type {
 } from "../types.js";
 import { isRecord } from "./is-record.js";
 import { numberOr } from "./number-or.js";
+import { defaultSpawn, type SpawnFn } from "./spawn.js";
 
-/**
- * Injectable seam — defaults to `node:child_process`'s `spawn`. Tests
- * substitute a fake that yields a synthetic JSONL event stream so the
- * adapter can be exercised without a real `codex` binary on PATH.
- */
-export type SpawnFn = (
-  command: string,
-  args: readonly string[],
-  options: { cwd: string; signal?: AbortSignal },
-) => ChildProcess;
+export type { SpawnFn };
 
 export interface CodexRuntimeOptions {
   /** Codex model id (e.g. `"gpt-5-codex"`, `"gpt-5.4"`). */
@@ -59,9 +51,6 @@ export function createCodexRuntime(opts: CodexRuntimeOptions): AgentRuntime {
   const binary = opts.binary ?? "codex";
   return { run: (run) => runOnceCodex(spawnFn, binary, opts.model, run) };
 }
-
-const defaultSpawn: SpawnFn = (command, args, options) =>
-  spawn(command, [...args], { cwd: options.cwd, signal: options.signal });
 
 async function runOnceCodex(
   spawnFn: SpawnFn,

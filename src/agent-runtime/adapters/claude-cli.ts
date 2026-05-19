@@ -19,7 +19,7 @@
  * kinds `parseClaudeStreamLine` drops — do not trip a false stall.
  */
 
-import { type ChildProcess, spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { errorMessage } from "../../tool/error-message.js";
 import type { AgentActivityEvent, AgentResult, AgentRunOptions, AgentRuntime } from "../types.js";
 import { buildClaudeSettings } from "./claude-settings.js";
@@ -28,6 +28,9 @@ import {
   extractFinalResult,
   parseClaudeStreamLine,
 } from "./claude-stream.js";
+import { defaultSpawn, type SpawnFn } from "./spawn.js";
+
+export type { SpawnFn };
 
 /**
  * Default event-stream inactivity threshold for stall detection. Two
@@ -36,17 +39,6 @@ import {
  * (e.g. a project test suite spinning up) does not trip a false alarm.
  */
 const STALL_TIMEOUT_MS = 120_000;
-
-/**
- * Injectable seam — defaults to `node:child_process`'s `spawn`. Tests
- * substitute a fake that emits a synthetic stream-json event stream so
- * the adapter can be exercised without a real `claude` binary on PATH.
- */
-export type SpawnFn = (
-  command: string,
-  args: readonly string[],
-  options: { cwd: string; signal?: AbortSignal },
-) => ChildProcess;
 
 export interface ClaudeCliRuntimeOptions {
   /** Override the spawn function for tests. */
@@ -87,9 +79,6 @@ export function createClaudeCliRuntime(opts: ClaudeCliRuntimeOptions): AgentRunt
       }),
   };
 }
-
-const defaultSpawn: SpawnFn = (command, args, options) =>
-  spawn(command, [...args], { cwd: options.cwd, signal: options.signal });
 
 interface RunCtx {
   spawnFn: SpawnFn;
