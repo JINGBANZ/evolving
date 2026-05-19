@@ -93,6 +93,11 @@ describe("default prompts", () => {
     expect(p).toMatch(/no invented facts|do not invent/i);
     // Title length cap is mentioned so the agent doesn't blow past schema.
     expect(p).toContain("140");
+    // Anti-secret-leak instruction (the body is posted publicly).
+    expect(p).toMatch(/no secrets/i);
+    expect(p).toContain(".env");
+    expect(p).toContain(".git/credentials");
+    expect(p).toMatch(/mention only the file path|never the contents/i);
     // No stale Markdown placeholders.
     expect(p).not.toContain("TODO");
     expect(p).not.toContain("FIXME");

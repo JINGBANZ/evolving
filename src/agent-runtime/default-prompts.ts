@@ -255,6 +255,7 @@ Return a JSON object \`{ "title": "...", "body": "..." }\`:
 - **No filler.** Skip "this PR aims to…" prefaces; reviewers want substance per line.
 - **No emojis** unless a commit message already uses them.
 - **Don't restate the diff verbatim.** Summarize at the level of intent; the diff is right there in the PR.
+- **No secrets.** Do not include secrets, credentials, API keys, tokens, private keys, or file contents from \`.env\`, \`.env.*\`, \`.git/config\`, \`.git/credentials\`, \`secrets/\`, \`.aws/\`, \`.ssh/\`, or any \`*.pem\` / \`*.key\` files in the PR body. The body is posted publicly. If you happen to see any such material in a file you read, mention only the file path — never the contents.
 
 ## Output
 

@@ -980,3 +980,5 @@ evolving pr [--run <id>] [--label <name>] [--base <branch>] [--dry-run]
 14. Print the PR URL to stdout. Exit `ok`.
 
 **Exit kinds:** `ok` · `ok-dry-run` · `run-not-found` · `run-ambiguous` · `config-error` · `no-commits` · `gh-missing` · `push-failed` · `gh-failed` · `agent-failed` · `aborted`.
+
+**Security.** The pr-writer agent runs read-only against the worktree (same scope as the Scout / Gatekeeper) and its body is forwarded verbatim to `gh pr create`, which posts it publicly. The role's sandbox layers two complementary denies — `sandbox.filesystem.denyRead` (kernel-level) and `permissions.deny: ["Read(<glob>)"]` (Claude Code permission gate) — over the worktree's `.env` / `.env.*`, `*.pem`, `*.key`, `.git/config`, `.git/credentials`, `secrets/`, `.aws/`, and `.ssh/` paths so credential material cannot be surfaced into the agent's context. The default `pr-writer.md` prompt also instructs the agent never to embed file contents from those paths in the body. Users posting against a public repo should still review the drafted body before submitting; `--dry-run` prints the draft without pushing or invoking `gh`.
