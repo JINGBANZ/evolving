@@ -85,7 +85,15 @@ export interface SandboxFactoryArgs {
 }
 
 export interface SignalHandlers {
-  onSignal: (signal: NodeJS.Signals) => Promise<void>;
+  /**
+   * Returns `{ armFallback: true }` when the signal triggered the hard-abort
+   * path (a wedged child might hold the loop open past natural exit, so
+   * `makeProcessSignalHandler` arms an 8-second `process.exit(130)` safety
+   * net). Returns `{ armFallback: false }` for the graceful first SIGINT and
+   * for re-entrant calls — the loop boundary will exit naturally and a
+   * fallback timer would otherwise force-exit mid-cycle.
+   */
+  onSignal: (signal: NodeJS.Signals) => Promise<{ armFallback: boolean }>;
 }
 
 export type RunCommandExit =
@@ -233,33 +241,62 @@ export async function runCommand(
   }
   if (acquireResult.warningOnStale) io.print(acquireResult.warningOnStale);
 
-  // Signal handlers — capture the current cycle's checkpoint so SIGINT can
-  // reset to it. The closure reads `currentCheckpoint` by reference; we
-  // initialize it *before* the loop opens and refresh it at the top of
-  // every iteration so a signal fired during `loadHistory` (between
-  // iterations) still has a valid hash to reset to.
+  // Signal handlers — capture the current cycle's checkpoint so a *hard*
+  // SIGINT (or any SIGTERM) can reset to it. The closure reads
+  // `currentCheckpoint` by reference; we initialize it *before* the loop
+  // opens and refresh it at the top of every iteration so a signal fired
+  // during `loadHistory` (between iterations) still has a valid hash to
+  // reset to.
+  //
+  // Two-stage Ctrl+C:
+  //   - First SIGINT  → graceful: set `interrupted`, let the in-flight
+  //                     cycle complete naturally, exit at the loop boundary.
+  //   - Second SIGINT → hard: also abort `runAbort` so the adapter tears
+  //                     down its child; the cycle short-circuits to an
+  //                     idle entry (per M1.2) and the `finally` block
+  //                     resets the worktree to `currentCheckpoint`.
+  //   - SIGTERM       → always hard (service managers have no "polite"
+  //                     gesture; treat the first as the last word).
+  //   - Third+ SIGINT → re-entrancy guard; ignored.
   await scrubBareRepoPlants(layout.worktreeRoot, layout.runId);
   let currentCheckpoint = await getCurrentCommitHash(cycleCwd);
+  const runAbort = new AbortController();
   let interrupted = false;
-  let signalFiring = false;
+  let aborted = false;
   const installSignals = io.installSignalHandlers ?? defaultInstallSignalHandlers;
   const removeSignals = installSignals({
     async onSignal(signal) {
-      // Re-entrancy guard: an impatient second Ctrl-C would otherwise race
-      // a second `git reset --hard` against the first, mid-flight.
-      if (signalFiring) return;
-      signalFiring = true;
-      interrupted = true;
-      io.print(`received ${signal}; resetting and releasing lock`);
-      try {
-        // Scrub before the reset — a plant dropped during the active phase
-        // would otherwise be reinterpreted by `git reset --hard`.
-        await scrubBareRepoPlants(layout.worktreeRoot, layout.runId);
-        await resetToCommit(cycleCwd, currentCheckpoint);
-      } catch (err) {
-        io.print(`reset failed: ${(err as Error).message}`);
+      if (signal === "SIGTERM") {
+        if (aborted) return { armFallback: false };
+        interrupted = true;
+        aborted = true;
+        io.print("received SIGTERM — aborting");
+        runAbort.abort();
+        return { armFallback: true };
       }
-      await releaseLock(layout.lockPath);
+      // SIGINT path.
+      if (!interrupted) {
+        interrupted = true;
+        io.print(
+          "received SIGINT — finishing current cycle then exiting (press Ctrl+C again to abort now)",
+        );
+        // Do NOT abort runAbort: the in-flight cycle should run to
+        // completion on its own (keep / discard / idle / crash) and the
+        // `while (!interrupted)` boundary check will exit the loop. The
+        // fallback timer must NOT arm here — otherwise an 8-second
+        // grace-period would force-exit a cycle still legitimately running.
+        return { armFallback: false };
+      }
+      if (!aborted) {
+        aborted = true;
+        io.print("received SIGINT again — aborting now");
+        runAbort.abort();
+        return { armFallback: true };
+      }
+      // Third+ SIGINT: re-entrancy guard. `aborted` is already true; the
+      // abort controller has already fired. Swallow silently so an
+      // impatient user mashing Ctrl-C doesn't double-log "aborting now."
+      return { armFallback: false };
     },
   });
 
@@ -302,6 +339,7 @@ export async function runCommand(
     cwd: cycleCwd,
     command: config.testing.command,
     sandbox,
+    signal: runAbort.signal,
   });
   if (!preflight.ok) {
     const reason =
@@ -357,6 +395,7 @@ export async function runCommand(
         worktreeRoot: layout.worktreeRoot,
         lastInstallStamp: layout.lastInstall,
         violationsDir: layout.violationsDir,
+        signal: runAbort.signal,
         onMetricResult: (phase, event) => {
           // Skip the success and the skipped-by-sampling cases — both are
           // expected. Surface anything that signals a misconfigured metric so
@@ -408,10 +447,27 @@ export async function runCommand(
     }
     if (exit.kind === "ok") exit = { kind: "ok", cyclesRan };
   } finally {
-    // Order matters: release the lock BEFORE removing the signal handlers.
-    // If a SIGINT fires in the gap between `removeSignals()` and the OS
-    // delivering the default exit, no handler runs and the lock stays
-    // behind. Releasing first means the lock is gone in either case.
+    // Order matters:
+    //   1. Scrub + reset (hard-abort only). The graceful path lets the
+    //      cycle's own commit/discard run to completion, so no reset is
+    //      needed — and forcibly resetting would clobber a `keep` that
+    //      landed just before the next-iteration boundary check exited
+    //      the loop. The hard-abort path, by contrast, killed the Worker
+    //      mid-flight; `currentCheckpoint` is the right target to wipe
+    //      any uncommitted edits.
+    //   2. Release the lock BEFORE removing the signal handlers — if a
+    //      SIGINT fires in the gap between `removeSignals()` and the OS
+    //      delivering the default exit, no handler runs and the lock
+    //      stays behind. Releasing first means the lock is gone in
+    //      either case.
+    if (aborted) {
+      try {
+        await scrubBareRepoPlants(layout.worktreeRoot, layout.runId);
+        await resetToCommit(cycleCwd, currentCheckpoint);
+      } catch (err) {
+        io.print(`reset failed: ${(err as Error).message}`);
+      }
+    }
     await releaseLock(layout.lockPath);
     removeSignals();
   }
@@ -588,28 +644,59 @@ function defaultInstallSignalHandlers(handlers: SignalHandlers): () => void {
 }
 
 /**
+ * Wall-clock fallback after a hard-abort `onSignal` resolves. If the
+ * natural unwind hasn't exited the process within this many ms, the
+ * production handler force-exits with 130. Long enough that adapter
+ * teardown + lock release + scrub + reset all complete on the happy
+ * path; short enough that a wedged child doesn't strand the user
+ * staring at a dead terminal.
+ */
+export const HARD_ABORT_GRACE_MS = 8_000;
+
+/**
  * Builds the `process.on(SIGINT, ...)` listener for production. Exported
- * so a test can exercise the closure body (run cleanup, then exit 130)
- * without actually killing the test runner — pass a fake `exit` that
- * records the call instead of calling `process.exit`.
+ * so a test can exercise the closure body without actually killing the
+ * test runner — pass a fake `exit` that records the call instead of
+ * calling `process.exit`, and a fake `scheduleFallback` to step the
+ * grace-period timer manually.
  *
- * The `.finally` is load-bearing: an exception in the cleanup path (e.g.
- * EACCES on `releaseLock`) must still exit 130 so the process doesn't
- * hang in the signal handler.
+ * Two-stage Ctrl+C means the handler must NOT exit immediately: the
+ * graceful path (first SIGINT) wants the loop to wind down on its own
+ * and the process to exit naturally when `runCommand` returns. Only the
+ * hard-abort path arms a fallback timer — `runAbort.signal` aborted the
+ * adapter's child, but a wedged adapter might still hold the event loop
+ * past the natural exit point; the fallback is the safety net.
+ *
+ * The fallback timer is `.unref()`'d so it doesn't keep the loop alive
+ * when the natural exit fires first.
  */
 export function makeProcessSignalHandler(
   handlers: SignalHandlers,
   exit: (code: number) => void = (c) => process.exit(c),
+  scheduleFallback: (fn: () => void, ms: number) => void = (fn, ms) => {
+    const t = setTimeout(fn, ms);
+    t.unref();
+  },
 ): (signal: NodeJS.Signals) => void {
+  let fallbackArmed = false;
   return (signal: NodeJS.Signals) => {
-    // `.catch(() => {})` swallows a cleanup rejection; `.finally` runs the
-    // exit regardless. In production the rejection didn't matter because
-    // exit(130) killed the process anyway, but a leaked unhandled rejection
-    // is a footgun for tests and any future caller that injects a non-fatal
-    // exit. Be explicit: best-effort cleanup, then always exit.
+    // The handler reports `{ armFallback }`. Only arm on the hard-abort
+    // path — arming on the graceful first SIGINT would force-exit a cycle
+    // that's still legitimately running past the 8-second window. If the
+    // cleanup itself rejects we *don't know* which path it was; conservatively
+    // arm the fallback so a broken handler can't leave the process hanging.
     handlers
       .onSignal(signal)
-      .catch(() => {})
-      .finally(() => exit(130));
+      .then(
+        ({ armFallback }) => armFallback,
+        () => true,
+      )
+      .then((armFallback) => {
+        if (!armFallback) return;
+        if (fallbackArmed) return;
+        fallbackArmed = true;
+        scheduleFallback(() => exit(130), HARD_ABORT_GRACE_MS);
+      })
+      .catch(() => {});
   };
 }

@@ -114,6 +114,38 @@ describe("buildToolset", () => {
     expect(() => buildToolset("worker", baseConfig, paths)).toThrow(/requires a sandbox/);
   });
 
+  test("worker's runCommand forwards the caller-supplied signal into sandbox.spawn", async () => {
+    // M1.4: closes the bash-tool gap. When a caller threads a signal into
+    // `buildToolset`, the worker's `runCommand` factory captures it and
+    // forwards it into `sandbox.spawn`, so an external abort tears down
+    // the bash-tool subprocess instead of waiting on the 5-minute default
+    // timeout.
+    const calls: SandboxedSpawnOpts[] = [];
+    const sandbox: SandboxManager = {
+      async spawn(opts: SandboxedSpawnOpts): Promise<SandboxedSpawnResult> {
+        calls.push(opts);
+        return {
+          stdout: "ok",
+          stderr: "",
+          exitCode: 0,
+          // biome-ignore lint/suspicious/noExplicitAny: tests don't exercise the violations store
+          violations: {} as any,
+          timedOut: false,
+        };
+      },
+      // biome-ignore lint/suspicious/noExplicitAny: tests don't exercise the violations store
+      violations: () => ({}) as any,
+    };
+    const ac = new AbortController();
+    const tools = buildToolset("worker", baseConfig, paths, sandbox, ac.signal);
+    const runCommand = tools.find((t) => t.name === "runCommand");
+    expect(runCommand).toBeDefined();
+    if (!runCommand) return;
+    await runCommand.execute({ command: "echo hi" }, { cwd: "/tmp/wd" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.signal).toBe(ac.signal);
+  });
+
   test("retrospector gets readLog and a scoped readFile only", () => {
     const tools = buildToolset("retrospector", baseConfig, paths);
     expect(names(tools)).toEqual(["readFile", "readLog"]);

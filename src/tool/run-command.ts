@@ -42,10 +42,10 @@ export interface RunCommandOptions {
    * Optional caller-owned AbortSignal. Forwarded into `sandbox.spawn` so an
    * external abort (orchestrator-side SIGINT) tears down the bash-tool
    * subprocess instead of waiting on the 5-minute default timeout. The
-   * factory captures the signal at construction time. **As of M1.3 no
-   * production caller passes one** — `buildToolset` doesn't yet thread the
-   * cycle's signal into here, so bash-tool spawns still rely on their own
-   * timeout under SIGINT. M1.4 closes that gap.
+   * factory captures the signal at construction time. As of M1.4
+   * `buildToolset` threads the cycle's signal in, so any production caller
+   * that drives the worker palette through `buildToolset` gets end-to-end
+   * abort propagation into bash-tool spawns.
    */
   signal?: AbortSignal;
 }

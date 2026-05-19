@@ -63,6 +63,15 @@ export function buildToolset(
    * thread one in via `runAgent`.
    */
   sandbox?: SandboxManager,
+  /**
+   * Optional caller-owned AbortSignal. Forwarded into the Worker's
+   * `runCommand` factory so an orchestrator-side SIGINT tears down the
+   * bash-tool subprocess instead of waiting on `runCommand`'s 5-minute
+   * default timeout. Closes the M1.3 bash-tool gap: with this in place,
+   * any future caller that threads `runAbort.signal` into `buildToolset`
+   * gets end-to-end abort semantics through to the sandbox spawn.
+   */
+  signal?: AbortSignal,
   // biome-ignore lint/suspicious/noExplicitAny: Tool palette is heterogeneous; each tool has its own input shape.
 ): Tool<any>[] {
   switch (role) {
@@ -78,7 +87,7 @@ export function buildToolset(
         readFile,
         searchFiles,
         listFiles,
-        createRunCommand({ sandbox }),
+        createRunCommand({ sandbox, signal }),
         createWriteFile(),
         createDeleteFile(),
       ];

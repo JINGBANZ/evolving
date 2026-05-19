@@ -13,6 +13,7 @@ import {
   makeProcessSignalHandler,
   runCommand,
   type SandboxFactoryArgs,
+  type SignalHandlers,
 } from "../../../src/cli/run.js";
 import { resolveRunPaths } from "../../../src/persistence/run-paths.js";
 import { createSandboxManager, type SandboxManager } from "../../../src/sandbox/manager.js";
@@ -648,16 +649,26 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)(
       });
     });
 
-    test("makeProcessSignalHandler runs cleanup, then exits 130 — even when cleanup throws", async () => {
+    test("makeProcessSignalHandler runs cleanup, arms the grace-period fallback, then exits 130 — even when cleanup throws", async () => {
       // The closure body of the production signal handler:
       //   1. await handlers.onSignal(signal)
-      //   2. always exit(130) (via .finally) regardless of cleanup outcome
+      //   2. arm a grace-period fallback (via .finally) — when the fallback
+      //      fires, exit(130). The natural unwind through `runCommand`'s
+      //      `finally` block normally exits the process first, but the
+      //      fallback is the safety net for a wedged adapter.
       // We can't fire a real SIGINT in a test (it'd kill the runner), so we
-      // exercise the closure directly with a fake `exit` and a cleanup that
-      // throws to assert the .finally semantics.
-      const seen: { signal?: NodeJS.Signals; cleanupCalled: boolean; exitCode?: number } = {
+      // exercise the closure directly with a fake `exit` + a fake
+      // `scheduleFallback` so the test can manually invoke the fallback
+      // without sleeping 8 seconds.
+      const seen: {
+        signal?: NodeJS.Signals;
+        cleanupCalled: boolean;
+        exitCode?: number;
+        fallbackMs?: number;
+      } = {
         cleanupCalled: false,
       };
+      const armed: { fn?: () => void } = {};
       const handler = makeProcessSignalHandler(
         {
           async onSignal(signal) {
@@ -669,6 +680,10 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)(
         (code) => {
           seen.exitCode = code;
         },
+        (fn, ms) => {
+          armed.fn = fn;
+          seen.fallbackMs = ms;
+        },
       );
       handler("SIGINT");
       // Wait one event-loop tick for the .finally microtask.
@@ -676,7 +691,71 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)(
 
       expect(seen.signal).toBe("SIGINT");
       expect(seen.cleanupCalled).toBe(true);
-      expect(seen.exitCode).toBe(130); // exit fired despite cleanup throwing
+      // Cleanup threw, but the fallback was still armed.
+      expect(armed.fn).toBeDefined();
+      expect(seen.fallbackMs).toBeGreaterThan(0);
+      // exit isn't called yet — the fallback hasn't fired.
+      expect(seen.exitCode).toBeUndefined();
+      // Manually invoke the fallback (simulating the timer firing).
+      armed.fn?.();
+      expect(seen.exitCode).toBe(130);
+    });
+
+    test("makeProcessSignalHandler arms the fallback exactly once across multiple hard signals", async () => {
+      // Two-stage Ctrl+C: an inner handler whose first call is graceful
+      // (`armFallback: false`) and second is hard (`armFallback: true`).
+      // The fallback timer must be armed exactly once across both calls —
+      // re-arming would stack timers and break the `.unref()` contract
+      // that lets the natural exit win the race.
+      const armed: Array<() => void> = [];
+      let callCount = 0;
+      const handler = makeProcessSignalHandler(
+        {
+          async onSignal(_signal) {
+            callCount++;
+            // First call is graceful, second+ is hard.
+            return { armFallback: callCount > 1 };
+          },
+        },
+        () => {},
+        (fn) => {
+          armed.push(fn);
+        },
+      );
+      handler("SIGINT");
+      await new Promise((r) => setTimeout(r, 0));
+      // First SIGINT was graceful — no fallback armed yet.
+      expect(armed).toHaveLength(0);
+      handler("SIGINT");
+      await new Promise((r) => setTimeout(r, 0));
+      // Second SIGINT was hard — fallback armed exactly once.
+      expect(armed).toHaveLength(1);
+      handler("SIGINT");
+      await new Promise((r) => setTimeout(r, 0));
+      // Third SIGINT is also "hard" by the inner handler's count, but the
+      // `fallbackArmed` guard keeps the timer from being re-scheduled.
+      expect(armed).toHaveLength(1);
+    });
+
+    test("makeProcessSignalHandler does NOT arm the fallback on the graceful path", async () => {
+      // Regression guard: arming on a graceful first SIGINT would force-exit
+      // a cycle that's still legitimately running past the 8-second grace
+      // window. Verifies the `armFallback` discriminator in `SignalHandlers`.
+      const armed: Array<() => void> = [];
+      const handler = makeProcessSignalHandler(
+        {
+          async onSignal(_signal) {
+            return { armFallback: false };
+          },
+        },
+        () => {},
+        (fn) => {
+          armed.push(fn);
+        },
+      );
+      handler("SIGINT");
+      await new Promise((r) => setTimeout(r, 0));
+      expect(armed).toHaveLength(0);
     });
 
     test("default signal handlers register on process and unregister cleanly", async () => {
@@ -707,30 +786,34 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)(
   },
 );
 
-describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCommand — signal handling", () => {
-  test("SIGINT mid-run resets to checkpoint, releases lock, and stops the loop", async () => {
-    await withInitedRepo(async ({ cwd, paths }) => {
-      let captured: { onSignal: (s: NodeJS.Signals) => Promise<void> } | null = null;
-      const installSignals = (h: { onSignal: (s: NodeJS.Signals) => Promise<void> }) => {
+describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCommand — signal handling (two-stage)", () => {
+  test("first SIGINT is graceful: in-flight cycle completes, lock released, loop exits without reset", async () => {
+    await withInitedRepo(async ({ cwd, paths, worktreeRoot }) => {
+      let captured: SignalHandlers | null = null;
+      const installSignals = (h: SignalHandlers) => {
         captured = h;
         return () => {};
       };
 
-      // Runtime returns idle. We fire SIGINT after the first cycle, before
-      // the loop reads history for the next iteration. The handler resets
-      // (no-op since the cycle was idle) and releases the lock; the loop
-      // observes `interrupted` and exits cleanly.
+      // Graceful path: the runtime fires one SIGINT, the cycle completes
+      // normally, the loop exits at the boundary. To prove the hard-path
+      // reset DID NOT run (the regression that would force-exit a cycle
+      // still legitimately running) we mutate a tracked file mid-cycle and
+      // assert it survives. The hard-path test below uses the same fixture
+      // and asserts the opposite — the file IS reverted — so the two
+      // bracket the gating.
+      const tracked = join(worktreeRoot, "test.sh");
+      const mutated = "mutated mid-cycle — must survive a graceful SIGINT";
       const runtime: AgentRuntime = {
-        async run(_opts: AgentRunOptions): Promise<AgentResult> {
-          // Fire the signal during the first agent call — the cycle is
-          // already past `getCurrentCommitHash`, so currentCheckpoint is set.
-          if (captured) {
-            // Schedule the handler to run after this microtask resolves so
-            // the cycle's state is fully wired before the reset attempt.
-            setImmediate(() => {
-              if (captured) void captured.onSignal("SIGINT");
-            });
-          }
+        async run(opts: AgentRunOptions): Promise<AgentResult> {
+          if (captured) void captured.onSignal("SIGINT");
+          // Yield a tick so the handler runs before we return.
+          await new Promise((r) => setImmediate(r));
+          // First SIGINT must not abort the signal — graceful path.
+          expect(opts.signal?.aborted ?? false).toBe(false);
+          // Mutate AFTER the SIGINT so the hard-path reset would clobber
+          // this if it ran; graceful path must leave it alone.
+          writeFileSync(tracked, mutated);
           return {
             output: JSON.stringify(idleScout),
             tokensUsed: 100,
@@ -740,38 +823,157 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCommand — signal handling", () =
         },
       };
 
-      const { io } = captureIO();
+      const { io, lines } = captureIO();
       const r = await runCommand(
         { cwd },
         { print: io.print, runtimeFactory: () => runtime, installSignalHandlers: installSignals },
       );
-      // The loop ran one cycle, the SIGINT handler set `interrupted`, and the
-      // next iteration check exited the while.
+
       expect(r.kind).toBe("ok");
-      // Lock file was released by the handler (and again by `finally`).
+      // The mid-cycle mutation survived — proves no hard-path `git reset`
+      // ran during the graceful exit.
+      expect(readFileSync(tracked, "utf8")).toBe(mutated);
+      // The graceful message was printed; no "aborting now" was printed.
+      expect(lines.some((l) => l.includes("finishing current cycle"))).toBe(true);
+      expect(lines.some((l) => l.includes("aborting now"))).toBe(false);
+      // Cycle entry was written.
+      expect(existsSync(paths.logFile)).toBe(true);
+      const log = readFileSync(paths.logFile, "utf8").trim().split("\n");
+      expect(log.length).toBeGreaterThanOrEqual(1);
+      // Lock released.
       expect(existsSync(paths.lockFile)).toBe(false);
     });
   });
 
-  test("re-entrant signal: a second SIGINT does not race a second reset", async () => {
+  test("second SIGINT is hard: runAbort.signal flips, runtime sees aborted, idle entry recorded, worktree reset, lock released", async () => {
+    await withInitedRepo(async ({ cwd, paths, worktreeRoot }) => {
+      let captured: SignalHandlers | null = null;
+      const installSignals = (h: SignalHandlers) => {
+        captured = h;
+        return () => {};
+      };
+
+      // The hard-path reset is `git reset --hard <checkpoint>` — it
+      // reverts tracked files but does NOT touch untracked ones (per
+      // `git/checkpoint.ts` docstring: "deliberately does not call git
+      // clean"). To prove the reset ran, we mutate a tracked file
+      // mid-cycle (test.sh exists from init); after the hard abort,
+      // its contents must match the pre-cycle checkpoint.
+      const tracked = join(worktreeRoot, "test.sh");
+      const originalContents = readFileSync(tracked, "utf8");
+
+      // The runtime: first call fires SIGINT once (graceful), checks
+      // the signal is not aborted, then mutates a tracked file, then
+      // fires a second SIGINT (hard), then observes the signal IS
+      // aborted, and returns status: "aborted" (the real adapter would
+      // do this via its child-abort path).
+      let signalAtAbort: AbortSignal | undefined;
+      const runtime: AgentRuntime = {
+        async run(opts: AgentRunOptions): Promise<AgentResult> {
+          signalAtAbort = opts.signal;
+          if (captured) void captured.onSignal("SIGINT");
+          await new Promise((r) => setImmediate(r));
+          expect(opts.signal?.aborted ?? false).toBe(false);
+          // Mutate a tracked file BEFORE the hard abort — this is what
+          // the hard-path `git reset --hard <checkpoint>` must revert.
+          writeFileSync(tracked, "mutated mid-cycle — should be reverted");
+          if (captured) void captured.onSignal("SIGINT");
+          await new Promise((r) => setImmediate(r));
+          expect(opts.signal?.aborted ?? false).toBe(true);
+          return {
+            output: "",
+            tokensUsed: 0,
+            durationMs: 10,
+            status: "aborted",
+          };
+        },
+      };
+
+      const { io, lines } = captureIO();
+      const r = await runCommand(
+        { cwd },
+        { print: io.print, runtimeFactory: () => runtime, installSignalHandlers: installSignals },
+      );
+
+      expect(r.kind).toBe("ok");
+      // Both messages printed.
+      expect(lines.some((l) => l.includes("finishing current cycle"))).toBe(true);
+      expect(lines.some((l) => l.includes("received SIGINT again — aborting now"))).toBe(true);
+      // Signal was actually aborted (the runtime saw it on the second SIGINT).
+      expect(signalAtAbort?.aborted).toBe(true);
+      // The mutated tracked file was reverted by the hard-path reset.
+      expect(readFileSync(tracked, "utf8")).toBe(originalContents);
+      // Cycle entry was still written (idle, per M1.2's abort short-circuit).
+      const log = readFileSync(paths.logFile, "utf8").trim().split("\n");
+      expect(log.length).toBeGreaterThanOrEqual(1);
+      const lastEntry = JSON.parse(log[log.length - 1] ?? "{}");
+      expect(lastEntry.status).toBe("idle");
+      // Lock released.
+      expect(existsSync(paths.lockFile)).toBe(false);
+    });
+  });
+
+  test("SIGTERM is always hard: single signal aborts, worktree reset, lock released", async () => {
+    await withInitedRepo(async ({ cwd, paths, worktreeRoot }) => {
+      let captured: SignalHandlers | null = null;
+      const installSignals = (h: SignalHandlers) => {
+        captured = h;
+        return () => {};
+      };
+
+      const tracked = join(worktreeRoot, "test.sh");
+      const originalContents = readFileSync(tracked, "utf8");
+      const runtime: AgentRuntime = {
+        async run(opts: AgentRunOptions): Promise<AgentResult> {
+          writeFileSync(tracked, "mutated mid-cycle — should be reverted");
+          if (captured) void captured.onSignal("SIGTERM");
+          await new Promise((r) => setImmediate(r));
+          // SIGTERM goes straight to hard — the signal is aborted on the
+          // first call.
+          expect(opts.signal?.aborted ?? false).toBe(true);
+          return {
+            output: "",
+            tokensUsed: 0,
+            durationMs: 10,
+            status: "aborted",
+          };
+        },
+      };
+
+      const { io, lines } = captureIO();
+      const r = await runCommand(
+        { cwd },
+        { print: io.print, runtimeFactory: () => runtime, installSignalHandlers: installSignals },
+      );
+
+      expect(r.kind).toBe("ok");
+      expect(lines.some((l) => l.includes("received SIGTERM — aborting"))).toBe(true);
+      expect(readFileSync(tracked, "utf8")).toBe(originalContents);
+      expect(existsSync(paths.lockFile)).toBe(false);
+    });
+  });
+
+  test("third+ SIGINT is ignored: no duplicate abort message, only one abort fires", async () => {
     await withInitedRepo(async ({ cwd }) => {
-      let captured: { onSignal: (s: NodeJS.Signals) => Promise<void> } | null = null;
-      const installSignals = (h: { onSignal: (s: NodeJS.Signals) => Promise<void> }) => {
+      let captured: SignalHandlers | null = null;
+      const installSignals = (h: SignalHandlers) => {
         captured = h;
         return () => {};
       };
       const runtime: AgentRuntime = {
         async run(_opts: AgentRunOptions): Promise<AgentResult> {
           if (captured) {
-            // Fire SIGINT twice in quick succession.
+            // Fire three SIGINTs back-to-back.
+            void captured.onSignal("SIGINT");
             void captured.onSignal("SIGINT");
             void captured.onSignal("SIGINT");
           }
+          await new Promise((r) => setImmediate(r));
           return {
-            output: JSON.stringify(idleScout),
-            tokensUsed: 100,
-            durationMs: 50,
-            status: "ok",
+            output: "",
+            tokensUsed: 0,
+            durationMs: 10,
+            status: "aborted",
           };
         },
       };
@@ -781,10 +983,11 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCommand — signal handling", () =
         { print: io.print, runtimeFactory: () => runtime, installSignalHandlers: installSignals },
       );
       expect(r.kind).toBe("ok");
-      // Only one "received SIGINT" message — the re-entrancy guard tripped
-      // on the second invocation.
-      const received = lines.filter((l) => l.includes("received SIGINT"));
-      expect(received).toHaveLength(1);
+      // Exactly one graceful message + exactly one hard-abort message.
+      const graceful = lines.filter((l) => l.includes("finishing current cycle"));
+      const hard = lines.filter((l) => l.includes("aborting now"));
+      expect(graceful).toHaveLength(1);
+      expect(hard).toHaveLength(1);
     });
   });
 });
