@@ -12,6 +12,7 @@ import { runCommand } from "./cli/run.js";
 import { sandboxViolationsCommand } from "./cli/sandbox-violations.js";
 import { uninstallCommand } from "./cli/uninstall.js";
 import { assertInsideGitRepo, NotAGitRepoError } from "./git/run-git.js";
+import { errorMessage } from "./tool/error-message.js";
 
 const { version: VERSION } = createRequire(import.meta.url)("../package.json") as {
   version: string;
@@ -232,7 +233,7 @@ const dispatch = async (): Promise<never> => {
 };
 
 dispatch().catch((err: unknown) => {
-  console.error(`unexpected error: ${err instanceof Error ? err.message : String(err)}`);
+  console.error(`unexpected error: ${errorMessage(err)}`);
   process.exit(1);
 });
 
