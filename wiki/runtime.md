@@ -37,6 +37,7 @@ claude
   -p
   --output-format=stream-json
   --input-format=stream-json
+  --verbose                         # required by the CLI whenever -p is combined with --output-format=stream-json
   --settings <inline JSON>          # per-role; see below
   --system-prompt <role prompt>     # full replacement, no Claude Code preset prefix
 ```

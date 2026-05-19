@@ -131,6 +131,11 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     "-p",
     "--output-format=stream-json",
     "--input-format=stream-json",
+    // `--print` + `--output-format=stream-json` requires `--verbose` per the
+    // Claude CLI's own validation — without it the child exits 1 with
+    // "When using --print, --output-format=stream-json requires --verbose"
+    // and the cycle records a runtime_error crash before the agent runs.
+    "--verbose",
     "--settings",
     JSON.stringify(settings),
     "--system-prompt",

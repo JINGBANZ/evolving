@@ -150,6 +150,24 @@ describe("renderHistory — table rows", () => {
     expect(out).toContain("Add regression test");
   });
 
+  test("table header includes Start and End columns and rows render local YYYY-MM-DD HH:MM:SS", () => {
+    // `ts(cycle)` is `new Date(2026, 0, cycle).toISOString()` — that's local
+    // midnight on Jan `cycle`, so rendering the timestamp back in local time
+    // yields `2026-01-01 00:00:00` regardless of the machine's TZ.
+    // End = start + 90s = `2026-01-01 00:01:30`.
+    const entries = [keep({ cycle: 1, duration_s: 90, task: "t1" })];
+    const out = renderHistory(entries, {});
+    expect(out).toContain("Start");
+    expect(out).toContain("End");
+    const lines = out.split("\n");
+    const row = lines.find((l) => /^\s*1\s+keep/.test(l));
+    expect(row).toBeDefined();
+    if (row) {
+      expect(row).toContain("2026-01-01 00:00:00");
+      expect(row).toContain("2026-01-01 00:01:30");
+    }
+  });
+
   test("idle row shows just baseline coverage and `—` for task", () => {
     const entries = [idle({ cycle: 44, duration_s: 8, tokens: 3_000, baselineCov: 79 })];
     const out = renderHistory(entries, {});

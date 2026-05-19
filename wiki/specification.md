@@ -680,13 +680,15 @@ Reads `evolving.log.jsonl` and prints a transparency table followed by a summary
 **Row format (one per cycle):**
 
 ```
-Cycle  Status   Duration  Tokens  Coverage  Task
------  -------  --------  ------  --------  --------------------------------------------
-  41   keep      6m 12s    48k    78 → 79   Add regression test for empty-input parser
-  42   discard   4m 33s    32k    79 → 79   Refactor auth middleware for clarity
-  43   crash     1m 02s     5k    —         (worker phase: runtime_error — ECONNRESET)
-  44   idle      0m 08s      3k   79        —
+Cycle  Status   Start                End                  Duration  Tokens  Coverage  Task
+-----  -------  -------------------  -------------------  --------  ------  --------  --------------------------------------------
+  41   keep     2026-05-19 09:14:02  2026-05-19 09:20:14  6m 12s    48k    78 → 79   Add regression test for empty-input parser
+  42   discard  2026-05-19 09:20:14  2026-05-19 09:24:47  4m 33s    32k    79 → 79   Refactor auth middleware for clarity
+  43   crash    2026-05-19 09:24:47  2026-05-19 09:25:49  1m 02s     5k    —         (worker phase: runtime_error — ECONNRESET)
+  44   idle     2026-05-19 09:25:49  2026-05-19 09:25:57  0m 08s      3k   79        —
 ```
+
+`Start` and `End` are rendered in the local timezone of the machine running `evolving history` as `YYYY-MM-DD HH:MM:SS` (24-hour). `End` is derived as `timestamp + duration_s` — the log only stores the start `timestamp`.
 
 **Summary footer + sparklines:**
 

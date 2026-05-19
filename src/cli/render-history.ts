@@ -44,14 +44,18 @@ function filterEntries(entries: CycleEntry[], opts: RenderHistoryOptions): Cycle
 }
 
 const VIOLATIONS_COL_WIDTH = 24;
+const TIME_COL_WIDTH = 19; // "YYYY-MM-DD HH:MM:SS"
+const TIME_HEADER = "Start".padEnd(TIME_COL_WIDTH, " ");
+const END_HEADER = "End".padEnd(TIME_COL_WIDTH, " ");
+const TIME_SEP = "-".repeat(TIME_COL_WIDTH);
 
 function renderTable(entries: CycleEntry[], showViolations: boolean): string {
   const violationsHeader = showViolations
     ? `  ${"Violations".padEnd(VIOLATIONS_COL_WIDTH, " ")}`
     : "";
   const violationsSep = showViolations ? `  ${"-".repeat(VIOLATIONS_COL_WIDTH)}` : "";
-  const header = `Cycle  Status   Duration  Tokens  Coverage${violationsHeader}  Task`;
-  const sep = `-----  -------  --------  ------  --------${violationsSep}  --------------------------------------------`;
+  const header = `Cycle  Status   ${TIME_HEADER}  ${END_HEADER}  Duration  Tokens  Coverage${violationsHeader}  Task`;
+  const sep = `-----  -------  ${TIME_SEP}  ${TIME_SEP}  --------  ------  --------${violationsSep}  --------------------------------------------`;
   const rows = entries.map((e) => renderRow(e, showViolations));
   return [header, sep, ...rows].join("\n");
 }
@@ -59,6 +63,11 @@ function renderTable(entries: CycleEntry[], showViolations: boolean): string {
 function renderRow(entry: CycleEntry, showViolations: boolean): string {
   const cycle = String(entry.cycle).padStart(5, " ");
   const status = entry.status.padEnd(7, " ");
+  const start = formatLocalTimestamp(entry.timestamp).padEnd(TIME_COL_WIDTH, " ");
+  const end = formatLocalEndTimestamp(entry.timestamp, entry.duration_s).padEnd(
+    TIME_COL_WIDTH,
+    " ",
+  );
   const duration = formatDuration(entry.duration_s).padEnd(8, " ");
   const tokens = formatTokens(totalTokens(entry)).padEnd(6, " ");
   const coverage = renderCoverage(entry).padEnd(8, " ");
@@ -66,7 +75,29 @@ function renderRow(entry: CycleEntry, showViolations: boolean): string {
     ? `  ${renderViolations(entry.violations).padEnd(VIOLATIONS_COL_WIDTH, " ")}`
     : "";
   const task = renderTask(entry);
-  return `${cycle}  ${status}  ${duration}  ${tokens}  ${coverage}${violations}  ${task}`;
+  return `${cycle}  ${status}  ${start}  ${end}  ${duration}  ${tokens}  ${coverage}${violations}  ${task}`;
+}
+
+function formatLocalTimestamp(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return formatDate(d);
+}
+
+function formatLocalEndTimestamp(iso: string, durationSeconds: number): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return formatDate(new Date(d.getTime() + durationSeconds * 1000));
+}
+
+function formatDate(d: Date): string {
+  const yyyy = String(d.getFullYear()).padStart(4, "0");
+  const mo = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  const ss = String(d.getSeconds()).padStart(2, "0");
+  return `${yyyy}-${mo}-${dd} ${hh}:${mm}:${ss}`;
 }
 
 function renderViolations(v: ViolationSummary | undefined): string {
