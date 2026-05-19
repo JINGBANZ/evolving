@@ -77,6 +77,7 @@ export function buildToolset(
   switch (role) {
     case "scout":
     case "gatekeeper":
+    case "pr-writer":
       return [readFile, searchFiles, listFiles];
 
     case "worker": {

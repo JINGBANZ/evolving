@@ -13,7 +13,7 @@
 
 import type { Tool } from "../tool/types.js";
 
-export type AgentRole = "scout" | "worker" | "gatekeeper" | "retrospector";
+export type AgentRole = "scout" | "worker" | "gatekeeper" | "retrospector" | "pr-writer";
 
 /**
  * Adapter-neutral activity event surfaced to the orchestrator during a

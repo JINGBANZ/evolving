@@ -15,6 +15,7 @@
 
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { PR_WRITER_PROMPT_DEFAULT } from "../agent-runtime/default-prompts.js";
 import { runRetrospector } from "../agent-runtime/run-agent.js";
 import { type AgentRuntime, runtimeFromConfig } from "../agent-runtime/runtime.js";
 import { loadConfig } from "../persistence/config-loader.js";
@@ -181,8 +182,19 @@ interface InPipelinePrompts {
   scout: string;
   worker: string;
   gatekeeper: string;
-  /** Re-shaped for `runRetrospector`'s `rolePrompts` requirement. */
-  allRoles: { scout: string; worker: string; gatekeeper: string; retrospector: string };
+  /**
+   * Re-shaped for `runRetrospector`'s `rolePrompts` requirement. The `pr-writer`
+   * entry is a placeholder so the record is total over `AgentRole`; the
+   * retrospector role never references it. We use the bundled default so the
+   * field is non-empty, which matches the loader behavior in `cli/run.ts`.
+   */
+  allRoles: {
+    scout: string;
+    worker: string;
+    gatekeeper: string;
+    retrospector: string;
+    "pr-writer": string;
+  };
 }
 
 async function readInPipelinePrompts(promptsDir: string): Promise<InPipelinePrompts> {
@@ -196,7 +208,13 @@ async function readInPipelinePrompts(promptsDir: string): Promise<InPipelineProm
     scout,
     worker,
     gatekeeper,
-    allRoles: { scout, worker, gatekeeper, retrospector },
+    allRoles: {
+      scout,
+      worker,
+      gatekeeper,
+      retrospector,
+      "pr-writer": PR_WRITER_PROMPT_DEFAULT,
+    },
   };
 }
 

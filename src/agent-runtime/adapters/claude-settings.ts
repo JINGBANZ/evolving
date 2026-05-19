@@ -42,6 +42,7 @@ export function buildClaudeSettings(ctx: ClaudeSettingsContext): object {
   switch (ctx.role) {
     case "scout":
     case "gatekeeper":
+    case "pr-writer":
       return {
         sandbox: {
           ...baseSandbox,

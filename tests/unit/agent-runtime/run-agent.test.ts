@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   runAgent,
   runGatekeeper,
+  runPrWriter,
   runRetrospector,
   runScout,
   runWorker,
@@ -38,6 +39,7 @@ const rolePrompts: Record<AgentRole, string> = {
   worker: "# Worker\nYou implement.",
   gatekeeper: "# Gatekeeper\nYou judge.",
   retrospector: "# Retrospector\nYou suggest.",
+  "pr-writer": "# PR Writer\nYou draft PRs.",
 };
 
 const toolsetPaths: ToolsetPaths = {
@@ -569,6 +571,88 @@ describe("runAgent — AbortSignal plumbing", () => {
       expect(result.durationMs).toBe(10);
     }
     expect(callCount).toBe(1);
+  });
+});
+
+describe("runPrWriter — off-pipeline PR-writer wrapper", () => {
+  const validPrJson = JSON.stringify({
+    title: "feat(parser): support empty input",
+    body: "Adds an early-return guard.\n\n## Commits\n- abc1234 add guard\n\n## Test plan\n- [ ] `bun run gate`",
+  });
+
+  test("ok path returns parsed structured output", async () => {
+    const { runtime, calls } = fakeRuntime({
+      responses: [{ output: validPrJson, tokensUsed: 200, durationMs: 80, status: "ok" }],
+    });
+    const result = await runPrWriter(baseDeps(runtime), "commits + diff summary");
+    if (result.kind !== "ok") throw new Error(`expected ok, got ${result.kind}`);
+    expect(result.output.title).toContain("feat(parser)");
+    expect(result.output.body).toContain("## Test plan");
+    expect(result.tokensUsed).toBe(200);
+    expect(calls[0]?.role).toBe("pr-writer");
+    // Off-pipeline like the retrospector: no `logPath` is gated through.
+    expect(calls[0]?.logPath).toBeUndefined();
+  });
+
+  test("falls through to the worker timeout (off-pipeline budget)", async () => {
+    const config = makeConfig({
+      runtime: {
+        backend: "claude-cli",
+        timeoutMinutes: 30,
+        timeBudget: { scout: 2, worker: 13, gatekeeper: 4 },
+      },
+    });
+    const { runtime, calls } = fakeRuntime({
+      responses: [{ output: validPrJson, tokensUsed: 0, durationMs: 0, status: "ok" }],
+    });
+    await runPrWriter({ ...baseDeps(runtime), config }, "x");
+    expect(calls[0]?.timeoutMs).toBe(13 * 60_000);
+  });
+
+  test("missing `body` triggers the schema-retry path", async () => {
+    const malformed = JSON.stringify({ title: "feat: x" });
+    const { runtime, calls } = fakeRuntime({
+      responses: [
+        { output: malformed, tokensUsed: 10, durationMs: 5, status: "ok" },
+        { output: validPrJson, tokensUsed: 20, durationMs: 10, status: "ok" },
+      ],
+    });
+    const result = await runPrWriter(baseDeps(runtime), "commits + diff");
+    expect(result.kind).toBe("ok");
+    expect(calls).toHaveLength(2);
+    const retryInput = calls[1]?.input ?? "";
+    expect(retryInput).toContain("did not parse");
+    // The Zod error should mention the missing `body` field by name.
+    expect(retryInput).toContain("body");
+    expect(retryInput).toContain("commits + diff"); // original task preserved
+    expect(result.tokensUsed).toBe(30);
+    expect(result.durationMs).toBe(15);
+  });
+
+  test("schema-failed when both attempts emit malformed output", async () => {
+    const { runtime } = fakeRuntime({
+      responses: [
+        { output: "{}", tokensUsed: 5, durationMs: 5, status: "ok" },
+        { output: '{"title":""}', tokensUsed: 5, durationMs: 5, status: "ok" },
+      ],
+    });
+    const result = await runPrWriter(baseDeps(runtime), "x");
+    expect(result.kind).toBe("schema-failed");
+    if (result.kind === "schema-failed") {
+      // Either the empty title or the missing body — both are valid surfaces
+      // for the error string. Pinning on "title" or "body" is enough.
+      expect(result.zodError).toMatch(/title|body/);
+    }
+  });
+
+  test("aborted runtime result surfaces as kind: aborted (no schema retry)", async () => {
+    const { runtime, calls } = fakeRuntime({
+      responses: [{ output: "", tokensUsed: 4, durationMs: 8, status: "aborted" }],
+    });
+    const controller = new AbortController();
+    const result = await runPrWriter({ ...baseDeps(runtime), signal: controller.signal }, "x");
+    expect(result.kind).toBe("aborted");
+    expect(calls).toHaveLength(1);
   });
 });
 

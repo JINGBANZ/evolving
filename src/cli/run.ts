@@ -28,7 +28,7 @@ import { mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { PROMPT_FILES } from "../agent-runtime/default-prompts.js";
+import { PR_WRITER_PROMPT_DEFAULT, PROMPT_FILES } from "../agent-runtime/default-prompts.js";
 import { type AgentRuntime, runtimeFromConfig } from "../agent-runtime/runtime.js";
 import type { AgentRole } from "../agent-runtime/toolset.js";
 import type { AgentActivityEvent } from "../agent-runtime/types.js";
@@ -495,12 +495,19 @@ async function loadRolePrompts(promptsDir: string): Promise<Record<AgentRole, st
     worker: "",
     gatekeeper: "",
     retrospector: "",
+    "pr-writer": "",
   };
+  // The `pr-writer` role runs off-pipeline (via `evolving pr`); its default
+  // prompt file is also loaded from `.evolving/prompts/pr-writer.md` when
+  // present, falling back to the bundled `PR_WRITER_PROMPT_DEFAULT` constant
+  // otherwise. The fallback keeps the loader total over `AgentRole` even
+  // before `evolving init` scaffolds the file on disk.
   const map: Array<[AgentRole, string]> = [
     ["scout", "scout.md"],
     ["worker", "worker.md"],
     ["gatekeeper", "gatekeeper.md"],
     ["retrospector", "retrospector.md"],
+    ["pr-writer", "pr-writer.md"],
   ];
   for (const [role, filename] of map) {
     try {
@@ -510,7 +517,11 @@ async function loadRolePrompts(promptsDir: string): Promise<Record<AgentRole, st
       // Missing file → fall back to the bundled default. `evolving init`
       // scaffolds these on first run; this fallback covers a half-init'd
       // setup or a deleted file.
-      result[role] = PROMPT_FILES[filename as keyof typeof PROMPT_FILES] ?? "";
+      if (role === "pr-writer") {
+        result[role] = PR_WRITER_PROMPT_DEFAULT;
+      } else {
+        result[role] = PROMPT_FILES[filename as keyof typeof PROMPT_FILES] ?? "";
+      }
     }
   }
   return result;

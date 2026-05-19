@@ -139,6 +139,7 @@ const rolePrompts: Record<AgentRole, string> = {
   worker: "worker role prompt",
   gatekeeper: "gatekeeper role prompt",
   retrospector: "retrospector role prompt",
+  "pr-writer": "pr-writer role prompt",
 };
 
 interface RepoSetup {

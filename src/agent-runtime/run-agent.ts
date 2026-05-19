@@ -32,6 +32,9 @@ import {
   type GatekeeperOutput,
   gatekeeperOutput,
   gatekeeperOutputJsonSchema,
+  type PrWriterOutput,
+  prWriterOutput,
+  prWriterOutputJsonSchema,
   type RetrospectorOutput,
   retrospectorOutput,
   retrospectorOutputJsonSchema,
@@ -202,6 +205,31 @@ export function runRetrospector(
   });
 }
 
+/**
+ * Off-pipeline convenience wrapper for the PR-writer role (spec §13). The
+ * orchestrator (`evolving pr`) invokes this once per run to produce a
+ * `{title, body}` pair from the cycle commit list and a diff summary; the
+ * structured result is then forwarded to `gh pr create`.
+ *
+ * Like `runRetrospector`, the PR writer runs outside the cycle loop, so the
+ * shared preamble's `cycleNumber` carries no operational meaning — the CLI
+ * passes `cycleNumber: 0` and a synthesized history summary describing the
+ * commit list. The preamble's autonomy framing and JSON-Schema injection
+ * still apply.
+ */
+export function runPrWriter(
+  base: RunAgentBase,
+  input: string,
+): Promise<RunAgentResult<PrWriterOutput>> {
+  return runAgent({
+    ...base,
+    role: "pr-writer",
+    input,
+    schema: prWriterOutput,
+    jsonSchema: prWriterOutputJsonSchema,
+  });
+}
+
 export async function runAgent<TOutput>(
   params: RunAgentParams<TOutput>,
 ): Promise<RunAgentResult<TOutput>> {
@@ -368,6 +396,7 @@ function phaseTimeoutMs(role: AgentRole, config: Config): number {
     case "gatekeeper":
       return config.runtime.timeBudget.gatekeeper * minute;
     case "retrospector":
+    case "pr-writer":
       // Off-pipeline; budget ourselves the worker timeout as a generous upper bound.
       return config.runtime.timeBudget.worker * minute;
   }

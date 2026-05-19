@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
   gatekeeperOutput,
+  prWriterOutput,
+  prWriterOutputJsonSchema,
   retrospectorOutput,
   scoutOutput,
   scoutOutputJsonSchema,
@@ -202,5 +204,69 @@ describe("RetrospectorOutput", () => {
       suggestions: [],
     };
     expect(retrospectorOutput.safeParse(bad).success).toBe(false);
+  });
+});
+
+describe("PrWriterOutput", () => {
+  test("round-trips a realistic title + body", () => {
+    const pr = {
+      title: "feat(parser): support empty input without throwing",
+      body: [
+        "Adds an explicit empty-input guard to the top of `parse()`.",
+        "",
+        "## Commits",
+        "- abc1234 feat(parser): early-return on empty input",
+        "",
+        "## Test plan",
+        "- [ ] `bun run gate`",
+      ].join("\n"),
+    };
+    expect(prWriterOutput.parse(pr)).toEqual(pr);
+  });
+
+  test("rejects empty title", () => {
+    expect(prWriterOutput.safeParse({ title: "", body: "x" }).success).toBe(false);
+  });
+
+  test("rejects empty body", () => {
+    expect(prWriterOutput.safeParse({ title: "feat: x", body: "" }).success).toBe(false);
+  });
+
+  test("rejects title over 140 characters", () => {
+    const tooLong = "a".repeat(141);
+    expect(prWriterOutput.safeParse({ title: tooLong, body: "x" }).success).toBe(false);
+  });
+
+  test("accepts title at the 140-char boundary", () => {
+    const exact = "a".repeat(140);
+    const ok = prWriterOutput.safeParse({ title: exact, body: "x" });
+    expect(ok.success).toBe(true);
+  });
+
+  test("accepts body at the 65535-char boundary and rejects one over", () => {
+    const exact = "a".repeat(65_535);
+    expect(prWriterOutput.safeParse({ title: "feat: x", body: exact }).success).toBe(true);
+    const tooLong = "a".repeat(65_536);
+    expect(prWriterOutput.safeParse({ title: "feat: x", body: tooLong }).success).toBe(false);
+  });
+
+  test("rejects missing fields", () => {
+    expect(prWriterOutput.safeParse({ title: "feat: x" }).success).toBe(false);
+    expect(prWriterOutput.safeParse({ body: "x" }).success).toBe(false);
+  });
+
+  test("exports a JSON Schema with the expected top-level shape", () => {
+    // Snapshot would be over-tight for a small schema. Instead, pin the
+    // pieces a downstream caller (prompt assembly) actually relies on:
+    // `title` and `body` declared as string properties, both required.
+    const schema = prWriterOutputJsonSchema as unknown as {
+      type: string;
+      properties: { title: { type: string }; body: { type: string } };
+      required: string[];
+    };
+    expect(schema.type).toBe("object");
+    expect(schema.properties.title.type).toBe("string");
+    expect(schema.properties.body.type).toBe("string");
+    expect(schema.required.sort()).toEqual(["body", "title"]);
   });
 });

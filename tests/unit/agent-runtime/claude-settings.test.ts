@@ -68,6 +68,51 @@ describe("buildClaudeSettings — scout / gatekeeper", () => {
   });
 });
 
+describe("buildClaudeSettings — pr-writer", () => {
+  test("pr-writer is read-only on the worktree (same shape as scout/gatekeeper)", () => {
+    const settings = buildClaudeSettings({
+      role: "pr-writer",
+      worktreePath: "/tmp/wt",
+      allowedDomains: ["api.anthropic.com"],
+    });
+    expect(settings).toEqual({
+      sandbox: {
+        enabled: true,
+        failIfUnavailable: true,
+        filesystem: { allowRead: ["/tmp/wt"], allowWrite: [] },
+        network: { allowedDomains: ["api.anthropic.com"] },
+      },
+      permissions: {
+        allow: ["Read(*)", "Glob(*)", "Grep(*)"],
+        deny: ["Edit(*)", "Write(*)", "Bash(*)"],
+      },
+    });
+  });
+
+  test("pr-writer ignores logPath (off-pipeline but not the retrospector)", () => {
+    // Passing a logPath should be inert — the pr-writer arm doesn't widen
+    // allowRead the way the retrospector does.
+    const settings = buildClaudeSettings({
+      role: "pr-writer",
+      worktreePath: "/tmp/wt",
+      allowedDomains: ["api.anthropic.com"],
+      logPath: "/tmp/wt/.evolving/runs/abc/log.jsonl",
+    });
+    expect(settings).toEqual({
+      sandbox: {
+        enabled: true,
+        failIfUnavailable: true,
+        filesystem: { allowRead: ["/tmp/wt"], allowWrite: [] },
+        network: { allowedDomains: ["api.anthropic.com"] },
+      },
+      permissions: {
+        allow: ["Read(*)", "Glob(*)", "Grep(*)"],
+        deny: ["Edit(*)", "Write(*)", "Bash(*)"],
+      },
+    });
+  });
+});
+
 describe("buildClaudeSettings — retrospector", () => {
   test("retrospector reads the worktree and the log path; no writes", () => {
     const settings = buildClaudeSettings({

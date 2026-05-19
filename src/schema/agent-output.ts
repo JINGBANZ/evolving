@@ -52,6 +52,27 @@ export const gatekeeperOutput = z.object({
 });
 export type GatekeeperOutput = z.infer<typeof gatekeeperOutput>;
 
+/**
+ * Off-pipeline PR-writer output. Consumed by `evolving pr` (see spec §13):
+ * the orchestrator hands the agent the project goal, the commit list, and
+ * a diff summary; the agent returns a structured `{title, body}` pair the
+ * CLI then forwards to `gh pr create`.
+ *
+ * `title` is capped at 140 chars so it fits comfortably in GitHub's UI
+ * without truncation (their hard limit is 256, but ~140 is a healthier
+ * one-liner ceiling). `body` is Markdown; the agent is responsible for
+ * shape (summary paragraph + Commits list + Test plan).
+ */
+export const prWriterOutput = z.object({
+  title: z.string().min(1).max(140),
+  // 65_535 matches GitHub's PR-body rendering cap; the schema is the last
+  // line of defence before the body is forwarded to `gh pr create`, so
+  // bound it here rather than letting a misbehaving agent push an arbitrary
+  // payload.
+  body: z.string().min(1).max(65_535),
+});
+export type PrWriterOutput = z.infer<typeof prWriterOutput>;
+
 export const retrospectorOutput = z.object({
   windowSize: z.number().int().nonnegative(),
   patterns: z.array(
@@ -74,3 +95,4 @@ export const scoutOutputJsonSchema = z.toJSONSchema(scoutOutput);
 export const workerOutputJsonSchema = z.toJSONSchema(workerOutput);
 export const gatekeeperOutputJsonSchema = z.toJSONSchema(gatekeeperOutput);
 export const retrospectorOutputJsonSchema = z.toJSONSchema(retrospectorOutput);
+export const prWriterOutputJsonSchema = z.toJSONSchema(prWriterOutput);
