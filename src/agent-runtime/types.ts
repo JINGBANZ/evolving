@@ -15,6 +15,24 @@ import type { Tool } from "../tool/types.js";
 
 export type AgentRole = "scout" | "worker" | "gatekeeper" | "retrospector";
 
+/**
+ * Adapter-neutral activity event surfaced to the orchestrator during a
+ * run. Fired in real time as the agent narrates or starts tool calls;
+ * the CLI uses it to print inline progress under each phase line so the
+ * user can see what the agent is doing during multi-minute calls. Not
+ * every adapter emits every kind:
+ *   - `claude-cli` emits `assistant-text` and `tool-use`.
+ *   - `ai-sdk` and `codex` currently emit nothing (no intermediate
+ *     event channel they can subscribe to).
+ *
+ * `input` is the raw, unredacted tool input from the model — adapters
+ * surface it as-is; the CLI is responsible for picking out the
+ * one-line summary it wants to print.
+ */
+export type AgentActivityEvent =
+  | { kind: "assistant-text"; text: string }
+  | { kind: "tool-use"; tool: string; input: Record<string, unknown> };
+
 export interface AgentResult {
   /** The agent's final text output. The orchestrator schema-parses this. */
   output: string;
@@ -67,6 +85,14 @@ export interface AgentRunOptions {
    * (Codex, ai-sdk) ignore the field. ADR 019.
    */
   logPath?: string;
+  /**
+   * Optional real-time activity hook. The adapter calls this synchronously
+   * whenever a recognized activity event is parsed from the agent's
+   * output stream. The orchestrator threads it from `runCycle` so the CLI
+   * can print inline progress (e.g. `· Bash: bun run gate`). Implementations
+   * must be cheap and non-throwing — the adapter does not catch.
+   */
+  onActivity?: (event: AgentActivityEvent) => void;
 }
 
 export interface AgentRuntime {

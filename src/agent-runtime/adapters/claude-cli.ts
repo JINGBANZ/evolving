@@ -20,7 +20,7 @@
  */
 
 import { type ChildProcess, spawn } from "node:child_process";
-import type { AgentResult, AgentRunOptions, AgentRuntime } from "../types.js";
+import type { AgentActivityEvent, AgentResult, AgentRunOptions, AgentRuntime } from "../types.js";
 import { buildClaudeSettings } from "./claude-settings.js";
 import {
   type ClaudeStreamEvent,
@@ -201,12 +201,14 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     for (const line of lines) {
       // Any non-empty line on stdout proves the child is alive. We bump the
       // inactivity timer here rather than only on parsed events because
-      // Claude Code emits many stream-json event kinds (`tool_use`,
-      // `tool_result`, thinking blocks) that `parseClaudeStreamLine`
-      // deliberately drops — those still mean the agent is working.
+      // Claude Code emits many stream-json event kinds (`tool_result`,
+      // thinking blocks) that `parseClaudeStreamLine` deliberately drops —
+      // those still mean the agent is working.
       if (line.length > 0) lastEventAt = Date.now();
-      const event = parseClaudeStreamLine(line);
-      if (event) events.push(event);
+      for (const event of parseClaudeStreamLine(line)) {
+        events.push(event);
+        emitActivity(run.onActivity, event);
+      }
     }
   });
   child.stderr?.on("data", (chunk: string) => {
@@ -230,8 +232,10 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
   if (stdoutResidue.length > 0) {
     // No `lastEventAt` bump here: this branch only runs after the child
     // has closed, so the stall timer is moot.
-    const event = parseClaudeStreamLine(stdoutResidue);
-    if (event) events.push(event);
+    for (const event of parseClaudeStreamLine(stdoutResidue)) {
+      events.push(event);
+      emitActivity(run.onActivity, event);
+    }
   }
   completed = true;
   clearTimeout(timer);
@@ -286,4 +290,24 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
 function errorMessageOf(err: unknown): string {
   if (err instanceof Error) return err.message;
   return String(err);
+}
+
+/**
+ * Forwards parsed stream events to the caller's activity hook. Only the
+ * two kinds the orchestrator cares about are surfaced — system/init,
+ * sandbox-violation, and `result` are internal bookkeeping and stay off
+ * the activity channel.
+ */
+function emitActivity(
+  onActivity: ((event: AgentActivityEvent) => void) | undefined,
+  event: ClaudeStreamEvent,
+): void {
+  if (!onActivity) return;
+  if (event.kind === "assistant-text") {
+    onActivity({ kind: "assistant-text", text: event.text });
+    return;
+  }
+  if (event.kind === "tool-use") {
+    onActivity({ kind: "tool-use", tool: event.tool, input: event.input });
+  }
 }

@@ -44,6 +44,7 @@ import {
 } from "../agent-runtime/run-agent.js";
 import type { AgentRuntime } from "../agent-runtime/runtime.js";
 import type { AgentRole, ToolsetPaths } from "../agent-runtime/toolset.js";
+import type { AgentActivityEvent } from "../agent-runtime/types.js";
 import { classifyDiff } from "../diff-classifier/index.js";
 import { getCurrentCommitHash, resetToCommit } from "../git/checkpoint.js";
 import { getGitDiffSummary } from "../git/diff-summary.js";
@@ -133,6 +134,17 @@ export interface CycleDeps {
    * terminal until the cycle finishes.
    */
   onPhase?: (phase: CrashEntry["phase"]) => void;
+  /**
+   * Optional real-time activity hook fired during agent runs (Scout,
+   * Worker, Gatekeeper, Retrospector). Carries the current phase so the
+   * CLI can attribute each line to the phase that produced it without
+   * separately tracking state. Only emitted by adapters whose host
+   * surfaces an intermediate event stream (currently `claude-cli`).
+   */
+  onActivity?: (
+    phase: "scout" | "worker" | "gatekeeper" | "retrospector",
+    event: AgentActivityEvent,
+  ) => void;
 }
 
 /** Wall-clock cap on `setup.command`. Generous because cold installs can be slow. */
@@ -332,7 +344,10 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     const constraint = coverageMet
       ? null
       : `Coverage is ${baseline.coverage}% (threshold ${deps.config.testing.coverageThreshold}%). You MUST pick a task that adds tests.`;
-    const base = baseRunDeps(deps, sandbox);
+    const base = baseRunDeps(deps, sandbox, () => {
+      if (phase === "scout" || phase === "worker" || phase === "gatekeeper") return phase;
+      return null;
+    });
     const scoutInput = formatScoutInput(deps.config.goal, baseline, constraint);
     const scoutResult = await runScout(base, scoutInput);
     tokenTotals.scout = scoutResult.tokensUsed;
@@ -673,7 +688,17 @@ function snapshotLine(snap: TestSnapshot | undefined): string {
 // Result-shape helpers                                                  //
 // -------------------------------------------------------------------- //
 
-function baseRunDeps(deps: CycleDeps, sandbox: SandboxManager): RunAgentBase {
+function baseRunDeps(
+  deps: CycleDeps,
+  sandbox: SandboxManager,
+  /**
+   * Returns the agent phase currently in flight, so the per-cycle activity
+   * hook can tag each forwarded event with its source role. Read fresh on
+   * every event because `runCycle` mutates the closed-over `phase` between
+   * Scout/Worker/Gatekeeper calls; capturing by value would mis-attribute.
+   */
+  getAgentPhase: () => "scout" | "worker" | "gatekeeper" | null,
+): RunAgentBase {
   return {
     runtime: deps.runtime,
     config: deps.config,
@@ -685,6 +710,12 @@ function baseRunDeps(deps: CycleDeps, sandbox: SandboxManager): RunAgentBase {
       historySummary: summarizeHistory(deps.history),
     },
     sandbox,
+    onActivity: deps.onActivity
+      ? (event) => {
+          const p = getAgentPhase();
+          if (p !== null) deps.onActivity?.(p, event);
+        }
+      : undefined,
   };
 }
 

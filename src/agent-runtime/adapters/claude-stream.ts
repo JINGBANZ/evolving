@@ -8,46 +8,56 @@
  *
  * Event taxonomy reference: Claude Code stream-json output includes
  * `system` (init/violation), `assistant` (text + tool calls), `user`
- * (tool results), and `result` (final aggregate with token usage).
- * Malformed lines are tolerated — the parser returns `null` and the
- * adapter logs/skips the line.
+ * (tool results), and `result` (final aggregate with token usage). One
+ * `assistant` message can carry multiple content blocks (e.g. text +
+ * tool_use), so `parseClaudeStreamLine` returns an array — one event per
+ * recognized block. Unrecognized lines return an empty array; the
+ * adapter still uses the raw line as a stall-detector heartbeat.
  */
 
 export type ClaudeStreamEvent =
   | { kind: "system-init"; sessionId: string; cwd: string }
   | { kind: "system-violation"; tool: string; message: string }
   | { kind: "assistant-text"; text: string }
+  | { kind: "tool-use"; tool: string; input: Record<string, unknown> }
   | { kind: "result"; output: string; tokensUsed: number; subtype: "success" | "error" };
 
-export function parseClaudeStreamLine(line: string): ClaudeStreamEvent | null {
+export function parseClaudeStreamLine(line: string): readonly ClaudeStreamEvent[] {
   let raw: unknown;
   try {
     raw = JSON.parse(line);
   } catch {
-    return null;
+    return [];
   }
-  if (!isRecord(raw)) return null;
+  if (!isRecord(raw)) return [];
   if (raw.type === "system" && raw.subtype === "init") {
-    if (typeof raw.session_id !== "string" || typeof raw.cwd !== "string") return null;
-    return { kind: "system-init", sessionId: raw.session_id, cwd: raw.cwd };
+    if (typeof raw.session_id !== "string" || typeof raw.cwd !== "string") return [];
+    return [{ kind: "system-init", sessionId: raw.session_id, cwd: raw.cwd }];
   }
   if (raw.type === "system" && raw.subtype === "sandbox_violation") {
-    if (typeof raw.tool !== "string" || typeof raw.message !== "string") return null;
-    return { kind: "system-violation", tool: raw.tool, message: raw.message };
+    if (typeof raw.tool !== "string" || typeof raw.message !== "string") return [];
+    return [{ kind: "system-violation", tool: raw.tool, message: raw.message }];
   }
   if (raw.type === "assistant" && isRecord(raw.message)) {
     const content = raw.message.content;
-    if (!Array.isArray(content)) return null;
-    const textBlock = content.find(
-      (b): b is { type: "text"; text: string } =>
-        isRecord(b) && b.type === "text" && typeof b.text === "string",
-    );
-    if (!textBlock) return null;
-    return { kind: "assistant-text", text: textBlock.text };
+    if (!Array.isArray(content)) return [];
+    const events: ClaudeStreamEvent[] = [];
+    for (const block of content) {
+      if (!isRecord(block)) continue;
+      if (block.type === "text" && typeof block.text === "string") {
+        events.push({ kind: "assistant-text", text: block.text });
+        continue;
+      }
+      if (block.type === "tool_use" && typeof block.name === "string") {
+        const input = isRecord(block.input) ? block.input : {};
+        events.push({ kind: "tool-use", tool: block.name, input });
+      }
+    }
+    return events;
   }
   if (raw.type === "result") {
-    if (raw.subtype !== "success" && raw.subtype !== "error") return null;
-    if (!isRecord(raw.usage)) return null;
+    if (raw.subtype !== "success" && raw.subtype !== "error") return [];
+    if (!isRecord(raw.usage)) return [];
     const u = raw.usage;
     const tokens =
       numberOr(u.input_tokens, 0) +
@@ -55,9 +65,9 @@ export function parseClaudeStreamLine(line: string): ClaudeStreamEvent | null {
       numberOr(u.cache_creation_input_tokens, 0) +
       numberOr(u.cache_read_input_tokens, 0);
     const output = typeof raw.result === "string" ? raw.result : "";
-    return { kind: "result", output, tokensUsed: tokens, subtype: raw.subtype };
+    return [{ kind: "result", output, tokensUsed: tokens, subtype: raw.subtype }];
   }
-  return null;
+  return [];
 }
 
 export interface FinalResult {

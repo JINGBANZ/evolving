@@ -62,14 +62,15 @@ Scout and Gatekeeper share an identical settings shape — both are read-only re
 
 ### Stream parsing
 
-[`parseClaudeStreamLine`](../src/agent-runtime/adapters/claude-stream.ts) consumes one stdout line and returns a typed event or `null`. The adapter accumulates events and folds them via `extractFinalResult`. Four event kinds are recognized:
+[`parseClaudeStreamLine`](../src/agent-runtime/adapters/claude-stream.ts) consumes one stdout line and returns an array of typed events — one assistant message can carry multiple content blocks (e.g. a `text` block followed by a `tool_use` block), so each is emitted as its own event. The adapter accumulates events and folds them via `extractFinalResult`. Five event kinds are recognized:
 
 - **`system-init`** — session start (carries `session_id`, `cwd`).
 - **`system-violation`** — sandbox violation from the host (carries `tool`, `message`); collected for the diagnostic on a non-zero exit and surfaced into the cycle log as a `ViolationSummary`.
 - **`assistant-text`** — assistant text block (one per `text` content part).
+- **`tool-use`** — assistant tool-use block (carries `tool`, `input`). Forwarded to the orchestrator's per-call `onActivity` hook so the CLI can print "what is the agent doing" progress lines under each `→ phase` header.
 - **`result`** — terminal aggregate. Carries the final `result` string, the `subtype` (`success` | `error`), and the four `usage` token fields (`input_tokens`, `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`); the parser sums all four for the per-cycle token cap.
 
-Malformed lines and unrecognized shapes are tolerated — the parser returns `null` and the adapter skips the line. This keeps non-JSON setup output and forward-compatible event types from crashing a cycle.
+Malformed lines and unrecognized shapes are tolerated — the parser returns an empty array and the adapter skips them. This keeps non-JSON setup output and forward-compatible event types (e.g. `user` messages carrying `tool_result` payloads, thinking blocks) from crashing a cycle.
 
 ### `failIfUnavailable: true` is a contract
 
@@ -80,11 +81,11 @@ Per [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md), eve
 Four mechanisms can terminate a phase:
 
 - **Per-phase wall-clock budget** — `runtime.timeBudget.<phase>` from config (see [specification.md §7](./specification.md#7-time-budget-allocation-defaults)). The runtime owns this — a `setTimeout` aborts the `AbortController` passed to `spawn`, the child is torn down, and the runtime returns `status: "timeout"`. The orchestrator translates that into a `crash` cycle with `phase: <name>` and `crashReason: timed_out`.
-- **Event-stream stall detection** — the adapter tracks the timestamp of the last parsed event and aborts when the gap exceeds an inactivity threshold (120s, defined as `STALL_TIMEOUT_MS` in [`src/agent-runtime/adapters/claude-cli.ts`](../src/agent-runtime/adapters/claude-cli.ts); no config knob exposed). Distinct from the wall-clock budget: stall fires when the agent stops emitting *any* events (a hung inference, a stuck tool call, a gateway-side hang); wall-clock fires when the budget elapses regardless of activity. Returns `status: "stalled"`, surfaced as `crashReason: stalled`. A constructor-time `stallTimeoutMs` override exists for tests only.
+- **Event-stream stall detection** — the adapter tracks the timestamp of the most recent non-empty stdout line (parsed or not) and aborts when the gap exceeds an inactivity threshold (120s, defined as `STALL_TIMEOUT_MS` in [`src/agent-runtime/adapters/claude-cli.ts`](../src/agent-runtime/adapters/claude-cli.ts); no config knob exposed). Distinct from the wall-clock budget: stall fires when the agent stops emitting *any* output (a hung inference, a stuck tool call, a gateway-side hang); wall-clock fires when the budget elapses regardless of activity. Treating unparsed lines as proof of life prevents false stalls during pure tool-use loops, whose `tool_use` / `tool_result` JSON the parser drops from the typed event stream. Returns `status: "stalled"`, surfaced as `crashReason: stalled`. A constructor-time `stallTimeoutMs` override exists for tests only.
 - **Cumulative token cap** — `safety.maxTokensPerCycle`. Evaluated after each phase returns. If the running total exceeds the cap, the cycle resolves as `crash` with `crashReason: token_budget_exhausted`.
 - **Whole-cycle timeout** — `runtime.timeoutMinutes`. The outer cap; kills anything still running when the cycle exceeds it.
 
-The adapter does not inspect intermediate stream events for content (only their arrival timestamps for stall detection) and does not run a per-turn loop detector. A Worker stuck in a tight loop will trip the stall tripwire only if the loop also stops emitting events; an active loop emitting messages every few seconds burns its wall-clock budget instead. See [decisions/007](./decisions/007-defer-streaming-and-loop-detector.md).
+The adapter forwards intermediate stream events (assistant text, tool-use blocks) to the caller's `AgentRunOptions.onActivity` hook in real time — `runCycle` uses this to surface inline progress in the CLI — but it never inspects them for *control-flow* decisions and does not run a per-turn loop detector. A Worker stuck in a tight loop will trip the stall tripwire only if the loop also stops emitting events; an active loop emitting messages every few seconds burns its wall-clock budget instead. See [decisions/007](./decisions/007-defer-streaming-and-loop-detector.md).
 
 ### Cycle log violations
 

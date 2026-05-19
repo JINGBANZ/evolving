@@ -45,7 +45,7 @@ import {
 import type { Config } from "../schema/config.js";
 import type { AgentRuntime, AgentResult as RuntimeResult } from "./runtime.js";
 import type { ToolsetPaths } from "./toolset.js";
-import type { AgentRole } from "./types.js";
+import type { AgentActivityEvent, AgentRole } from "./types.js";
 
 export interface PreambleContext {
   cycleNumber: number;
@@ -77,6 +77,15 @@ export interface RunAgentBase {
    * soft-retirement of the orchestrator-owned tool palette.
    */
   sandbox?: SandboxManager;
+  /**
+   * Forwarded verbatim to the runtime as {@link AgentActivityEvent}-shaped
+   * progress events. Carried on `RunAgentBase` so `runCycle` plumbs it
+   * once and all four role helpers (Scout / Worker / Gatekeeper /
+   * Retrospector) thread it without per-role argument changes. The CLI
+   * uses it to print inline "what is the agent doing" lines under each
+   * phase header.
+   */
+  onActivity?: (event: AgentActivityEvent) => void;
 }
 
 export interface RunAgentParams<TOutput> extends RunAgentBase {
@@ -188,6 +197,7 @@ export async function runAgent<TOutput>(
     workingDir: params.workingDir,
     role: params.role,
     logPath,
+    onActivity: params.onActivity,
   });
   if (first.status !== "ok") return runtimeFailed(first);
 
@@ -212,6 +222,7 @@ export async function runAgent<TOutput>(
     workingDir: params.workingDir,
     role: params.role,
     logPath,
+    onActivity: params.onActivity,
   });
   const totalTokens = first.tokensUsed + retry.tokensUsed;
   const totalDuration = first.durationMs + retry.durationMs;

@@ -571,6 +571,113 @@ describe("createClaudeCliRuntime — stall detection", () => {
   });
 });
 
+describe("createClaudeCliRuntime — activity streaming", () => {
+  test("emits assistant-text and tool-use events through onActivity", async () => {
+    const spawnFn: ClaudeCliSpawnFn = () => {
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        child.stdout.emit("data", systemInitLine());
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({
+            type: "assistant",
+            message: {
+              content: [
+                { type: "text", text: "I'll run the gate." },
+                {
+                  type: "tool_use",
+                  id: "toolu_1",
+                  name: "Bash",
+                  input: { command: "bun run gate" },
+                },
+              ],
+            },
+          })}\n`,
+        );
+        child.stdout.emit("data", resultLine("done"));
+        child.emitClose(0);
+      });
+      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+    };
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      allowedDomains: ["api.anthropic.com"],
+    });
+    const seen: Array<{ kind: string; tool?: string; text?: string }> = [];
+    const result = await runtime.run(
+      baseOpts({
+        onActivity: (e) => {
+          seen.push(
+            e.kind === "assistant-text"
+              ? { kind: e.kind, text: e.text }
+              : { kind: e.kind, tool: e.tool },
+          );
+        },
+      }),
+    );
+    expect(result.status).toBe("ok");
+    expect(seen).toEqual([
+      { kind: "assistant-text", text: "I'll run the gate." },
+      { kind: "tool-use", tool: "Bash" },
+    ]);
+  });
+
+  test("system-init, system-violation, and result events stay off the activity channel", async () => {
+    const spawnFn: ClaudeCliSpawnFn = () => {
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        child.stdout.emit("data", systemInitLine());
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({
+            type: "system",
+            subtype: "sandbox_violation",
+            tool: "Bash",
+            message: "blocked",
+          })}\n`,
+        );
+        child.stdout.emit("data", resultLine("done"));
+        child.emitClose(0);
+      });
+      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+    };
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      allowedDomains: ["api.anthropic.com"],
+    });
+    const seen: string[] = [];
+    await runtime.run(baseOpts({ onActivity: (e) => seen.push(e.kind) }));
+    expect(seen).toEqual([]);
+  });
+
+  test("absence of onActivity is a no-op (adapter does not crash)", async () => {
+    const spawnFn: ClaudeCliSpawnFn = () => {
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        child.stdout.emit("data", systemInitLine());
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({
+            type: "assistant",
+            message: {
+              content: [{ type: "tool_use", id: "x", name: "Read", input: { file_path: "/a" } }],
+            },
+          })}\n`,
+        );
+        child.stdout.emit("data", resultLine("done"));
+        child.emitClose(0);
+      });
+      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+    };
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      allowedDomains: ["api.anthropic.com"],
+    });
+    const result = await runtime.run(baseOpts());
+    expect(result.status).toBe("ok");
+  });
+});
+
 describe("createClaudeCliRuntime — retrospector role + logPath", () => {
   test("retrospector run threads logPath into sandbox.filesystem.allowRead", async () => {
     let captured: readonly string[] = [];

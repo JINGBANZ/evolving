@@ -31,6 +31,7 @@ import { join } from "node:path";
 import { PROMPT_FILES } from "../agent-runtime/default-prompts.js";
 import { type AgentRuntime, runtimeFromConfig } from "../agent-runtime/runtime.js";
 import type { AgentRole } from "../agent-runtime/toolset.js";
+import type { AgentActivityEvent } from "../agent-runtime/types.js";
 import { isCleanWorkingTree, verifyOnBranch } from "../git/branch.js";
 import { getCurrentCommitHash, resetToCommit } from "../git/checkpoint.js";
 import { scrubBareRepoPlants } from "../git/worktree.js";
@@ -366,6 +367,10 @@ export async function runCommand(
         onPhase: (phase) => {
           io.print(`  → ${phaseLabel(phase)}`);
         },
+        onActivity: (_phase, event) => {
+          const line = formatActivityLine(event);
+          if (line) io.print(`      ${line}`);
+        },
       });
 
       await appendCycleEntry(layout.logPath, entry);
@@ -471,6 +476,72 @@ function formatCycleSummary(entry: {
  * inline progress stream. Names mirror the spec phases so log entries
  * remain easy to correlate with what the user saw on stdout.
  */
+/**
+ * Renders an agent activity event as a one-line progress entry. Returns
+ * an empty string for events that should be skipped (e.g. an
+ * `assistant-text` block that's pure whitespace).
+ *
+ * Per-tool summarization picks the most useful field from `input`:
+ * Bash → `command`, file tools → `file_path`, search tools → `pattern`/
+ * `query`/`url`. Unknown tools fall back to a JSON stringification.
+ * Everything is truncated to {@link ACTIVITY_LINE_MAX} characters so a
+ * long tool input or chatty narration doesn't dominate the terminal.
+ */
+export function formatActivityLine(event: AgentActivityEvent): string {
+  if (event.kind === "assistant-text") {
+    const summary = firstLine(event.text);
+    if (summary.length === 0) return "";
+    return `· ${truncate(summary)}`;
+  }
+  const detail = toolInputSummary(event.tool, event.input);
+  return detail ? `· ${event.tool}: ${truncate(detail)}` : `· ${event.tool}`;
+}
+
+const ACTIVITY_LINE_MAX = 100;
+
+function firstLine(text: string): string {
+  const idx = text.indexOf("\n");
+  const head = idx === -1 ? text : text.slice(0, idx);
+  return head.trim();
+}
+
+function truncate(s: string): string {
+  if (s.length <= ACTIVITY_LINE_MAX) return s;
+  return `${s.slice(0, ACTIVITY_LINE_MAX - 1)}…`;
+}
+
+function toolInputSummary(tool: string, input: Record<string, unknown>): string {
+  const str = (k: string): string => (typeof input[k] === "string" ? (input[k] as string) : "");
+  switch (tool) {
+    case "Bash":
+      return firstLine(str("command"));
+    case "Read":
+    case "Edit":
+    case "Write":
+    case "NotebookEdit":
+      return str("file_path");
+    case "Glob":
+    case "Grep":
+      return str("pattern");
+    case "WebFetch":
+      return str("url");
+    case "WebSearch":
+      return str("query");
+    default: {
+      const json = safeJson(input);
+      return json.length > 0 && json !== "{}" ? json : "";
+    }
+  }
+}
+
+function safeJson(value: unknown): string {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return "";
+  }
+}
+
 function phaseLabel(phase: string): string {
   switch (phase) {
     case "preflight":

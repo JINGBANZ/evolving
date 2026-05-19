@@ -327,6 +327,61 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCycle — happy path", () => {
     });
   });
 
+  test("onActivity tags forwarded events with the agent phase currently in flight", async () => {
+    // Build a fake runtime that fires one activity event per call, so we can
+    // observe how `runCycle` tags each event with its source role. The fake
+    // also asserts that the per-call `onActivity` callback `runCycle` threads
+    // through is wired up at all — otherwise `seen` stays empty and the
+    // assertion fires.
+    const calls: AgentRunOptions[] = [];
+    const runtime: AgentRuntime = {
+      async run(opts: AgentRunOptions) {
+        calls.push(opts);
+        const role = opts.role;
+        opts.onActivity?.({ kind: "tool-use", tool: "Bash", input: { command: `from-${role}` } });
+        let output: object;
+        if (role === "scout") output = validScout();
+        else if (role === "worker") output = validWorker;
+        else if (role === "gatekeeper") output = validKeepGate;
+        else throw new Error(`unexpected role: ${role}`);
+        return { output: JSON.stringify(output), tokensUsed: 50, durationMs: 1, status: "ok" };
+      },
+    };
+    const seen: Array<{ phase: string; command: string }> = [];
+    await withCycleRepo({}, async (cwd) => {
+      await runCycle({
+        ...baseDeps(cwd, runtime),
+        onActivity: (phase, event) => {
+          if (event.kind !== "tool-use") return;
+          const command = typeof event.input.command === "string" ? event.input.command : "";
+          seen.push({ phase, command });
+        },
+      });
+    });
+    expect(seen).toEqual([
+      { phase: "scout", command: "from-scout" },
+      { phase: "worker", command: "from-worker" },
+      { phase: "gatekeeper", command: "from-gatekeeper" },
+    ]);
+  });
+
+  test("onActivity is omitted from the runtime call when the caller did not supply one", async () => {
+    // Coverage for the `undefined` arm of the activity plumbing in
+    // `baseRunDeps`: when the caller leaves `onActivity` unset, the
+    // `RunAgentBase` it produces must also leave `onActivity` undefined so
+    // adapters can treat the field as a pure optional rather than always-
+    // present-but-no-op.
+    const { runtime, calls } = fakeRuntime([
+      ok("scout", validScout()),
+      ok("worker", validWorker, 200),
+      ok("gatekeeper", validKeepGate, 80),
+    ]);
+    await withCycleRepo({}, async (cwd) => {
+      await runCycle(baseDeps(cwd, runtime));
+    });
+    for (const c of calls) expect(c.onActivity).toBeUndefined();
+  });
+
   test("orchestrator collects confusions per-source onto the keep entry", async () => {
     await withCycleRepo({}, async (cwd) => {
       const { runtime } = fakeRuntime([
