@@ -145,6 +145,14 @@ const dispatch = async (): Promise<never> => {
       io.print(`stopped after ${r.cyclesRan} cycle(s): ${r.reason}`);
       process.exit(0);
     }
+    if (r.kind === "stopped-by-user") {
+      // POSIX convention: 128 + SIGINT(2) = 130 for "terminated by Ctrl+C".
+      // Both graceful and hard paths share the code; `reason` distinguishes
+      // them in the printed line for users and in logs for scripts that read
+      // stderr.
+      io.print(`run stopped by user (${r.reason}): ${r.cyclesRan} cycle(s) completed`);
+      process.exit(130);
+    }
     if (
       r.kind === "lock-held" ||
       r.kind === "branch-error" ||

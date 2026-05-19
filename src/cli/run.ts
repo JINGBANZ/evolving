@@ -105,6 +105,14 @@ export type RunCommandExit =
   | { kind: "config-error"; reason: string }
   | { kind: "preflight-test-failed"; reason: string; passed: number; failed: number }
   | { kind: "stopped"; reason: string; cyclesRan: number }
+  /**
+   * SIGINT/SIGTERM stopped the loop. `reason: "graceful"` for a single
+   * Ctrl+C that let the in-flight cycle finish; `reason: "hard"` for the
+   * second Ctrl+C (or SIGTERM) that aborted the cycle mid-flight. Distinct
+   * from `ok` so scripts can tell "reached goal" from "user stopped me";
+   * the dispatcher maps this to POSIX exit 130.
+   */
+  | { kind: "stopped-by-user"; reason: "graceful" | "hard"; cyclesRan: number }
   | { kind: "run-not-found"; reason: string }
   | { kind: "run-ambiguous"; reason: string; runs: readonly RunRecord[] };
 
@@ -472,7 +480,17 @@ export async function runCommand(
         break;
       }
     }
-    if (exit.kind === "ok") exit = { kind: "ok", cyclesRan };
+    if (exit.kind === "ok") {
+      // Distinguish "loop ran to a natural stopping condition" from "user
+      // pressed Ctrl+C". The `interrupted` flag is set by both the graceful
+      // and hard SIGINT paths; `aborted` distinguishes them. Scripts that
+      // poll the exit code can now tell the two apart from `ok`/`stopped`.
+      if (interrupted) {
+        exit = { kind: "stopped-by-user", reason: aborted ? "hard" : "graceful", cyclesRan };
+      } else {
+        exit = { kind: "ok", cyclesRan };
+      }
+    }
   } finally {
     // Order matters:
     //   1. Scrub + reset (hard-abort only). The graceful path lets the

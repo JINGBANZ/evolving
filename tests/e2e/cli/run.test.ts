@@ -829,7 +829,10 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCommand — signal handling (two-s
         { print: io.print, runtimeFactory: () => runtime, installSignalHandlers: installSignals },
       );
 
-      expect(r.kind).toBe("ok");
+      expect(r.kind).toBe("stopped-by-user");
+      if (r.kind === "stopped-by-user") {
+        expect(r.reason).toBe("graceful");
+      }
       // The mid-cycle mutation survived — proves no hard-path `git reset`
       // ran during the graceful exit.
       expect(readFileSync(tracked, "utf8")).toBe(mutated);
@@ -895,7 +898,10 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCommand — signal handling (two-s
         { print: io.print, runtimeFactory: () => runtime, installSignalHandlers: installSignals },
       );
 
-      expect(r.kind).toBe("ok");
+      expect(r.kind).toBe("stopped-by-user");
+      if (r.kind === "stopped-by-user") {
+        expect(r.reason).toBe("hard");
+      }
       // Both messages printed.
       expect(lines.some((l) => l.includes("finishing current cycle"))).toBe(true);
       expect(lines.some((l) => l.includes("received SIGINT again — aborting now"))).toBe(true);
@@ -946,7 +952,10 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCommand — signal handling (two-s
         { print: io.print, runtimeFactory: () => runtime, installSignalHandlers: installSignals },
       );
 
-      expect(r.kind).toBe("ok");
+      expect(r.kind).toBe("stopped-by-user");
+      if (r.kind === "stopped-by-user") {
+        expect(r.reason).toBe("hard");
+      }
       expect(lines.some((l) => l.includes("received SIGTERM — aborting"))).toBe(true);
       expect(readFileSync(tracked, "utf8")).toBe(originalContents);
       expect(existsSync(paths.lockFile)).toBe(false);
@@ -1044,7 +1053,10 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCommand — signal handling (two-s
         { print: io.print, runtimeFactory: () => runtime, installSignalHandlers: installSignals },
       );
 
-      expect(r.kind).toBe("ok");
+      expect(r.kind).toBe("stopped-by-user");
+      if (r.kind === "stopped-by-user") {
+        expect(r.reason).toBe("hard");
+      }
       // Cycle 1's kept commit must still be HEAD — the hard-abort path must
       // NOT have reset to the pre-cycle-1 checkpoint.
       const headAfter = spawnSync("git", ["rev-parse", "HEAD"], {
@@ -1097,7 +1109,13 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCommand — signal handling (two-s
         { cwd },
         { print: io.print, runtimeFactory: () => runtime, installSignalHandlers: installSignals },
       );
-      expect(r.kind).toBe("ok");
+      expect(r.kind).toBe("stopped-by-user");
+      if (r.kind === "stopped-by-user") {
+        // Three SIGINTs total — 1st graceful, 2nd hard, 3rd swallowed.
+        // The exit reflects the hard path because `aborted` flipped on
+        // the second call.
+        expect(r.reason).toBe("hard");
+      }
       // Exactly one graceful message + exactly one hard-abort message.
       const graceful = lines.filter((l) => l.includes("finishing current cycle"));
       const hard = lines.filter((l) => l.includes("aborting now"));
