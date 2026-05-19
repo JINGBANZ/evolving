@@ -17,13 +17,14 @@ function withTempDir(fn: (dir: string) => Promise<void> | void): Promise<void> {
 }
 
 describe("scaffoldPrompts", () => {
-  test("creates `.evolving/prompts/` under the user repo and writes all four files on a fresh run", async () => {
+  test("creates `.evolving/prompts/` under the user repo and writes all five files on a fresh run", async () => {
     await withTempDir(async (dir) => {
       const result = await scaffoldPrompts(dir);
 
       expect(result.promptsDir).toBe(join(dir, ".evolving", "prompts"));
       expect(result.written.sort()).toEqual([
         "gatekeeper.md",
+        "pr-writer.md",
         "retrospector.md",
         "scout.md",
         "worker.md",
@@ -45,7 +46,12 @@ describe("scaffoldPrompts", () => {
       const result = await scaffoldPrompts(dir);
       expect(result.promptsDir).toBe(promptsDir);
       expect(result.kept).toContain("scout.md");
-      expect(result.written.sort()).toEqual(["gatekeeper.md", "retrospector.md", "worker.md"]);
+      expect(result.written.sort()).toEqual([
+        "gatekeeper.md",
+        "pr-writer.md",
+        "retrospector.md",
+        "worker.md",
+      ]);
 
       // The pre-existing file is untouched.
       expect(readFileSync(join(promptsDir, "scout.md"), "utf8")).toBe("user-edited scout");
@@ -60,6 +66,7 @@ describe("scaffoldPrompts", () => {
       expect(second.written).toEqual([]);
       expect(second.kept.sort()).toEqual([
         "gatekeeper.md",
+        "pr-writer.md",
         "retrospector.md",
         "scout.md",
         "worker.md",

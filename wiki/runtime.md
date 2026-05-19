@@ -1,6 +1,6 @@
 # Agent runtime
 
-The runtime is the component that drives each pipeline phase (Scout, Worker, Gatekeeper, Retrospector) as an agent session. Given a system prompt, an input, a role, and a working directory, it runs the agent to completion and returns the final structured output.
+The runtime is the component that drives each agent session — pipeline phases (Scout, Worker, Gatekeeper, Retrospector) and off-pipeline roles (PR Writer, Retrospector). Given a system prompt, an input, a role, and a working directory, it runs the agent to completion and returns the final structured output.
 
 It is a pluggable boundary. Three backends ship: `claude-cli` (drives a Claude Code subprocess), `ai-sdk` (in-process Vercel AI SDK call against any provider, defaulting to AI Gateway), and `codex` (drives the OpenAI Codex CLI as a subprocess). Users pick via `runtime.backend` in `evolving.config.json`. The interface admits more backends without orchestrator changes — see [runtime-backend-survey.md](./runtime-backend-survey.md) for evaluations of candidate backends not yet implemented.
 
@@ -24,7 +24,7 @@ The dispatcher uses TypeScript exhaustiveness (`const _exhaustive: never = r`) s
 
 ### Per-phase fresh subprocess
 
-Each phase spawns a fresh `claude` CLI subprocess directly via `node:child_process.spawn`. Scout, Worker, Gatekeeper, and Retrospector each get their own process, exit, and measured tokens. The orchestrator does not reuse one long-lived Claude Code session across phases. The adapter lifecycle lives in [`src/agent-runtime/adapters/claude-cli.ts`](../src/agent-runtime/adapters/claude-cli.ts).
+Each agent invocation spawns a fresh `claude` CLI subprocess directly via `node:child_process.spawn`. Scout, Worker, Gatekeeper, Retrospector, and PR Writer each get their own process, exit, and measured tokens. The orchestrator does not reuse one long-lived Claude Code session across invocations. The adapter lifecycle lives in [`src/agent-runtime/adapters/claude-cli.ts`](../src/agent-runtime/adapters/claude-cli.ts).
 
 Per-role OS isolation and the agent's tool palette come from the Claude Code host itself: built-in `Read`, `Edit`, `Write`, `Glob`, `Grep`, and `Bash` are gated by the host's permission rules and (for `Bash`) confined by an OS-level sandbox — Seatbelt on macOS, [bubblewrap](https://github.com/containers/bubblewrap) on Linux. See [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md) for the rationale and the [Claude Code sandboxing docs](https://code.claude.com/docs/en/sandboxing) for the host-side mechanism.
 
@@ -57,8 +57,9 @@ claude
 | `worker` | `[worktree]` | `[worktree]` | `[worktree/.git]` | `Read(*)`, `Edit(*)`, `Write(*)`, `Glob(*)`, `Grep(*)`, `Bash(*)` | — |
 | `gatekeeper` | `[worktree]` | `[]` | — | `Read(*)`, `Glob(*)`, `Grep(*)` | `Edit(*)`, `Write(*)`, `Bash(*)` |
 | `retrospector` | `[worktree, logPath]` | `[]` | — | `Read(*)`, `Glob(*)`, `Grep(*)` | `Edit(*)`, `Write(*)`, `Bash(*)` |
+| `pr-writer` | `[worktree]` | `[]` | — | `Read(*)`, `Glob(*)`, `Grep(*)` | `Edit(*)`, `Write(*)`, `Bash(*)` |
 
-Scout and Gatekeeper share an identical settings shape — both are read-only review roles over the worktree. Retrospector widens `allowRead` to include the cycle log path so a native `Read(<logPath>)` succeeds; the Retrospector arm of `buildClaudeSettings` throws if `logPath` is absent. Worker is the only role with write access, scoped to the worktree and explicitly denying writes under `.git`. The full [Claude Code settings docs](https://code.claude.com/docs/en/settings#sandbox-settings) describe the sandbox/permissions schema in detail.
+Scout, Gatekeeper, and PR Writer share an identical settings shape — all are read-only review roles over the worktree. Retrospector widens `allowRead` to include the cycle log path so a native `Read(<logPath>)` succeeds; the Retrospector arm of `buildClaudeSettings` throws if `logPath` is absent. Worker is the only role with write access, scoped to the worktree and explicitly denying writes under `.git`. The full [Claude Code settings docs](https://code.claude.com/docs/en/settings#sandbox-settings) describe the sandbox/permissions schema in detail.
 
 ### Stream parsing
 

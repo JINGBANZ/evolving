@@ -68,6 +68,12 @@ An off-pipeline agent, invoked manually via `npx evolving retrospect`. Reads the
 
 **Permissions:** Read-only. Reads `evolving.log.jsonl` and `.evolving/prompts/*.md`. Writes only to `.evolving/retrospectives/`, which the orchestrator handles — the agent returns a structured output, not direct file writes.
 
+### PR Writer (off-pipeline)
+
+An off-pipeline agent, invoked manually via `evolving pr` after a run has accumulated kept commits. Reads the project goal, the list of commits on the run branch (augmented with Worker notes from the cycle log), and a diff-stat block, then returns a `{ title, body }` pair for a GitHub pull request. The orchestrator pushes the branch and forwards the output to `gh pr create`. Never runs during a cycle.
+
+**Permissions:** Read-only over the worktree. No write access, no `Bash`. The orchestrator handles the `git push` and `gh pr create` calls.
+
 ---
 
 ## 4. Orchestrator
@@ -206,6 +212,7 @@ npx evolving init                                                  # provisions 
 npx evolving run        [--run <runId> | --label <name>] [--once]  # runs the cycle loop against an existing run
 npx evolving history    [--run <runId> | --label <name>] [--all] [--since <cycle>]
 npx evolving retrospect [--run <runId> | --label <name>]           # analyze recent cycles, propose prompt edits for human review
+npx evolving pr         [--run <runId> | --label <name>] [--base <branch>] [--dry-run]  # draft and open a GitHub PR from a run's kept commits
 npx evolving merge      [--run <runId> | --label <name>] [--into <branch>]  # interactive merge of evolving/<runId> into the user's main branch
 npx evolving list                                                  # enumerate runs; auto-cleans orphaned run dirs
 npx evolving uninstall  [--run <runId> | --label <name>]           # remove a run's worktree, branch, and state dir
@@ -220,6 +227,8 @@ Every command that operates on an existing run accepts either `--run <runId>` (t
 **`evolving history`** renders the cycle log as a table (cycle, status, duration, tokens, coverage before→after, task) with a summary footer (keep-rate, avg duration, cumulative tokens, coverage trend) and ASCII sparklines for the same series over time. When at least one cycle in the window has sandbox `violations` recorded, an extra Violations column surfaces the count and the top denied path. This is the project's transparency surface — it shows what the agents actually did, at what cost, with what effect.
 
 **`evolving retrospect`** is how the human closes the learning loop. It invokes the Retrospector on the last N cycles (default 20), which clusters failure patterns and emits a markdown file under `.evolving/retrospectives/<ISO-timestamp>-<runId>.md` containing suggested edits to each agent's system prompt — rendered as unified diffs with rationale tied to log evidence. The human reviews and applies manually. Evolving never edits prompts on its own.
+
+**`evolving pr`** drafts and opens a GitHub pull request from a run's kept commits. It invokes the PR Writer agent with the project goal, the commit list (decorated with Worker notes from the cycle log), and a diff-stat block; validates the `{ title, body }` output; pushes the branch to `origin`; and calls `gh pr create`. `--dry-run` prints the drafted PR and the prospective `gh` argv without pushing or creating anything. See [specification.md §15](./specification.md#15-evolving-pr-flow) for the full procedure.
 
 **`evolving merge`** is how the human brings agent work back to their main branch. It shows the diff, asks for confirmation, and merges `evolving/<runId>` into the target branch (default `main`; override with `--into`). The orchestrator never touches the user's main branch on its own — if it advances while evolving is running, the human reconciles manually.
 

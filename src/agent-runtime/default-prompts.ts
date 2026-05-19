@@ -270,4 +270,5 @@ export const PROMPT_FILES = {
   "worker.md": WORKER_PROMPT_DEFAULT,
   "gatekeeper.md": GATEKEEPER_PROMPT_DEFAULT,
   "retrospector.md": RETROSPECTOR_PROMPT_DEFAULT,
+  "pr-writer.md": PR_WRITER_PROMPT_DEFAULT,
 } as const;

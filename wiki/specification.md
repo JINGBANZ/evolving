@@ -110,6 +110,20 @@ interface RetrospectorOutput {
 
 The Retrospector is forbidden from writing to `.evolving/prompts/`. The markdown artifact is a human-review surface, not an auto-applied change.
 
+### PR Writer (off-pipeline)
+
+The PR Writer runs outside the cycle loop, invoked only by `evolving pr` after a run has accumulated kept commits. It reads the project goal, the commit list (with Worker notes from the cycle log), and a diff-stat summary, then returns a structured title and body for a GitHub pull request.
+
+```typescript
+// PR Writer — off-pipeline, never runs during a cycle
+interface PrWriterOutput {
+  title: string   // one line, ≤140 characters, imperative mood; Conventional-Commits prefix preferred
+  body: string    // Markdown: one-paragraph summary, ## Commits bulleted list, ## Test plan checklist
+}
+```
+
+The PR Writer does not write any files or push anything. The orchestrator forwards the structured output to `gh pr create`. See [§15](#15-evolving-pr-flow) for the full invocation flow.
+
 ---
 
 ## 2. Agent Runtime Interface
@@ -122,7 +136,7 @@ interface AgentRuntime {
 interface AgentRunOptions {
   systemPrompt: string
   input: string
-  role: "scout" | "worker" | "gatekeeper" | "retrospector"
+  role: "scout" | "worker" | "gatekeeper" | "retrospector" | "pr-writer"
   timeoutMs: number
   workingDir: string
   /**
@@ -182,7 +196,7 @@ type RunAgentResult<TOutput> =
   // failure worth surfacing as a crash. The cycle does NOT retry an aborted run.
 ```
 
-`runAgent` is called through a `RunAgentBase` context object shared by all four role helpers (`runScout`, `runWorker`, `runGatekeeper`, `runRetrospector`). Relevant fields:
+`runAgent` is called through a `RunAgentBase` context object shared by all five role helpers (`runScout`, `runWorker`, `runGatekeeper`, `runRetrospector`, `runPrWriter`). Relevant fields:
 
 ```typescript
 interface RunAgentBase {
@@ -219,6 +233,7 @@ Each adapter brings its own tools and configures the agent process with role-der
 | **Worker** | `Read`, `Edit`, `Write`, `Glob`, `Grep`, `Bash` | The only role with bash and write access. |
 | **Gatekeeper** | `Read`, `Glob`, `Grep` | Read-only. Receives test results from the orchestrator as context. |
 | **Retrospector** | `Read`, `Glob`, `Grep` | Read-only. Cycle-log access via a `Read` against `<runDir>/log.jsonl`, scoped by a path widening on the adapter's read-allow list. |
+| **PR Writer** | `Read`, `Glob`, `Grep` | Read-only over the worktree. Off-pipeline; invoked by `evolving pr`, never by the cycle loop. Does not write files or push; the orchestrator handles `gh pr create`. |
 
 The worktree is the agent's writable scope: the Worker writes inside it; Scout, Gatekeeper, and Retrospector read it; nothing escapes it. The boundary is a system property of the per-adapter sandbox, not a tool-layer convention.
 
@@ -780,7 +795,8 @@ project/
     │   ├── scout.md
     │   ├── worker.md
     │   ├── gatekeeper.md
-    │   └── retrospector.md
+    │   ├── retrospector.md
+    │   └── pr-writer.md
     ├── retrospectives/           # Retrospector output, per-run filenames (gitignored)
     │   └── 2026-04-30T14-22-01Z-3f9a1b2c.md
     ├── runs/
@@ -918,6 +934,49 @@ The per-agent subsections below describe only what each prompt *file* must conta
 - Propose prompt edits as unified diffs against the current files, with rationale tied to specific cycles.
 - Must never write files — return `RetrospectorOutput`; the orchestrator renders the artifact.
 
+### `pr-writer.md` must include
+
+- Off-pipeline framing: never runs during a cycle; invoked only by `evolving pr`.
+- Input description: project goal, list of commits (hash + subject + Worker notes), and a diff-stat block.
+- Output contract: `{ "title": "...", "body": "..." }` where `title` is ≤140 characters, imperative mood, and `body` is Markdown with three sections in order: a one-paragraph summary, `## Commits` (one bullet per commit), and `## Test plan` (short reviewer checklist).
+- Anti-hallucination clause: must not claim facts that are not derivable from the commits, Worker notes, or files actually read.
+- No file writes, no git operations — return structured output only.
+
 ### On evolving the defaults
 
 Humans may freely edit any prompt. The Retrospector, however, should flag any suggested edit that would remove or weaken one of the required clauses above — those clauses exist so the orchestrator's assumptions hold. The human is still free to accept such an edit; the flag just ensures the choice is conscious.
+
+---
+
+## 15. `evolving pr` Flow
+
+Invoked manually after a run has accumulated kept commits. Never called by the orchestrator; never runs during a cycle.
+
+```
+evolving pr [--run <id>] [--label <name>] [--base <branch>] [--dry-run]
+```
+
+**Flags:**
+- `--run <id>` — select a run by 8-hex runId.
+- `--label <name>` — select a run by user-assigned label.
+- `--base <branch>` — the target branch the PR is against. Default `main`.
+- `--dry-run` — print the drafted title/body and the prospective `gh pr create` argv; exit without pushing or creating the PR.
+
+**Procedure:**
+
+1. Resolve the run via `resolveRun({ userRepoRoot, runId, label })` — same auto-resolution and ambiguity handling as `evolving retrospect` and `evolving merge`.
+2. Load `evolving.config.json` for the project goal and runtime config.
+3. Enumerate commits via `git log --reverse --pretty=%h %s <base>..<branch>` in the worktree. Empty result → `no-commits` exit.
+4. Fetch a diff-stat block via `git diff --stat <base>..<branch>` for the agent's context. Failure is non-fatal — the agent receives an empty block.
+5. Load the run's cycle log; index `keep` entries by short commit hash to decorate the commit list with each commit's `task`, `description`, and `learnings` fields.
+6. Synthesize the agent input: project goal + decorated commit list + diff-stat block.
+7. If not `--dry-run`, verify `gh` is on PATH. Missing `gh` → `gh-missing` exit before spending agent tokens.
+8. Load role prompts from `.evolving/prompts/`, falling back to the bundled default on ENOENT.
+9. Invoke `runPrWriter` with the synthesized input. SIGINT during this step is **single-stage abort** — PR generation is a one-shot off-pipeline action with no cycle checkpoint to wind down, so the two-stage protocol from `evolving run` (§9) does not apply. First Ctrl+C aborts the in-flight agent immediately; the M1.1/M1.2 signal plumbing tears the child down so no orphan process is left behind.
+10. Validate `PrWriterOutput` against schema. Malformed output = one retry per §2; second failure → `agent-failed` exit, no PR created.
+11. If `--dry-run`: print the drafted title, body, and the prospective `gh pr create` argv, then exit `ok-dry-run`.
+12. Push the branch: `git push -u origin <branch>`. Failure → `push-failed` exit.
+13. Invoke `gh pr create --base <base> --head <branch> --title <title> --body <body>` outside the per-run sandbox (this is a user-invoked command; `gh` needs network + filesystem access to `~/.config/gh/`). Non-zero exit → `gh-failed` exit with the exit code and stderr. See [ADR 024](./decisions/024-gh-cli-for-pr-creation.md) for the rationale behind using `gh` rather than the GitHub REST API directly.
+14. Print the PR URL to stdout. Exit `ok`.
+
+**Exit kinds:** `ok` · `ok-dry-run` · `run-not-found` · `run-ambiguous` · `config-error` · `no-commits` · `gh-missing` · `push-failed` · `gh-failed` · `agent-failed` · `aborted`.

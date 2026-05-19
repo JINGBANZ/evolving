@@ -15,7 +15,7 @@
 
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { PR_WRITER_PROMPT_DEFAULT } from "../agent-runtime/default-prompts.js";
+import { PROMPT_FILES } from "../agent-runtime/default-prompts.js";
 import { runRetrospector } from "../agent-runtime/run-agent.js";
 import { type AgentRuntime, runtimeFromConfig } from "../agent-runtime/runtime.js";
 import { loadConfig } from "../persistence/config-loader.js";
@@ -183,10 +183,10 @@ interface InPipelinePrompts {
   worker: string;
   gatekeeper: string;
   /**
-   * Re-shaped for `runRetrospector`'s `rolePrompts` requirement. The `pr-writer`
-   * entry is a placeholder so the record is total over `AgentRole`; the
-   * retrospector role never references it. We use the bundled default so the
-   * field is non-empty, which matches the loader behavior in `cli/run.ts`.
+   * Re-shaped for `runRetrospector`'s `rolePrompts` requirement. The record
+   * must be total over `AgentRole`; the retrospector role never inspects the
+   * `pr-writer` entry (pr-writer is off-pipeline). We read `pr-writer.md`
+   * from disk with the same ENOENT fallback used for the other roles.
    */
   allRoles: {
     scout: string;
@@ -198,11 +198,12 @@ interface InPipelinePrompts {
 }
 
 async function readInPipelinePrompts(promptsDir: string): Promise<InPipelinePrompts> {
-  const [scout, worker, gatekeeper, retrospector] = await Promise.all([
-    readPromptFile(join(promptsDir, "scout.md")),
-    readPromptFile(join(promptsDir, "worker.md")),
-    readPromptFile(join(promptsDir, "gatekeeper.md")),
-    readPromptFile(join(promptsDir, "retrospector.md")),
+  const [scout, worker, gatekeeper, retrospector, prWriter] = await Promise.all([
+    readPromptFile(join(promptsDir, "scout.md"), PROMPT_FILES["scout.md"]),
+    readPromptFile(join(promptsDir, "worker.md"), PROMPT_FILES["worker.md"]),
+    readPromptFile(join(promptsDir, "gatekeeper.md"), PROMPT_FILES["gatekeeper.md"]),
+    readPromptFile(join(promptsDir, "retrospector.md"), PROMPT_FILES["retrospector.md"]),
+    readPromptFile(join(promptsDir, "pr-writer.md"), PROMPT_FILES["pr-writer.md"]),
   ]);
   return {
     scout,
@@ -213,16 +214,16 @@ async function readInPipelinePrompts(promptsDir: string): Promise<InPipelineProm
       worker,
       gatekeeper,
       retrospector,
-      "pr-writer": PR_WRITER_PROMPT_DEFAULT,
+      "pr-writer": prWriter,
     },
   };
 }
 
-async function readPromptFile(path: string): Promise<string> {
+async function readPromptFile(path: string, fallback = ""): Promise<string> {
   try {
     return await readFile(path, "utf8");
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return "";
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return fallback;
     throw err;
   }
 }

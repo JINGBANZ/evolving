@@ -9,9 +9,10 @@ import {
 } from "../../../src/agent-runtime/default-prompts.js";
 
 describe("default prompts", () => {
-  test("PROMPT_FILES contains exactly the four role files", () => {
+  test("PROMPT_FILES contains exactly the five role files", () => {
     expect(Object.keys(PROMPT_FILES).sort()).toEqual([
       "gatekeeper.md",
+      "pr-writer.md",
       "retrospector.md",
       "scout.md",
       "worker.md",
