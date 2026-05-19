@@ -31,6 +31,7 @@ import type {
 import { isRecord } from "./is-record.js";
 import { numberOr } from "./number-or.js";
 import { defaultSpawn, type SpawnFn } from "./spawn.js";
+import { formatStderrTail } from "./stderr-tail.js";
 
 export type { SpawnFn };
 
@@ -172,9 +173,8 @@ async function runOnceCodex(
   // stream emitted with the tail of stderr, so the orchestrator's
   // crash-learnings synthesizer has something specific to chew on.
   const reasons = collected.errors.length > 0 ? collected.errors.join("; ") : "no error event";
-  const stderrTail = stderrBuf.trim().split("\n").slice(-3).join(" | ");
   return {
-    output: `codex exec exited ${exitCode}: ${reasons}${stderrTail.length > 0 ? ` (stderr: ${stderrTail})` : ""}`,
+    output: `codex exec exited ${exitCode}: ${reasons}${formatStderrTail(stderrBuf)}`,
     tokensUsed: collected.totalTokens,
     durationMs: Date.now() - startedAt,
     status: "error",

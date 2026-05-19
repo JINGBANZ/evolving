@@ -29,6 +29,7 @@ import {
   parseClaudeStreamLine,
 } from "./claude-stream.js";
 import { defaultSpawn, type SpawnFn } from "./spawn.js";
+import { formatStderrTail } from "./stderr-tail.js";
 
 export type { SpawnFn };
 
@@ -309,9 +310,8 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     final.sandboxViolations.length > 0
       ? final.sandboxViolations.map((v) => `${v.tool}: ${v.message}`).join("; ")
       : final.subtype;
-  const stderrTail = stderrBuf.trim().split("\n").slice(-3).join(" | ");
   return {
-    output: `claude exited ${exitCode}: ${reasons}${stderrTail.length > 0 ? ` (stderr: ${stderrTail})` : ""}`,
+    output: `claude exited ${exitCode}: ${reasons}${formatStderrTail(stderrBuf)}`,
     tokensUsed: final.tokensUsed,
     durationMs: Date.now() - startedAt,
     status: "error",
