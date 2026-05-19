@@ -262,8 +262,8 @@ function buildConfig(args: { goal: string; runtime: Config["runtime"]; setup?: S
     runtime: args.runtime,
     safety: {
       maxCyclesWithoutProgress: 5,
-      maxTokensPerCycle: 100_000,
-      maxTotalTokens: 1_000_000,
+      maxTokensPerCycle: 2_000_000,
+      maxTotalTokens: 50_000_000,
     },
     retrospect: { windowSize: 20 },
     metrics: {},

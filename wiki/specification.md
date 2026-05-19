@@ -560,8 +560,8 @@ Only one evolving process can run **per run** at a time. Different runs can run 
   },
   "safety": {
     "maxCyclesWithoutProgress": 5,
-    "maxTokensPerCycle": 100000,
-    "maxTotalTokens": 1000000
+    "maxTokensPerCycle": 2000000,
+    "maxTotalTokens": 50000000
   },
   "retrospect": {
     "windowSize": 20
