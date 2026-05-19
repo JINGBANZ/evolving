@@ -28,6 +28,7 @@ import type {
   AgentRunOptions,
   AgentRuntime,
 } from "../types.js";
+import { numberOr } from "./number-or.js";
 
 /**
  * Injectable seam — defaults to `node:child_process`'s `spawn`. Tests
@@ -254,8 +255,8 @@ function consumeJsonlLine(
   }
   if (e.type === "turn.completed" && typeof e.usage === "object" && e.usage !== null) {
     const usage = e.usage as Record<string, unknown>;
-    const input = numberOr0(usage.input_tokens);
-    const output = numberOr0(usage.output_tokens);
+    const input = numberOr(usage.input_tokens, 0);
+    const output = numberOr(usage.output_tokens, 0);
     out.totalTokens += input + output;
     return;
   }
@@ -285,9 +286,6 @@ function itemStartedToActivity(item: Record<string, unknown>): AgentActivityEven
   return { kind: "tool-use", tool: itemType, input };
 }
 
-function numberOr0(v: unknown): number {
-  return typeof v === "number" && Number.isFinite(v) ? v : 0;
-}
 
 /**
  * Map a phase role to Codex's `--sandbox` flag. Worker writes within the

@@ -15,6 +15,8 @@
  * adapter still uses the raw line as a stall-detector heartbeat.
  */
 
+import { numberOr } from "./number-or.js";
+
 export type ClaudeStreamEvent =
   | { kind: "system-init"; sessionId: string; cwd: string }
   | { kind: "system-violation"; tool: string; message: string }
@@ -105,8 +107,4 @@ export function extractFinalResult(events: readonly ClaudeStreamEvent[]): FinalR
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
-function numberOr(v: unknown, fallback: number): number {
-  return typeof v === "number" ? v : fallback;
 }
