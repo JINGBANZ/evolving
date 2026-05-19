@@ -228,7 +228,8 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     child.once("error", () => resolve(null));
   });
   if (stdoutResidue.length > 0) {
-    lastEventAt = Date.now();
+    // No `lastEventAt` bump here: this branch only runs after the child
+    // has closed, so the stall timer is moot.
     const event = parseClaudeStreamLine(stdoutResidue);
     if (event) events.push(event);
   }
