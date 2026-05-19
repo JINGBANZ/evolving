@@ -145,6 +145,22 @@ export interface CycleDeps {
     phase: "scout" | "worker" | "gatekeeper" | "retrospector",
     event: AgentActivityEvent,
   ) => void;
+  /**
+   * Optional caller-owned AbortSignal. Forwarded into every agent runtime
+   * call (Scout / Worker / Gatekeeper / Retrospector) via {@link RunAgentBase}.
+   * When the signal fires mid-phase, the adapter returns `status: "aborted"`,
+   * `runAgent` surfaces it as `{ kind: "aborted" }`, and the cycle
+   * short-circuits: skip remaining phases (no Gatekeeper if Worker aborted,
+   * no Worker if Scout aborted), do not commit, and return an `IdleEntry`
+   * tagged with an "interrupted" learnings string (see {@link interruptedEntryOf}
+   * for status-choice rationale).
+   *
+   * The cycle does NOT call `gitResetTo(checkpoint)` on the abort path —
+   * that's the SIGINT handler's job (M1.4, gated on hard-abort). Any
+   * uncommitted Worker changes are left in place; the caller's reset
+   * cleans them up.
+   */
+  signal?: AbortSignal;
 }
 
 /** Wall-clock cap on `setup.command`. Generous because cold installs can be slow. */
@@ -352,6 +368,18 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     const scoutResult = await runScout(base, scoutInput);
     tokenTotals.scout = scoutResult.tokensUsed;
 
+    if (scoutResult.kind === "aborted") {
+      // Short-circuit: skip Worker + Gatekeeper, do not commit, do not reset
+      // (reset is the SIGINT handler's job — see CycleDeps.signal docstring).
+      return interruptedEntryOf(
+        deps,
+        "scout",
+        startedAt,
+        tokenTotals,
+        baselineSnap,
+        finalizeViolations(),
+      );
+    }
     if (scoutResult.kind !== "ok") {
       return crashFromAgent(
         deps,
@@ -397,6 +425,19 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     const workerInput = formatWorkerInput(scoutResult.output);
     const workerResult = await runWorker(base, workerInput);
     tokenTotals.worker = workerResult.tokensUsed;
+    if (workerResult.kind === "aborted") {
+      // Short-circuit: skip Gatekeeper. We leave any uncommitted Worker
+      // changes in place — the SIGINT handler (M1.4) owns the reset on
+      // the hard-abort path, gated on user intent.
+      return interruptedEntryOf(
+        deps,
+        "worker",
+        startedAt,
+        tokenTotals,
+        baselineSnap,
+        finalizeViolations(),
+      );
+    }
     if (workerResult.kind !== "ok") {
       // The Worker may have committed before failing on its final structured
       // output (schema-fail) or before the runtime tore down (timeout/error).
@@ -488,6 +529,20 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     });
     const gateResult = await runGatekeeper(base, gateInput);
     tokenTotals.gatekeeper = gateResult.tokensUsed;
+    if (gateResult.kind === "aborted") {
+      // Same short-circuit as the earlier phases — abort doesn't reset.
+      // The Worker may have committed; leaving it untouched lets the
+      // SIGINT handler decide whether to roll back (hard path) or fold
+      // the partial work into a manual review (graceful path).
+      return interruptedEntryOf(
+        deps,
+        "gatekeeper",
+        startedAt,
+        tokenTotals,
+        baselineSnap,
+        finalizeViolations(),
+      );
+    }
     if (gateResult.kind !== "ok") {
       return crashFromAgent(
         deps,
@@ -716,6 +771,7 @@ function baseRunDeps(
           if (p !== null) deps.onActivity?.(p, event);
         }
       : undefined,
+    signal: deps.signal,
   };
 }
 
@@ -922,6 +978,53 @@ function idleEntryOf(
     }),
     status: "idle",
     learnings,
+  };
+}
+
+/**
+ * Cycle outcome when a caller-supplied AbortSignal fires mid-phase.
+ * We reuse the existing `IdleEntry` shape because of the four spec-defined
+ * statuses (`keep`, `discard`, `crash`, `idle`) it's the closest semantic
+ * match:
+ *   - not a `crash` — abort is a user-initiated stop, not a model/runtime
+ *     failure, and surfacing it as a crash would pollute crash-clustering;
+ *   - not a `discard` — a discard implies the Worker produced a candidate
+ *     and the Gatekeeper rejected it (requires `task` + `reason` + `diffStats`
+ *     + `metrics`), none of which are guaranteed on the abort path;
+ *   - not a `keep` — no Gatekeeper verdict was reached, no commit produced;
+ *   - `idle` — "no commit produced, not a model error" matches semantically,
+ *     and the schema's required `learnings` field gives us a place to record
+ *     "the cycle was interrupted" so a reader can distinguish a true Scout
+ *     idle (Scout chose not to act) from an aborted cycle.
+ *
+ * **Flag for human reviewer:** the spec (wiki/specification.md §5) currently
+ * defines `idle` as "Scout returned no task". Stretching it to also cover
+ * "caller cancelled before any phase completed" is a contract widening, even
+ * if the schema accepts the resulting entry. The alternative — introducing a
+ * fifth status (e.g. `"interrupted"`) — needs spec approval per CLAUDE.md's
+ * rule against inventing parallel schemas. M1.5 (spec update) should either
+ * codify the widened `idle` semantics or add the new status; flagging here
+ * so the reviewer can make that call before it lands in the spec.
+ */
+function interruptedEntryOf(
+  deps: CycleDeps,
+  /** Which phase observed the abort. Embedded in the learnings string. */
+  abortedPhase: "scout" | "worker" | "gatekeeper",
+  startedAt: number,
+  tokenTotals: { scout: number; worker: number; gatekeeper: number },
+  baselineSnap: TestSnapshot | undefined,
+  violations: ViolationSummary | undefined,
+): IdleEntry {
+  return {
+    ...commonFields(deps, {
+      startedAt,
+      tokenTotals,
+      baselineSnap,
+      postWorkSnap: undefined,
+      violations,
+    }),
+    status: "idle",
+    learnings: `cycle interrupted by caller during ${abortedPhase} phase; no commit produced.`,
   };
 }
 

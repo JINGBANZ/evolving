@@ -501,6 +501,77 @@ describe("runAgent — logPath role gating", () => {
   });
 });
 
+describe("runAgent — AbortSignal plumbing", () => {
+  test("forwards the caller's signal verbatim into runtime.run", async () => {
+    const controller = new AbortController();
+    const seenSignals: (AbortSignal | undefined)[] = [];
+    const runtime: AgentRuntime = {
+      async run(o: AgentRunOptions) {
+        seenSignals.push(o.signal);
+        return { output: validScoutTaskJson, tokensUsed: 0, durationMs: 0, status: "ok" };
+      },
+    };
+    await runScout({ ...baseDeps(runtime), signal: controller.signal }, "x");
+    expect(seenSignals).toHaveLength(1);
+    expect(seenSignals[0]).toBe(controller.signal);
+  });
+
+  test("aborted runtime result surfaces as kind: aborted (not runtime-failed)", async () => {
+    const { runtime, calls } = fakeRuntime({
+      responses: [{ output: "", tokensUsed: 12, durationMs: 34, status: "aborted" }],
+    });
+    const controller = new AbortController();
+    const result = await runScout({ ...baseDeps(runtime), signal: controller.signal }, "x");
+    expect(result.kind).toBe("aborted");
+    if (result.kind === "aborted") {
+      expect(result.rawOutput).toBe("");
+      expect(result.tokensUsed).toBe(12);
+      expect(result.durationMs).toBe(34);
+    }
+    // Critical: the abort must NOT trigger a schema-retry. Exactly one
+    // runtime call should have been made.
+    expect(calls).toHaveLength(1);
+  });
+
+  test("pre-aborted signal short-circuits without calling the runtime at all", async () => {
+    const { runtime, calls } = fakeRuntime({ responses: [] });
+    const controller = new AbortController();
+    controller.abort();
+    const result = await runScout({ ...baseDeps(runtime), signal: controller.signal }, "x");
+    expect(result.kind).toBe("aborted");
+    // Zero runtime calls — the pre-flight check fired.
+    expect(calls).toHaveLength(0);
+  });
+
+  test("abort between first call and retry is honored (no retry runtime call)", async () => {
+    // First call returns ok-but-schema-malformed; runAgent normally retries.
+    // But if the signal is aborted before the retry runs, we honor the abort
+    // and skip the retry — caller said stop.
+    const controller = new AbortController();
+    let callCount = 0;
+    const runtime: AgentRuntime = {
+      async run(_o: AgentRunOptions) {
+        callCount += 1;
+        if (callCount === 1) {
+          // Fire abort after the first call resolves; the retry guard should
+          // see signal.aborted === true and bail before issuing call #2.
+          controller.abort();
+          return { output: "{ not json", tokensUsed: 5, durationMs: 10, status: "ok" };
+        }
+        throw new Error("retry must not run — abort was set between calls");
+      },
+    };
+    const result = await runScout({ ...baseDeps(runtime), signal: controller.signal }, "x");
+    expect(result.kind).toBe("aborted");
+    if (result.kind === "aborted") {
+      // Token accounting reflects the one call that did execute.
+      expect(result.tokensUsed).toBe(5);
+      expect(result.durationMs).toBe(10);
+    }
+    expect(callCount).toBe(1);
+  });
+});
+
 describe("runAgent — generic entry point", () => {
   test("can be invoked directly with a custom schema", async () => {
     const { runtime } = fakeRuntime({
