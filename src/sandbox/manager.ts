@@ -23,6 +23,18 @@ export interface SandboxedSpawnOpts {
   cwd: string;
   timeoutMs: number;
   env?: Record<string, string | undefined>;
+  /**
+   * Optional caller-owned AbortSignal. Chained into the per-call timeout
+   * controller so an external abort kills the spawned child immediately.
+   * When the signal fires (or is already aborted on entry) the spawn
+   * returns the same `timedOut: true` shape as a wall-clock timeout —
+   * externally-cancelled and timed-out are equivalent from the caller's
+   * perspective (no result, no exit code, cleanup ran). The orchestrator
+   * threads its cycle-level signal (M1.2/M1.3) through here so SIGINT
+   * tears down test-runner / metrics / bash-tool / preflight subprocesses
+   * alongside the agent.
+   */
+  signal?: AbortSignal;
 }
 
 export interface SandboxedSpawnResult {
@@ -210,6 +222,20 @@ export function createSandboxManager(opts: CreateSandboxManagerOpts): SandboxMan
 
   return {
     async spawn(spawnOpts) {
+      // Pre-flight check: if the caller already aborted before we tried,
+      // skip ASRT initialize/wrap/spawn entirely. The result shape mirrors
+      // the wall-clock-timeout path — see `SandboxedSpawnOpts.signal` —
+      // because externally-cancelled and timed-out are equivalent from the
+      // caller's perspective (no exit code, no output, no work done).
+      if (spawnOpts.signal?.aborted) {
+        return {
+          stdout: "",
+          stderr: "",
+          exitCode: null,
+          violations: asrt.getSandboxViolationStore(),
+          timedOut: true,
+        };
+      }
       const asrtConfig = profileToAsrtConfig(profile);
       if (!initialized) {
         const askCallback = profile.network.mode === "allow" ? allowAllAskCallback : undefined;
@@ -228,6 +254,14 @@ export function createSandboxManager(opts: CreateSandboxManagerOpts): SandboxMan
       asrt.updateConfig(asrtConfig);
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), spawnOpts.timeoutMs);
+      // Chain the caller-supplied signal into our per-call controller so an
+      // external abort tears down the spawned child. The listener is
+      // removed in the same `finally` that clears the timer to avoid
+      // leaking against long-lived orchestrator-scoped signals (the cycle
+      // signal is reused across baseline-tests / metrics / post-work /
+      // bash-tool spawns within one cycle).
+      const onExternalAbort = () => ctrl.abort();
+      spawnOpts.signal?.addEventListener("abort", onExternalAbort);
       const sourceEnv = spawnOpts.env ?? process.env;
       const filteredEnv = filterEnv(sourceEnv, profile, platform);
       // ASRT's macOS wrapper hardcodes a `TMPDIR` override into the
@@ -274,6 +308,7 @@ export function createSandboxManager(opts: CreateSandboxManagerOpts): SandboxMan
         throw err;
       } finally {
         clearTimeout(timer);
+        spawnOpts.signal?.removeEventListener("abort", onExternalAbort);
         if (priorClaudeTmpdir === undefined) delete process.env.CLAUDE_TMPDIR;
         else process.env.CLAUDE_TMPDIR = priorClaudeTmpdir;
         // Decrement ASRT's active-sandbox counter and remove any host

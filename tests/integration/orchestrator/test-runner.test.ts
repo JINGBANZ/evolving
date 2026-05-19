@@ -60,6 +60,21 @@ describe("runTests — sandbox.spawn integration", () => {
     expect(sandbox.calls[0]?.timeoutMs).toBe(30 * 60 * 1000);
   });
 
+  test("forwards the caller-supplied AbortSignal into sandbox.spawn", async () => {
+    // M1.3: the cycle's external AbortSignal must reach the test process
+    // through this seam so SIGINT kills `bun test` instead of waiting on
+    // the 30-minute default timeout.
+    const sandbox = makeMockSandbox();
+    const ctrl = new AbortController();
+    await runTests({
+      cwd: "/tmp/work",
+      command: "bun test",
+      sandbox,
+      signal: ctrl.signal,
+    });
+    expect(sandbox.calls[0]?.signal).toBe(ctrl.signal);
+  });
+
   test("captures combined stdout/stderr and parses what it can on exit 0", async () => {
     const sandbox = makeMockSandbox({
       result: {

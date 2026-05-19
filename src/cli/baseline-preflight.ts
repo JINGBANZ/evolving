@@ -25,6 +25,13 @@ export interface BaselinePreflightOptions {
   sandbox: SandboxManager;
   /** Wall-clock cap. Forwarded to `runTests`. */
   timeoutMs?: number;
+  /**
+   * Optional caller-owned AbortSignal. Forwarded to `runTests` so an
+   * external SIGINT kills the preflight test process immediately rather
+   * than waiting on its 30-minute default timeout. M1.4 wires the
+   * top-level `runAbort.signal` into this preflight from `cli/run.ts`.
+   */
+  signal?: AbortSignal;
 }
 
 export type BaselinePreflightResult =
@@ -50,6 +57,7 @@ export async function runBaselinePreflight(
     command: opts.command,
     sandbox: opts.sandbox,
     timeoutMs: opts.timeoutMs,
+    signal: opts.signal,
   });
   if (result.success) {
     return {

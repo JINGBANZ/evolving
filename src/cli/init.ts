@@ -93,6 +93,13 @@ export interface RunSetupArgs {
   /** Pre-created `$TMPDIR` for the sandboxed setup spawn. */
   sandboxTmp: string;
   envPassthrough: string[];
+  /**
+   * Optional caller-owned AbortSignal. Forwarded into `sandbox.spawn` so
+   * a future SIGINT plumbing on `evolving init` can kill the setup
+   * subprocess (`bun install`, `npm ci`, …). M1.3 ships only the
+   * forwarding hook — no caller in this milestone wires a signal in.
+   */
+  signal?: AbortSignal;
 }
 
 export interface RunSetupResult {
@@ -595,6 +602,7 @@ const defaultRunSetup: RunSetupFn = async (args) => {
     command: args.command,
     cwd: args.cwd,
     timeoutMs: SETUP_TIMEOUT_MS,
+    signal: args.signal,
   });
   return { exitCode: r.exitCode, stderr: r.stderr };
 };

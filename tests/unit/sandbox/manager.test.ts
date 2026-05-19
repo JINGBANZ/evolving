@@ -411,6 +411,128 @@ describe("createSandboxManager", () => {
     expect(captured.cleanupCalls).toBe(1);
   });
 
+  test("spawn: mid-flight external abort kills the spawned child", async () => {
+    // The fake `spawnFn` only resolves when its `signal` fires — proves the
+    // manager chained the external signal into the per-call controller (and,
+    // by extension, into `defaultSpawnFn` → `Bun.spawn`'s `signal` option).
+    const store = makeStore();
+    const { adapter, captured } = makeAdapter({ store });
+    const profile = buildSandboxProfile(baseInputs);
+    let childSawAbort = false;
+    let resolveSubscribed: () => void = () => {};
+    const subscribed = new Promise<void>((res) => {
+      resolveSubscribed = res;
+    });
+    const mgr = createSandboxManager({
+      profile,
+      asrt: adapter,
+      spawn: async (_cmd, { signal }) => {
+        return await new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () => {
+            childSawAbort = true;
+            reject(new Error("aborted"));
+          });
+          // Signal that the child has subscribed; the caller can now abort
+          // without racing the listener registration.
+          resolveSubscribed();
+        });
+      },
+      platform: "linux",
+    });
+    const external = new AbortController();
+    const promise = mgr.spawn({
+      command: "sleep 60",
+      cwd: "/work",
+      timeoutMs: 60_000,
+      signal: external.signal,
+    });
+    await subscribed;
+    external.abort();
+    const r = await promise;
+    expect(childSawAbort).toBe(true);
+    // Externally-cancelled returns the same shape as the wall-clock timeout
+    // path — see SandboxedSpawnOpts.signal docstring.
+    expect(r.timedOut).toBe(true);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toBe("");
+    expect(r.exitCode).toBe(null);
+    // Cleanup must still fire on the external-abort path so ASRT's bwrap
+    // mount-point counter / host mount-point files don't leak.
+    expect(captured.cleanupCalls).toBe(1);
+  });
+
+  test("spawn: pre-aborted external signal short-circuits before ASRT initialize", async () => {
+    // Verifies the entry-time short-circuit doesn't even initialize ASRT
+    // or wrap the command — important because the orchestrator's two-stage
+    // Ctrl+C may abort the cycle's signal mid-loop, and subsequent
+    // sandbox.spawn calls on that already-aborted signal should be no-ops
+    // rather than re-initializing the singleton just to immediately tear
+    // it down.
+    const store = makeStore();
+    const { adapter, captured } = makeAdapter({ store });
+    const profile = buildSandboxProfile(baseInputs);
+    const mgr = createSandboxManager({
+      profile,
+      asrt: adapter,
+      spawn: makeSpawn(undefined, captured),
+      platform: "linux",
+    });
+    const external = AbortSignal.abort();
+    const r = await mgr.spawn({
+      command: "echo hi",
+      cwd: "/work",
+      timeoutMs: 1000,
+      signal: external,
+    });
+    expect(r.timedOut).toBe(true);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toBe("");
+    expect(r.exitCode).toBe(null);
+    expect(r.violations).toBe(store);
+    // No init, no wrap, no spawn, no cleanup — pure short-circuit.
+    expect(captured.initCalls.length).toBe(0);
+    expect(captured.wrapCalls.length).toBe(0);
+    expect(captured.spawnCalls.length).toBe(0);
+    expect(captured.cleanupCalls).toBe(0);
+  });
+
+  test("spawn: external-signal listener is removed after the call", async () => {
+    // Without `removeEventListener` in the `finally` path, an
+    // orchestrator-scoped signal (cycle-wide) would accumulate one dangling
+    // listener per spawn — baseline tests + N metrics + bash-tool calls
+    // + post-work tests can be a dozen-plus per cycle.
+    const { adapter, captured } = makeAdapter();
+    const profile = buildSandboxProfile(baseInputs);
+    const mgr = createSandboxManager({
+      profile,
+      asrt: adapter,
+      spawn: makeSpawn(undefined, captured),
+      platform: "linux",
+    });
+    const external = new AbortController();
+    // Spy on the abort-event listener bookkeeping.
+    let added = 0;
+    let removed = 0;
+    const origAdd = external.signal.addEventListener.bind(external.signal);
+    const origRemove = external.signal.removeEventListener.bind(external.signal);
+    external.signal.addEventListener = ((type: string, listener: EventListener) => {
+      if (type === "abort") added++;
+      return origAdd(type, listener);
+    }) as typeof external.signal.addEventListener;
+    external.signal.removeEventListener = ((type: string, listener: EventListener) => {
+      if (type === "abort") removed++;
+      return origRemove(type, listener);
+    }) as typeof external.signal.removeEventListener;
+    await mgr.spawn({
+      command: "echo",
+      cwd: "/work",
+      timeoutMs: 1000,
+      signal: external.signal,
+    });
+    expect(added).toBe(1);
+    expect(removed).toBe(1);
+  });
+
   test("spawn: non-timeout error rethrows", async () => {
     const { adapter, captured } = makeAdapter();
     const profile = buildSandboxProfile(baseInputs);

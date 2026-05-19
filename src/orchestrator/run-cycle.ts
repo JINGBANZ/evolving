@@ -273,6 +273,20 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
   const finalizeViolations = (): ViolationSummary | undefined =>
     resolveViolations(sandbox, violationsBaseline, deps.cycleNumber, deps.violationsDir);
 
+  // Pre-aborted short-circuit: if the caller already aborted before runCycle
+  // was even entered (e.g. the SIGINT handler fired between two cycles in
+  // the outer loop), skip every phase — including baseline tests + metrics
+  // — and return the interrupted idle entry directly. Without this, the
+  // sandbox's own pre-abort short-circuit (M1.3) would make baseline tests
+  // return `timedOut: true` and the cycle would resolve as a `crash` at
+  // `baseline`, which mischaracterizes the user's cancellation as a
+  // baseline failure. The phase name embedded in the learnings ("scout")
+  // matches the convention used for in-flight abort short-circuits — the
+  // next phase that *would have* observed the abort.
+  if (deps.signal?.aborted) {
+    return interruptedEntryOf(deps, "scout", startedAt, tokenTotals, undefined, undefined);
+  }
+
   let checkpoint: string;
   try {
     // Preflight scrub before any I/O. A `BareRepoPlantError` here means a
@@ -310,6 +324,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
         command: deps.config.setup?.command ?? "",
         cwd: deps.cwd,
         timeoutMs: SETUP_TIMEOUT_MS,
+        signal: deps.signal,
       });
       if (r.timedOut) {
         throw new Error(`setup command timed out after ${SETUP_TIMEOUT_MS}ms`);
@@ -329,6 +344,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       cwd: deps.cwd,
       command: deps.config.testing.command,
       sandbox,
+      signal: deps.signal,
     });
     baselineSnap = toSnapshot(baseline);
     if (!baseline.success) {
@@ -349,6 +365,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       cycleNumber: deps.cycleNumber,
       metrics: deps.config.metrics,
       sandbox,
+      signal: deps.signal,
       onResult: (event) => deps.onMetricResult?.("baseline", event),
     });
     const baselineLoc = await runBuiltinLoc({ cwd: deps.cwd });
@@ -480,6 +497,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       cwd: deps.cwd,
       command: deps.config.testing.command,
       sandbox,
+      signal: deps.signal,
     });
     postWorkSnap = toSnapshot(postWork);
     const postWorkMetrics = await runMetrics({
@@ -487,6 +505,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       cycleNumber: deps.cycleNumber,
       metrics: deps.config.metrics,
       sandbox,
+      signal: deps.signal,
       onResult: (event) => deps.onMetricResult?.("postWork", event),
     });
     const postWorkLoc = await runBuiltinLoc({ cwd: deps.cwd });
