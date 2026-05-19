@@ -13,6 +13,7 @@
 import { readdir, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { z } from "zod";
+import { errorMessage } from "./error-message.js";
 import { applyHeadLimit } from "./head-limit.js";
 import { resolveInsideCwd } from "./path-scope.js";
 import { applyHardBackstop, type Tool, type ToolResult } from "./types.js";
@@ -77,8 +78,4 @@ async function annotate(dir: string, name: string): Promise<Entry> {
     // signal: this entry exists but isn't a normal file or dir.
   }
   return { name, kind: "other" };
-}
-
-function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }
