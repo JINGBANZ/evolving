@@ -644,7 +644,7 @@ function phaseLabel(phase: string): string {
   }
 }
 
-function defaultInstallSignalHandlers(handlers: SignalHandlers): () => void {
+export function defaultInstallSignalHandlers(handlers: SignalHandlers): () => void {
   const onSignal = makeProcessSignalHandler(handlers);
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
