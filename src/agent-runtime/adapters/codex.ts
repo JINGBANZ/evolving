@@ -20,6 +20,7 @@
  */
 
 import { type ChildProcess, spawn } from "node:child_process";
+import { errorMessage } from "../../tool/error-message.js";
 import type {
   AgentActivityEvent,
   AgentResult,
@@ -117,7 +118,7 @@ async function runOnceCodex(
     clearTimeout(timer);
     run.signal?.removeEventListener("abort", onExternalAbort);
     return {
-      output: errorMessageOf(err),
+      output: errorMessage(err),
       tokensUsed: 0,
       durationMs: Date.now() - startedAt,
       status: "error",
@@ -296,9 +297,4 @@ function numberOr0(v: unknown): number {
  */
 function sandboxFor(role: AgentRole | undefined): "read-only" | "workspace-write" {
   return role === "worker" ? "workspace-write" : "read-only";
-}
-
-function errorMessageOf(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  return String(err);
 }

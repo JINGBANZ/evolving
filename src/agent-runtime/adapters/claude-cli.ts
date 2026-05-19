@@ -20,6 +20,7 @@
  */
 
 import { type ChildProcess, spawn } from "node:child_process";
+import { errorMessage } from "../../tool/error-message.js";
 import type { AgentActivityEvent, AgentResult, AgentRunOptions, AgentRuntime } from "../types.js";
 import { buildClaudeSettings } from "./claude-settings.js";
 import {
@@ -122,7 +123,7 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     // letting it bubble out as an unhandled rejection — the orchestrator
     // already maps `error` to a crash phase.
     return {
-      output: errorMessageOf(err),
+      output: errorMessage(err),
       tokensUsed: 0,
       durationMs: Date.now() - startedAt,
       status: "error",
@@ -210,7 +211,7 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     clearInterval(stallChecker);
     run.signal?.removeEventListener("abort", onExternalAbort);
     return {
-      output: errorMessageOf(err),
+      output: errorMessage(err),
       tokensUsed: 0,
       durationMs: Date.now() - startedAt,
       status: "error",
@@ -326,11 +327,6 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     durationMs: Date.now() - startedAt,
     status: "error",
   };
-}
-
-function errorMessageOf(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  return String(err);
 }
 
 /**

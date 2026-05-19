@@ -21,6 +21,7 @@ import type {
   ToolSet,
 } from "ai";
 import { generateText, stepCountIs } from "ai";
+import { errorMessage } from "../../tool/error-message.js";
 import type { AgentResult, AgentRunOptions, AgentRuntime } from "../types.js";
 
 /**
@@ -197,7 +198,7 @@ async function runOnceAiSdk(
   }
   if (caught) {
     return {
-      output: errorMessageOf(caught),
+      output: errorMessage(caught),
       tokensUsed: 0,
       durationMs: Date.now() - startedAt,
       status: "error",
@@ -232,9 +233,4 @@ async function runOnceAiSdk(
  */
 function aiSdkTotalTokens(usage: LanguageModelUsage): number {
   return (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
-}
-
-function errorMessageOf(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  return String(err);
 }
