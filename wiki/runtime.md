@@ -173,13 +173,15 @@ Codex doesn't accept a system-prompt flag, so the adapter prepends the orchestra
 
 ### JSONL event parser
 
-Codex's `--json` flag emits a structured event stream on stdout. The adapter scans line-by-line for three event types:
+Codex's `--json` flag emits a structured event stream on stdout. The adapter scans line-by-line for five event types:
 
 - **`item.completed` with `item.type === "agent_message"`** — the agent's text. The most recent one is taken as the final answer.
+- **`item.completed` with `item.type === "reasoning"`** — forwarded to `AgentRunOptions.onActivity` as `assistant-text` so the CLI can surface mid-stream narration alongside tool calls. Not used for the final answer.
+- **`item.started` for tool-style items** (`command_execution`, `file_change`, `mcp_tool_call`, `web_search`, `plan_update`) — forwarded to `onActivity` as `tool-use` with the item's payload stripped of bookkeeping fields (`id`, `status`, `type`). Firing on `started` (not `completed`) matches the claude-cli adapter's tool-use-on-emit semantics so the CLI shows work as it begins, not after.
 - **`turn.completed` with `usage`** — `input_tokens + output_tokens` are summed across all turns for the per-cycle token cap.
 - **`error`** — any error events are joined into the diagnostic returned on non-zero exit.
 
-Other event types (`thread.started`, `turn.started`, `item.started`, item types `reasoning` / `command_execution` / `file_change` / `mcp_tool_call` / `web_search` / `plan_update`) are ignored. Malformed lines are tolerated — Codex sometimes prints non-JSON setup text before the stream begins.
+Other event types (`thread.started`, `turn.started`, `item.started` for text-style items) are ignored. Malformed lines are tolerated — Codex sometimes prints non-JSON setup text before the stream begins.
 
 ### Status mapping
 

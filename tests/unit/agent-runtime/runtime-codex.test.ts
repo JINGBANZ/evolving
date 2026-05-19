@@ -5,6 +5,7 @@ import {
   createCodexRuntime,
   type SpawnFn,
 } from "../../../src/agent-runtime/runtime.js";
+import type { AgentActivityEvent } from "../../../src/agent-runtime/types.js";
 
 // Minimal fake of the slice of ChildProcess the adapter uses: stdout+stderr
 // readable streams with `setEncoding` and `on('data', ...)`, plus the parent
@@ -310,6 +311,151 @@ describe("createCodexRuntime — output extraction", () => {
     const result = await runtime.run(baseOpts());
     expect(result.status).toBe("error");
     expect(result.output).toContain("spawn ENOENT");
+  });
+});
+
+describe("createCodexRuntime — activity streaming", () => {
+  test("forwards item.started for tool-style items as tool-use activity", async () => {
+    const spawnFn: SpawnFn = () => {
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        // Tool-style items: command_execution, file_change, web_search,
+        // mcp_tool_call, plan_update. Each emits item.started → activity
+        // event. Bookkeeping fields (`id`, `status`, `type`) are stripped
+        // from `input` so the CLI's heuristic formatter sees only the
+        // meaningful payload.
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({
+            type: "item.started",
+            item: {
+              id: "item_1",
+              type: "command_execution",
+              command: "bash -lc ls",
+              status: "in_progress",
+            },
+          })}\n`,
+        );
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({
+            type: "item.started",
+            item: { id: "item_2", type: "web_search", query: "vercel ai sdk v6" },
+          })}\n`,
+        );
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({
+            type: "item.completed",
+            item: { type: "agent_message", text: '{"ok":true}' },
+          })}\n`,
+        );
+        child.emitClose(0);
+      });
+      return child as unknown as ReturnType<SpawnFn>;
+    };
+    const seen: AgentActivityEvent[] = [];
+    const runtime = createCodexRuntime({ model: "gpt-5-codex", spawnFn });
+    await runtime.run(baseOpts({ onActivity: (e) => seen.push(e) }));
+    expect(seen).toEqual([
+      { kind: "tool-use", tool: "command_execution", input: { command: "bash -lc ls" } },
+      { kind: "tool-use", tool: "web_search", input: { query: "vercel ai sdk v6" } },
+    ]);
+  });
+
+  test("forwards reasoning item.completed as assistant-text activity", async () => {
+    const spawnFn: SpawnFn = () => {
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({
+            type: "item.completed",
+            item: { type: "reasoning", text: "I'll start by listing the directory." },
+          })}\n`,
+        );
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({
+            type: "item.completed",
+            item: { type: "agent_message", text: '{"ok":true}' },
+          })}\n`,
+        );
+        child.emitClose(0);
+      });
+      return child as unknown as ReturnType<SpawnFn>;
+    };
+    const seen: AgentActivityEvent[] = [];
+    const runtime = createCodexRuntime({ model: "gpt-5-codex", spawnFn });
+    await runtime.run(baseOpts({ onActivity: (e) => seen.push(e) }));
+    expect(seen).toEqual([
+      { kind: "assistant-text", text: "I'll start by listing the directory." },
+    ]);
+  });
+
+  test("agent_message and text-style items do not double-emit on item.started", async () => {
+    // Codex's started event for agent_message / reasoning carries no useful
+    // payload yet (the text only lands on item.completed). Translating
+    // started→activity for those types would surface an empty event.
+    const spawnFn: SpawnFn = () => {
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({
+            type: "item.started",
+            item: { id: "item_1", type: "agent_message", status: "in_progress" },
+          })}\n`,
+        );
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({
+            type: "item.started",
+            item: { id: "item_2", type: "reasoning", status: "in_progress" },
+          })}\n`,
+        );
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({
+            type: "item.completed",
+            item: { type: "agent_message", text: '{"ok":true}' },
+          })}\n`,
+        );
+        child.emitClose(0);
+      });
+      return child as unknown as ReturnType<SpawnFn>;
+    };
+    const seen: AgentActivityEvent[] = [];
+    const runtime = createCodexRuntime({ model: "gpt-5-codex", spawnFn });
+    await runtime.run(baseOpts({ onActivity: (e) => seen.push(e) }));
+    expect(seen).toEqual([]);
+  });
+
+  test("absence of onActivity is a no-op (adapter does not crash)", async () => {
+    const spawnFn: SpawnFn = () => {
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({
+            type: "item.started",
+            item: { id: "x", type: "command_execution", command: "ls" },
+          })}\n`,
+        );
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({
+            type: "item.completed",
+            item: { type: "agent_message", text: '{"ok":true}' },
+          })}\n`,
+        );
+        child.emitClose(0);
+      });
+      return child as unknown as ReturnType<SpawnFn>;
+    };
+    const runtime = createCodexRuntime({ model: "gpt-5-codex", spawnFn });
+    const result = await runtime.run(baseOpts());
+    expect(result.status).toBe("ok");
   });
 });
 

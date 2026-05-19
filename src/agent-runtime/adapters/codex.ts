@@ -20,7 +20,13 @@
  */
 
 import { type ChildProcess, spawn } from "node:child_process";
-import type { AgentResult, AgentRole, AgentRunOptions, AgentRuntime } from "../types.js";
+import type {
+  AgentActivityEvent,
+  AgentResult,
+  AgentRole,
+  AgentRunOptions,
+  AgentRuntime,
+} from "../types.js";
 
 /**
  * Injectable seam — defaults to `node:child_process`'s `spawn`. Tests
@@ -111,7 +117,7 @@ async function runOnceCodex(
     const combined = stdoutResidue + chunk;
     const lines = combined.split("\n");
     stdoutResidue = lines.pop() ?? "";
-    for (const line of lines) consumeJsonlLine(line, collected);
+    for (const line of lines) consumeJsonlLine(line, collected, run.onActivity);
   });
   child.stderr?.on("data", (chunk: string) => {
     stderrBuf += chunk;
@@ -122,7 +128,7 @@ async function runOnceCodex(
     child.once("error", () => resolve(null));
   });
   // Drain any final residue line that didn't end with a newline.
-  if (stdoutResidue.length > 0) consumeJsonlLine(stdoutResidue, collected);
+  if (stdoutResidue.length > 0) consumeJsonlLine(stdoutResidue, collected, run.onActivity);
   completed = true;
   clearTimeout(timer);
 
@@ -172,11 +178,21 @@ interface CollectedEvents {
  *   (item types: agent_message, reasoning, command_execution, file_change,
  *    mcp_tool_call, web_search, plan_update), turn.completed, error.
  *
- * We care about three: the final `agent_message` text, every
- * `turn.completed.usage` for token accounting, and `error` events for
- * diagnostic surfacing on non-zero exit.
+ * We care about four:
+ *   - the final `agent_message` text (item.completed) for the agent output,
+ *   - every `turn.completed.usage` for token accounting,
+ *   - `error` events for diagnostic surfacing on non-zero exit, and
+ *   - `item.started` for tool-style items + `item.completed` for `reasoning`
+ *     text, forwarded to `onActivity` so the CLI can stream "what is the
+ *     agent doing" lines. Tool-style items fire on `started` (not
+ *     `completed`) so the user sees work as it begins, matching the
+ *     claude-cli adapter's `tool_use`-on-emit semantics.
  */
-function consumeJsonlLine(line: string, out: CollectedEvents): void {
+function consumeJsonlLine(
+  line: string,
+  out: CollectedEvents,
+  onActivity: ((event: AgentActivityEvent) => void) | undefined,
+): void {
   const trimmed = line.trim();
   if (trimmed.length === 0) return;
   let event: unknown;
@@ -188,10 +204,17 @@ function consumeJsonlLine(line: string, out: CollectedEvents): void {
   }
   if (typeof event !== "object" || event === null) return;
   const e = event as Record<string, unknown>;
+  if (e.type === "item.started" && typeof e.item === "object" && e.item !== null) {
+    const activity = itemStartedToActivity(e.item as Record<string, unknown>);
+    if (activity && onActivity) onActivity(activity);
+    return;
+  }
   if (e.type === "item.completed" && typeof e.item === "object" && e.item !== null) {
     const item = e.item as Record<string, unknown>;
     if (item.type === "agent_message" && typeof item.text === "string") {
       out.finalText = item.text;
+    } else if (item.type === "reasoning" && typeof item.text === "string" && onActivity) {
+      onActivity({ kind: "assistant-text", text: item.text });
     }
     return;
   }
@@ -206,6 +229,26 @@ function consumeJsonlLine(line: string, out: CollectedEvents): void {
     const message = typeof e.message === "string" ? e.message : JSON.stringify(e).slice(0, 200);
     out.errors.push(message);
   }
+}
+
+/**
+ * Translate an `item.started` payload into a `tool-use` activity event.
+ * Returns `null` for text-style items (`agent_message`, `reasoning`) —
+ * those are surfaced from `item.completed` instead. The `input` carries
+ * every non-bookkeeping field from `item` so the CLI's heuristic
+ * formatter can pick a useful one (`command` for shell, primary string
+ * for MCP) without per-tool plumbing here.
+ */
+function itemStartedToActivity(item: Record<string, unknown>): AgentActivityEvent | null {
+  const itemType = typeof item.type === "string" ? item.type : "";
+  if (itemType.length === 0) return null;
+  if (itemType === "agent_message" || itemType === "reasoning") return null;
+  const input: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(item)) {
+    if (k === "type" || k === "id" || k === "status") continue;
+    input[k] = v;
+  }
+  return { kind: "tool-use", tool: itemType, input };
 }
 
 function numberOr0(v: unknown): number {
