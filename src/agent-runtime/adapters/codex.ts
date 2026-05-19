@@ -205,6 +205,11 @@ function consumeJsonlLine(
   if (typeof event !== "object" || event === null) return;
   const e = event as Record<string, unknown>;
   if (e.type === "item.started" && typeof e.item === "object" && e.item !== null) {
+    // Return here even when `itemStartedToActivity` declines the item
+    // (text-style types, missing `type` field): no other branch below
+    // wants `item.started` lines, and falling through would only matter if
+    // a future contributor added one. The `agent_message` text path lives
+    // exclusively on `item.completed`, not `item.started`.
     const activity = itemStartedToActivity(e.item as Record<string, unknown>);
     if (activity && onActivity) onActivity(activity);
     return;

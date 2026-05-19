@@ -431,6 +431,40 @@ describe("createCodexRuntime — activity streaming", () => {
     expect(seen).toEqual([]);
   });
 
+  test("item.started with missing or non-string type is silently dropped", async () => {
+    // Defensive: a malformed item (no `type`, or `type` not a string) must
+    // not crash the adapter or emit a malformed activity event. Codex sometimes
+    // prints non-spec lines during boot, and forward-compat shapes may
+    // omit fields the adapter doesn't recognize.
+    const spawnFn: SpawnFn = () => {
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({ type: "item.started", item: { command: "ls" } })}\n`,
+        );
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({ type: "item.started", item: { type: null, command: "ls" } })}\n`,
+        );
+        child.stdout.emit(
+          "data",
+          `${JSON.stringify({
+            type: "item.completed",
+            item: { type: "agent_message", text: '{"ok":true}' },
+          })}\n`,
+        );
+        child.emitClose(0);
+      });
+      return child as unknown as ReturnType<SpawnFn>;
+    };
+    const seen: AgentActivityEvent[] = [];
+    const runtime = createCodexRuntime({ model: "gpt-5-codex", spawnFn });
+    const result = await runtime.run(baseOpts({ onActivity: (e) => seen.push(e) }));
+    expect(result.status).toBe("ok");
+    expect(seen).toEqual([]);
+  });
+
   test("absence of onActivity is a no-op (adapter does not crash)", async () => {
     const spawnFn: SpawnFn = () => {
       const child = makeFakeChild();
