@@ -28,6 +28,7 @@ import type {
   AgentRunOptions,
   AgentRuntime,
 } from "../types.js";
+import { isRecord } from "./is-record.js";
 import { numberOr } from "./number-or.js";
 
 /**
@@ -232,20 +233,20 @@ function consumeJsonlLine(
     // Malformed line — Codex sometimes prints non-JSON setup text. Ignore.
     return;
   }
-  if (typeof event !== "object" || event === null) return;
-  const e = event as Record<string, unknown>;
-  if (e.type === "item.started" && typeof e.item === "object" && e.item !== null) {
+  if (!isRecord(event)) return;
+  const e = event;
+  if (e.type === "item.started" && isRecord(e.item)) {
     // Return here even when `itemStartedToActivity` declines the item
     // (text-style types, missing `type` field): no other branch below
     // wants `item.started` lines, and falling through would only matter if
     // a future contributor added one. The `agent_message` text path lives
     // exclusively on `item.completed`, not `item.started`.
-    const activity = itemStartedToActivity(e.item as Record<string, unknown>);
+    const activity = itemStartedToActivity(e.item);
     if (activity && onActivity) onActivity(activity);
     return;
   }
-  if (e.type === "item.completed" && typeof e.item === "object" && e.item !== null) {
-    const item = e.item as Record<string, unknown>;
+  if (e.type === "item.completed" && isRecord(e.item)) {
+    const item = e.item;
     if (item.type === "agent_message" && typeof item.text === "string") {
       out.finalText = item.text;
     } else if (item.type === "reasoning" && typeof item.text === "string" && onActivity) {
@@ -253,8 +254,8 @@ function consumeJsonlLine(
     }
     return;
   }
-  if (e.type === "turn.completed" && typeof e.usage === "object" && e.usage !== null) {
-    const usage = e.usage as Record<string, unknown>;
+  if (e.type === "turn.completed" && isRecord(e.usage)) {
+    const usage = e.usage;
     const input = numberOr(usage.input_tokens, 0);
     const output = numberOr(usage.output_tokens, 0);
     out.totalTokens += input + output;

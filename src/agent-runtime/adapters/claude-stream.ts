@@ -15,6 +15,7 @@
  * adapter still uses the raw line as a stall-detector heartbeat.
  */
 
+import { isRecord } from "./is-record.js";
 import { numberOr } from "./number-or.js";
 
 export type ClaudeStreamEvent =
@@ -103,8 +104,4 @@ export function extractFinalResult(events: readonly ClaudeStreamEvent[]): FinalR
     sandboxViolations: violations,
     subtype: result.subtype,
   };
-}
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
 }
