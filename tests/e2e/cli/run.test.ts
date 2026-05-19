@@ -953,6 +953,121 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCommand — signal handling (two-s
     });
   });
 
+  test("keep commit from cycle 1 is preserved when hard-abort fires during cycle 2", async () => {
+    // Regression: previously, the `finally` block always ran
+    // `resetToCommit(currentCheckpoint)` on hard-abort. When `currentCheckpoint`
+    // was captured at the *start* of cycle 2 and cycle 1's commit had just
+    // landed via `appendCycleEntry`, the reset target was the *pre-cycle-1*
+    // checkpoint — silently destroying the kept commit. The fix refreshes
+    // `currentCheckpoint` after each `appendCycleEntry` and gates the reset
+    // on `HEAD === currentCheckpoint`; if HEAD moved (i.e. a commit was
+    // produced) the reset becomes `git reset --hard HEAD` which preserves it.
+    await withInitedRepo(async ({ cwd, paths, worktreeRoot }) => {
+      let captured: SignalHandlers | null = null;
+      const installSignals = (h: SignalHandlers) => {
+        captured = h;
+        return () => {};
+      };
+
+      // Cycle 1: keep (Scout returns a task, Worker commits, Gatekeeper keeps).
+      // Cycle 2: Scout returns idle but only after a second pair of SIGINTs
+      //          arrives (the runtime fires them, then resolves with aborted).
+      let scoutCalls = 0;
+      const runtime: AgentRuntime = {
+        async run(opts: AgentRunOptions): Promise<AgentResult> {
+          if (opts.role === "worker") {
+            writeFileSync(join(worktreeRoot, "kept.ts"), "export const k = 1;\n");
+            runSync(worktreeRoot, "git", ["add", "kept.ts"]);
+            runSync(worktreeRoot, "git", ["commit", "-q", "-m", "feat: kept"]);
+            return {
+              output: JSON.stringify({ commitHash: "ignored", notes: "added kept" }),
+              tokensUsed: 100,
+              durationMs: 50,
+              status: "ok",
+            };
+          }
+          if (opts.role === "gatekeeper") {
+            return {
+              output: JSON.stringify({
+                status: "keep",
+                reason: "criterion met",
+                simplification: false,
+                learnings: "kept commit one",
+              }),
+              tokensUsed: 100,
+              durationMs: 50,
+              status: "ok",
+            };
+          }
+          // Scout. First call: task. Second call (cycle 2): fire two SIGINTs
+          // mid-flight and return aborted — simulates a hard-abort racing the
+          // boundary check after the previous cycle's kept commit landed.
+          scoutCalls++;
+          if (scoutCalls === 1) {
+            return {
+              output: JSON.stringify({
+                kind: "task",
+                what: "Add k",
+                why: "needed",
+                where: ["kept.ts"],
+                successCriteria: "k is exported.",
+                scopeJustification: "trivial",
+                generalizable: true,
+              }),
+              tokensUsed: 50,
+              durationMs: 25,
+              status: "ok",
+            };
+          }
+          // Cycle 2: two SIGINTs back-to-back.
+          if (captured) void captured.onSignal("SIGINT");
+          await new Promise((r) => setImmediate(r));
+          if (captured) void captured.onSignal("SIGINT");
+          await new Promise((r) => setImmediate(r));
+          return {
+            output: "",
+            tokensUsed: 0,
+            durationMs: 10,
+            status: "aborted",
+          };
+        },
+      };
+
+      const checkpointBefore = spawnSync("git", ["rev-parse", "HEAD"], {
+        cwd: worktreeRoot,
+        encoding: "utf8",
+      }).stdout.trim();
+
+      const { io } = captureIO();
+      const r = await runCommand(
+        { cwd },
+        { print: io.print, runtimeFactory: () => runtime, installSignalHandlers: installSignals },
+      );
+
+      expect(r.kind).toBe("ok");
+      // Cycle 1's kept commit must still be HEAD — the hard-abort path must
+      // NOT have reset to the pre-cycle-1 checkpoint.
+      const headAfter = spawnSync("git", ["rev-parse", "HEAD"], {
+        cwd: worktreeRoot,
+        encoding: "utf8",
+      }).stdout.trim();
+      expect(headAfter).not.toBe(checkpointBefore);
+      // The git log shows the feat: kept commit.
+      const log = spawnSync("git", ["log", "--oneline", "-3"], {
+        cwd: worktreeRoot,
+        encoding: "utf8",
+      }).stdout;
+      expect(log).toContain("feat: kept");
+      // The on-disk file from cycle 1 still exists.
+      expect(existsSync(join(worktreeRoot, "kept.ts"))).toBe(true);
+      // Cycle 1's log entry is on disk.
+      const logged = readFileSync(paths.logFile, "utf8").trim().split("\n");
+      const firstEntry = JSON.parse(logged[0] ?? "{}");
+      expect(firstEntry.status).toBe("keep");
+      expect(firstEntry.cycle).toBe(1);
+    });
+  });
+
   test("third+ SIGINT is ignored: no duplicate abort message, only one abort fires", async () => {
     await withInitedRepo(async ({ cwd }) => {
       let captured: SignalHandlers | null = null;

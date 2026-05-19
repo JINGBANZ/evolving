@@ -34,6 +34,7 @@ import type { AgentRole } from "../agent-runtime/toolset.js";
 import type { AgentActivityEvent } from "../agent-runtime/types.js";
 import { isCleanWorkingTree, verifyOnBranch } from "../git/branch.js";
 import { getCurrentCommitHash, resetToCommit } from "../git/checkpoint.js";
+import { runGit } from "../git/run-git.js";
 import { scrubBareRepoPlants } from "../git/worktree.js";
 import { runCycle } from "../orchestrator/run-cycle.js";
 import { loadConfig } from "../persistence/config-loader.js";
@@ -413,6 +414,20 @@ export async function runCommand(
       });
 
       await appendCycleEntry(layout.logPath, entry);
+      // Refresh `currentCheckpoint` immediately after the log entry persists.
+      // Without this, a hard-abort SIGINT fired in the gap between *this*
+      // iteration's commit landing and the *next* iteration's checkpoint
+      // refresh (top of loop) would target the previous iteration's
+      // checkpoint and roll back the just-kept commit. Refreshing here
+      // tightens the window to "between the commit and `appendCycleEntry`"
+      // (handled by the HEAD-vs-checkpoint guard in the `finally` block).
+      try {
+        currentCheckpoint = await getCurrentCommitHash(cycleCwd);
+      } catch {
+        // Best-effort refresh — a transient git failure here shouldn't
+        // tear down a cycle whose work already landed. The finally-block
+        // HEAD-vs-checkpoint guard is the load-bearing protection.
+      }
       cyclesRan++;
       lifetimeTokens += entry.tokens.scout + entry.tokens.worker + entry.tokens.gatekeeper;
 
@@ -454,7 +469,14 @@ export async function runCommand(
     //      landed just before the next-iteration boundary check exited
     //      the loop. The hard-abort path, by contrast, killed the Worker
     //      mid-flight; `currentCheckpoint` is the right target to wipe
-    //      any uncommitted edits.
+    //      any uncommitted edits — UNLESS the Worker already produced a
+    //      commit this iteration (HEAD ≠ currentCheckpoint). That can
+    //      happen on a second-SIGINT race fired *after* `runCycle`
+    //      returned a `keep` but *before* (or during) `appendCycleEntry`
+    //      persisted the log. Resetting to `currentCheckpoint` there
+    //      would silently destroy the kept commit. Instead, when HEAD has
+    //      moved we run `git reset --hard HEAD` to clean any uncommitted
+    //      residue without rolling back the commit itself.
     //   2. Release the lock BEFORE removing the signal handlers — if a
     //      SIGINT fires in the gap between `removeSignals()` and the OS
     //      delivering the default exit, no handler runs and the lock
@@ -463,7 +485,14 @@ export async function runCommand(
     if (aborted) {
       try {
         await scrubBareRepoPlants(layout.worktreeRoot, layout.runId);
-        await resetToCommit(cycleCwd, currentCheckpoint);
+        const headNow = await getCurrentCommitHash(cycleCwd);
+        if (headNow === currentCheckpoint) {
+          await resetToCommit(cycleCwd, currentCheckpoint);
+        } else {
+          // A commit was produced this iteration. Preserve it; only clean
+          // any uncommitted dirty state on top of it.
+          await runGit(cycleCwd, ["reset", "--hard", "HEAD"]);
+        }
       } catch (err) {
         io.print(`reset failed: ${(err as Error).message}`);
       }
