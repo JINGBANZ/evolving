@@ -139,13 +139,6 @@ async function runOnceAiSdk(
   const stop: StopCondition<ToolSet> = stepCountIs(maxSteps);
 
   const startedAt = Date.now();
-  // Caller-supplied signal may already be aborted by the time we're invoked.
-  // Short-circuit before kicking off generateText so we don't initiate a
-  // request only to immediately abort it.
-  if (run.signal?.aborted) {
-    return { output: "", tokensUsed: 0, durationMs: Date.now() - startedAt, status: "aborted" };
-  }
-
   const abortController = new AbortController();
   // Same `completed` / `timedOut` race-guard pattern as the claude-cli backend
   // — a setTimeout that fires *just after* generateText resolves must not
@@ -153,21 +146,27 @@ async function runOnceAiSdk(
   let completed = false;
   let timedOut = false;
   let aborted = false;
-  const timer = setTimeout(() => {
-    if (completed) return;
-    timedOut = true;
-    abortController.abort();
-  }, run.timeoutMs);
-  // Chain the caller-supplied signal into our internal controller so an
-  // external abort propagates into generateText's `abortSignal`. The
-  // listener is removed on the same path that clears the timer to avoid
-  // leaking against a long-lived orchestrator-scoped signal.
+  // Register the external-abort listener BEFORE the pre-aborted check.
+  // Without that ordering, an abort fired in the gap between a
+  // `signal.aborted` test and the `addEventListener` call would be lost
+  // — the listener would never install, `generateText` would run to
+  // completion against an unwatched signal, and the status would resolve
+  // as `ok` / `timeout` instead of `aborted`.
   const onExternalAbort = () => {
     if (completed) return;
     aborted = true;
     abortController.abort();
   };
   run.signal?.addEventListener("abort", onExternalAbort);
+  if (run.signal?.aborted) {
+    run.signal.removeEventListener("abort", onExternalAbort);
+    return { output: "", tokensUsed: 0, durationMs: Date.now() - startedAt, status: "aborted" };
+  }
+  const timer = setTimeout(() => {
+    if (completed) return;
+    timedOut = true;
+    abortController.abort();
+  }, run.timeoutMs);
 
   let result: GenerateTextResult<ToolSet, never> | null = null;
   let caught: unknown = null;

@@ -84,31 +84,30 @@ async function runOnceCodex(
   ];
 
   const startedAt = Date.now();
-  // Caller-supplied signal may already be aborted by the time we're invoked.
-  // Short-circuit before spawning so we don't launch a child only to
-  // immediately kill it.
-  if (run.signal?.aborted) {
-    return { output: "", tokensUsed: 0, durationMs: Date.now() - startedAt, status: "aborted" };
-  }
-
   const abortController = new AbortController();
   let completed = false;
   let timedOut = false;
   let aborted = false;
-  const timer = setTimeout(() => {
-    if (completed) return;
-    timedOut = true;
-    abortController.abort();
-  }, run.timeoutMs);
-  // Chain the caller-supplied signal so an external abort kills the child.
-  // The listener is removed on the same path that clears the timer to
-  // avoid leaking against a long-lived orchestrator-scoped signal.
+  // Register the external-abort listener FIRST, then re-check
+  // `signal.aborted`. This closes the TOCTOU window where an abort fired
+  // between an entry-point check and the listener install would be lost
+  // — the listener would never run, the child would complete, and the
+  // status would be reported as `ok` / `timeout` instead of `aborted`.
   const onExternalAbort = () => {
     if (completed) return;
     aborted = true;
     abortController.abort();
   };
   run.signal?.addEventListener("abort", onExternalAbort);
+  if (run.signal?.aborted) {
+    run.signal.removeEventListener("abort", onExternalAbort);
+    return { output: "", tokensUsed: 0, durationMs: Date.now() - startedAt, status: "aborted" };
+  }
+  const timer = setTimeout(() => {
+    if (completed) return;
+    timedOut = true;
+    abortController.abort();
+  }, run.timeoutMs);
 
   let child: ChildProcess;
   try {

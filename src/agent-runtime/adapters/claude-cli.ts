@@ -108,18 +108,6 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     throw new Error("createClaudeCliRuntime requires AgentRunOptions.role");
   }
   const startedAt = Date.now();
-  // Caller-supplied signal may already be aborted by the time we're invoked
-  // (e.g. the orchestrator received a hard SIGINT between scheduling this
-  // phase and us being awaited). Short-circuit before spawning so we don't
-  // launch a child only to immediately kill it.
-  if (run.signal?.aborted) {
-    return {
-      output: "",
-      tokensUsed: 0,
-      durationMs: Date.now() - startedAt,
-      status: "aborted",
-    };
-  }
   let settings: object;
   try {
     settings = buildClaudeSettings({
@@ -164,6 +152,33 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
   let stalled = false;
   let aborted = false;
   let lastEventAt = Date.now();
+  // Chain the caller-supplied signal FIRST, before any pre-aborted check.
+  // Otherwise an abort fired between an entry-point `signal.aborted` check
+  // and the `addEventListener` call would be lost: the listener would
+  // never install, the child would run to completion, and the status
+  // would be reported as `timeout` or `stalled` instead of `aborted`.
+  // Registering first then re-checking `signal.aborted` makes the window
+  // zero — any abort fired before registration is caught by the
+  // post-registration check; any abort after registration fires the
+  // listener.
+  const onExternalAbort = () => {
+    if (completed) return;
+    aborted = true;
+    abortController.abort();
+  };
+  run.signal?.addEventListener("abort", onExternalAbort);
+  if (run.signal?.aborted) {
+    // Listener is already registered; tear it down on the same path
+    // the success / fail / abort paths do — and short-circuit before
+    // launching a child only to immediately kill it.
+    run.signal.removeEventListener("abort", onExternalAbort);
+    return {
+      output: "",
+      tokensUsed: 0,
+      durationMs: Date.now() - startedAt,
+      status: "aborted",
+    };
+  }
   const timer = setTimeout(() => {
     if (completed) return;
     timedOut = true;
@@ -182,19 +197,6 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     },
     Math.max(1, Math.floor(ctx.stallTimeoutMs / 2)),
   );
-  // Chain the caller-supplied signal to our internal controller so an
-  // external abort kills the child. Tracked through a dedicated `aborted`
-  // flag (rather than reusing `stalled` / `timedOut`) so the final
-  // status-mapping below can report the most-specific cause. The
-  // `addEventListener` registration must be torn down on the same path
-  // that clears the timer / stallChecker — otherwise a long-lived
-  // orchestrator-scoped signal would leak this listener on every run.
-  const onExternalAbort = () => {
-    if (completed) return;
-    aborted = true;
-    abortController.abort();
-  };
-  run.signal?.addEventListener("abort", onExternalAbort);
 
   let child: ChildProcess;
   try {

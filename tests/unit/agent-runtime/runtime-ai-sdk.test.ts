@@ -303,6 +303,36 @@ describe("createAiSdkRuntime — external abort", () => {
     expect(result.tokensUsed).toBe(0);
     expect(calls).toBe(0);
   });
+
+  test("abort fired between addEventListener and the post-registration recheck still resolves as aborted", async () => {
+    // TOCTOU regression — see the matching test in runtime.test.ts for
+    // the full rationale. The adapter registers the abort listener before
+    // the pre-aborted check and re-checks `signal.aborted` afterwards so
+    // a race-fired abort isn't lost (the listener exists; the recheck
+    // observes the now-aborted state and short-circuits).
+    let calls = 0;
+    const fn: GenerateTextFn = (async () => {
+      calls += 1;
+      return buildResult();
+      // biome-ignore lint/suspicious/noExplicitAny: test seam
+    }) as any;
+    const runtime = createAiSdkRuntime({ model: "deepseek/deepseek-v4", generateTextFn: fn });
+    const external = new AbortController();
+    const sig = external.signal;
+    const origAdd = sig.addEventListener.bind(sig);
+    sig.addEventListener = ((type: string, listener: EventListener) => {
+      if (type === "abort") {
+        origAdd(type, listener);
+        external.abort();
+        return;
+      }
+      return origAdd(type, listener);
+    }) as typeof sig.addEventListener;
+
+    const result = await runtime.run(baseOpts({ signal: sig }));
+    expect(result.status).toBe("aborted");
+    expect(calls).toBe(0);
+  });
 });
 
 describe("createAiSdkRuntime — defaults", () => {

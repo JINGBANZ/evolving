@@ -531,6 +531,47 @@ describe("createClaudeCliRuntime — external abort", () => {
     expect(result.tokensUsed).toBe(0);
     expect(spawnCalled).toBe(false);
   });
+
+  test("abort fired between addEventListener and the post-registration recheck still resolves as aborted", async () => {
+    // TOCTOU regression: previously, the entry-point `signal.aborted` check
+    // ran BEFORE `addEventListener`. An abort fired in that window was lost
+    // — the listener never installed, the child ran to completion, and the
+    // status returned as `ok` / `timeout` / `stalled`. The fix registers
+    // the listener first and re-checks `signal.aborted` after registration,
+    // closing the window. Simulate that race by aborting from within the
+    // signal's own `addEventListener` override — guaranteed to fire after
+    // registration but before the recheck reads `signal.aborted`.
+    let spawnCalled = false;
+    const spawnFn: ClaudeCliSpawnFn = () => {
+      spawnCalled = true;
+      const child = makeFakeChild();
+      queueMicrotask(() => child.emitClose(0));
+      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+    };
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      allowedDomains: ["api.anthropic.com"],
+    });
+    const external = new AbortController();
+    const sig = external.signal;
+    const origAdd = sig.addEventListener.bind(sig);
+    sig.addEventListener = ((type: string, listener: EventListener) => {
+      if (type === "abort") {
+        // Install the listener, then immediately abort — the recheck after
+        // registration must see this and short-circuit.
+        origAdd(type, listener);
+        external.abort();
+        return;
+      }
+      return origAdd(type, listener);
+    }) as typeof sig.addEventListener;
+
+    const result = await runtime.run(baseOpts({ signal: sig }));
+    expect(result.status).toBe("aborted");
+    // The post-registration recheck short-circuits before spawn, so the
+    // child never starts.
+    expect(spawnCalled).toBe(false);
+  });
 });
 
 describe("createClaudeCliRuntime — stall detection", () => {

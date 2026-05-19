@@ -576,6 +576,36 @@ describe("createCodexRuntime — external abort", () => {
     expect(result.tokensUsed).toBe(0);
     expect(spawnCalled).toBe(false);
   });
+
+  test("abort fired between addEventListener and the post-registration recheck still resolves as aborted", async () => {
+    // TOCTOU regression — see the matching test in runtime.test.ts for
+    // the full rationale. The adapter must register the abort listener
+    // BEFORE the pre-aborted check and re-check `signal.aborted` after
+    // registration so a race-fired abort isn't lost.
+    let spawnCalled = false;
+    const spawnFn: SpawnFn = () => {
+      spawnCalled = true;
+      const child = makeFakeChild();
+      queueMicrotask(() => child.emitClose(0));
+      return child as unknown as ReturnType<SpawnFn>;
+    };
+    const runtime = createCodexRuntime({ model: "gpt-5-codex", spawnFn });
+    const external = new AbortController();
+    const sig = external.signal;
+    const origAdd = sig.addEventListener.bind(sig);
+    sig.addEventListener = ((type: string, listener: EventListener) => {
+      if (type === "abort") {
+        origAdd(type, listener);
+        external.abort();
+        return;
+      }
+      return origAdd(type, listener);
+    }) as typeof sig.addEventListener;
+
+    const result = await runtime.run(baseOpts({ signal: sig }));
+    expect(result.status).toBe("aborted");
+    expect(spawnCalled).toBe(false);
+  });
 });
 
 describe("createCodexRuntime — default spawn seam", () => {
