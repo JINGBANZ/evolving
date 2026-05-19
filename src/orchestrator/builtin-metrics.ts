@@ -43,10 +43,14 @@ export async function runBuiltinLoc(opts: RunBuiltinLocOptions): Promise<LocResu
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const env = opts.env;
 
-  const tokei = await tryTool("tokei", ["--output", "json"], opts.cwd, timeoutMs, env, parseTokei);
+  const tokei = await tryTool("tokei", ["--output", "json"], opts.cwd, timeoutMs, env, (s) =>
+    parseCodeCount(s, "Total"),
+  );
   if (tokei.value !== null) return { value: tokei.value, source: "tokei" };
 
-  const cloc = await tryTool("cloc", ["--json", "."], opts.cwd, timeoutMs, env, parseCloc);
+  const cloc = await tryTool("cloc", ["--json", "."], opts.cwd, timeoutMs, env, (s) =>
+    parseCodeCount(s, "SUM"),
+  );
   if (cloc.value !== null) return { value: cloc.value, source: "cloc" };
 
   if (!tokei.onPath && !cloc.onPath) return { value: null, source: null };
@@ -72,20 +76,10 @@ async function tryTool(
   return { value: parse(result.stdout), onPath: true };
 }
 
-function parseTokei(stdout: string): number | null {
+function parseCodeCount(stdout: string, key: "Total" | "SUM"): number | null {
   try {
-    const data = JSON.parse(stdout) as { Total?: { code?: unknown } };
-    const code = data?.Total?.code;
-    return typeof code === "number" && Number.isFinite(code) ? code : null;
-  } catch {
-    return null;
-  }
-}
-
-function parseCloc(stdout: string): number | null {
-  try {
-    const data = JSON.parse(stdout) as { SUM?: { code?: unknown } };
-    const code = data?.SUM?.code;
+    const data = JSON.parse(stdout) as Record<string, { code?: unknown } | undefined>;
+    const code = data?.[key]?.code;
     return typeof code === "number" && Number.isFinite(code) ? code : null;
   } catch {
     return null;
