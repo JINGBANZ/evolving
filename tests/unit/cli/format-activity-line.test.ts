@@ -40,14 +40,45 @@ describe("formatActivityLine", () => {
     );
   });
 
-  test("formats an unknown tool by stringifying its input", () => {
-    expect(formatActivityLine({ kind: "tool-use", tool: "Frobnicate", input: { x: 1 } })).toBe(
-      '· Frobnicate: {"x":1}',
+  test("formats an unknown tool by probing the priority key list", () => {
+    // MCP-style tool name + a recognized primary key in its input.
+    expect(
+      formatActivityLine({
+        kind: "tool-use",
+        tool: "mcp__notion__search",
+        input: { query: "design docs", filter: { page_size: 5 } },
+      }),
+    ).toBe("· mcp__notion__search: design docs");
+  });
+
+  test("falls back to the first non-empty string value when no priority key matches", () => {
+    expect(
+      formatActivityLine({
+        kind: "tool-use",
+        tool: "Frobnicate",
+        input: { strength: 5, label: "spin-up" },
+      }),
+    ).toBe("· Frobnicate: spin-up");
+  });
+
+  test("falls back to JSON-stringification when input has no string fields", () => {
+    expect(formatActivityLine({ kind: "tool-use", tool: "Counter", input: { count: 7 } })).toBe(
+      '· Counter: {"count":7}',
     );
   });
 
   test("falls back to the tool name when the unknown tool has empty input", () => {
     expect(formatActivityLine({ kind: "tool-use", tool: "DoThing", input: {} })).toBe("· DoThing");
+  });
+
+  test("prefers earlier priority keys over later ones (command beats description)", () => {
+    expect(
+      formatActivityLine({
+        kind: "tool-use",
+        tool: "Bash",
+        input: { command: "bun test", description: "run tests" },
+      }),
+    ).toBe("· Bash: bun test");
   });
 
   test("formats assistant-text with its first line", () => {

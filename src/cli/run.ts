@@ -481,11 +481,14 @@ function formatCycleSummary(entry: {
  * an empty string for events that should be skipped (e.g. an
  * `assistant-text` block that's pure whitespace).
  *
- * Per-tool summarization picks the most useful field from `input`:
- * Bash → `command`, file tools → `file_path`, search tools → `pattern`/
- * `query`/`url`. Unknown tools fall back to a JSON stringification.
- * Everything is truncated to {@link ACTIVITY_LINE_MAX} characters so a
- * long tool input or chatty narration doesn't dominate the terminal.
+ * Tool inputs are summarized with a backend-agnostic heuristic: probe a
+ * priority-ordered list of common "primary input" keys (`command`,
+ * `file_path`, `pattern`, etc.); fall back to the first non-empty string
+ * value, then to a JSON stringification. This handles built-in Claude
+ * Code tools, Codex stream items, MCP tools (`mcp__server__name`), and
+ * any future custom palette without a hardcoded registry. Everything is
+ * truncated to {@link ACTIVITY_LINE_MAX} characters so a long tool input
+ * or chatty narration doesn't dominate the terminal.
  */
 export function formatActivityLine(event: AgentActivityEvent): string {
   if (event.kind === "assistant-text") {
@@ -493,11 +496,30 @@ export function formatActivityLine(event: AgentActivityEvent): string {
     if (summary.length === 0) return "";
     return `· ${truncate(summary)}`;
   }
-  const detail = toolInputSummary(event.tool, event.input);
+  const detail = toolInputSummary(event.input);
   return detail ? `· ${event.tool}: ${truncate(detail)}` : `· ${event.tool}`;
 }
 
 const ACTIVITY_LINE_MAX = 100;
+
+/**
+ * Keys probed in priority order for the one-line tool-input summary.
+ * Ordering matters: a Bash call with both `command` and `description`
+ * should surface the command. Keep this list short and ordered by
+ * specificity (the most identifying field first); the trailing
+ * `Object.values` sweep handles anything not listed.
+ */
+const PRIMARY_INPUT_KEYS = [
+  "command", // Bash, Codex command_execution
+  "file_path", // Read/Edit/Write/NotebookEdit
+  "path", // Glob/Grep + many file-oriented MCP tools
+  "pattern", // Glob/Grep
+  "query", // WebSearch + search-style MCP tools
+  "url", // WebFetch
+  "description", // Task + generic
+  "prompt", // Task
+  "name", // generic identifier-style field
+];
 
 function firstLine(text: string): string {
   const idx = text.indexOf("\n");
@@ -510,28 +532,18 @@ function truncate(s: string): string {
   return `${s.slice(0, ACTIVITY_LINE_MAX - 1)}…`;
 }
 
-function toolInputSummary(tool: string, input: Record<string, unknown>): string {
-  const str = (k: string): string => (typeof input[k] === "string" ? (input[k] as string) : "");
-  switch (tool) {
-    case "Bash":
-      return firstLine(str("command"));
-    case "Read":
-    case "Edit":
-    case "Write":
-    case "NotebookEdit":
-      return str("file_path");
-    case "Glob":
-    case "Grep":
-      return str("pattern");
-    case "WebFetch":
-      return str("url");
-    case "WebSearch":
-      return str("query");
-    default: {
-      const json = safeJson(input);
-      return json.length > 0 && json !== "{}" ? json : "";
-    }
+function toolInputSummary(input: Record<string, unknown>): string {
+  for (const key of PRIMARY_INPUT_KEYS) {
+    const v = input[key];
+    if (typeof v === "string" && v.length > 0) return firstLine(v);
   }
+  // Last-resort sweep: pick the first non-empty string value in declaration
+  // order. Catches tools whose primary field has an unexpected name.
+  for (const v of Object.values(input)) {
+    if (typeof v === "string" && v.length > 0) return firstLine(v);
+  }
+  const json = safeJson(input);
+  return json.length > 0 && json !== "{}" ? json : "";
 }
 
 function safeJson(value: unknown): string {
