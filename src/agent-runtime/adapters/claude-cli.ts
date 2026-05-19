@@ -13,8 +13,10 @@
  * a final result via `extractFinalResult`.
  *
  * Stall detection: the adapter tracks the timestamp of the most recent
- * event observed on stdout and aborts if the gap exceeds
- * {@link STALL_TIMEOUT_MS}.
+ * non-empty line observed on stdout (parsed or not) and aborts if the
+ * gap exceeds {@link STALL_TIMEOUT_MS}. We deliberately treat unparsed
+ * lines as proof of life so that pure tool-use loops — which emit JSON
+ * kinds `parseClaudeStreamLine` drops — do not trip a false stall.
  */
 
 import { type ChildProcess, spawn } from "node:child_process";
@@ -197,11 +199,14 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     const lines = combined.split("\n");
     stdoutResidue = lines.pop() ?? "";
     for (const line of lines) {
+      // Any non-empty line on stdout proves the child is alive. We bump the
+      // inactivity timer here rather than only on parsed events because
+      // Claude Code emits many stream-json event kinds (`tool_use`,
+      // `tool_result`, thinking blocks) that `parseClaudeStreamLine`
+      // deliberately drops — those still mean the agent is working.
+      if (line.length > 0) lastEventAt = Date.now();
       const event = parseClaudeStreamLine(line);
-      if (event) {
-        events.push(event);
-        lastEventAt = Date.now();
-      }
+      if (event) events.push(event);
     }
   });
   child.stderr?.on("data", (chunk: string) => {
@@ -223,11 +228,9 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     child.once("error", () => resolve(null));
   });
   if (stdoutResidue.length > 0) {
+    lastEventAt = Date.now();
     const event = parseClaudeStreamLine(stdoutResidue);
-    if (event) {
-      events.push(event);
-      lastEventAt = Date.now();
-    }
+    if (event) events.push(event);
   }
   completed = true;
   clearTimeout(timer);

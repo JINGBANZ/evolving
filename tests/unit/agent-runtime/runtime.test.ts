@@ -531,6 +531,44 @@ describe("createClaudeCliRuntime — stall detection", () => {
     expect(result.status).toBe("ok");
     expect(result.output).toBe("answer");
   });
+
+  test("unparsed-but-non-empty stdout lines reset the stall timer", async () => {
+    // Regression: parseClaudeStreamLine drops `assistant`-messages whose only
+    // content is a `tool_use` block and `user`-messages carrying `tool_result`s.
+    // The adapter must still treat those lines as proof of life — otherwise an
+    // agent in a pure tool-use loop trips the inactivity timer despite stdout
+    // being active. Six tool_use heartbeats under a 50ms threshold then a result.
+    const spawnFn: ClaudeCliSpawnFn = () => {
+      const child = makeFakeChild();
+      (async () => {
+        for (let i = 0; i < 6; i++) {
+          await new Promise((r) => setTimeout(r, 15));
+          child.stdout.emit(
+            "data",
+            `${JSON.stringify({
+              type: "assistant",
+              message: {
+                content: [
+                  { type: "tool_use", id: `t${i}`, name: "Bash", input: { command: "ls" } },
+                ],
+              },
+            })}\n`,
+          );
+        }
+        child.stdout.emit("data", resultLine("answer"));
+        child.emitClose(0);
+      })();
+      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+    };
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      allowedDomains: ["api.anthropic.com"],
+      stallTimeoutMs: 50,
+    });
+    const result = await runtime.run(baseOpts({ timeoutMs: 2_000 }));
+    expect(result.status).toBe("ok");
+    expect(result.output).toBe("answer");
+  });
 });
 
 describe("createClaudeCliRuntime — retrospector role + logPath", () => {
