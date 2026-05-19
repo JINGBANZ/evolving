@@ -126,6 +126,13 @@ export interface CycleDeps {
    * "metric was skipped this cycle" without re-deriving from log entries.
    */
   onMetricResult?: (phase: "baseline" | "postWork", event: MetricResultEvent) => void;
+  /**
+   * Optional progress hook fired at every phase transition. Lets the CLI
+   * stream "→ scout", "→ worker", etc. so the user sees what's happening
+   * during the many-minute agent calls instead of staring at a frozen
+   * terminal until the cycle finishes.
+   */
+  onPhase?: (phase: CrashEntry["phase"]) => void;
 }
 
 /** Wall-clock cap on `setup.command`. Generous because cold installs can be slow. */
@@ -223,6 +230,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
   // file at the worktree root would let the very next `git rev-parse` be
   // misinterpreted, so the scrub gates everything that follows.
   let phase: CrashEntry["phase"] = "preflight";
+  deps.onPhase?.(phase);
   let task: string | null = null;
   let baselineSnap: TestSnapshot | undefined;
   let postWorkSnap: TestSnapshot | undefined;
@@ -268,6 +276,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
   try {
     // ----- Setup-staleness phase --------------------------------------
     phase = "setup";
+    deps.onPhase?.(phase);
     if (await needsReinstall(deps)) {
       const r = await sandbox.spawn({
         command: deps.config.setup?.command ?? "",
@@ -287,6 +296,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
 
     // ----- Baseline tests + metrics ------------------------------------
     phase = "baseline";
+    deps.onPhase?.(phase);
     const baseline = await runTests({
       cwd: deps.cwd,
       command: deps.config.testing.command,
@@ -317,6 +327,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
 
     // ----- Scout -------------------------------------------------------
     phase = "scout";
+    deps.onPhase?.(phase);
     const coverageMet = baseline.coverage >= deps.config.testing.coverageThreshold;
     const constraint = coverageMet
       ? null
@@ -367,6 +378,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
 
     // ----- Worker ------------------------------------------------------
     phase = "worker";
+    deps.onPhase?.(phase);
     const workerInput = formatWorkerInput(scoutResult.output);
     const workerResult = await runWorker(base, workerInput);
     tokenTotals.worker = workerResult.tokensUsed;
@@ -407,6 +419,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
 
     // ----- Post-work tests + metrics ----------------------------------
     phase = "test";
+    deps.onPhase?.(phase);
     const postWork = await runTests({
       cwd: deps.cwd,
       command: deps.config.testing.command,
@@ -431,6 +444,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
 
     // ----- Diff classification ----------------------------------------
     phase = "diff-classifier";
+    deps.onPhase?.(phase);
     // Scrub before every orchestrator-side git invocation: the agent may
     // have planted a bare-repo file during its phase, and the next git
     // call would reinterpret the worktree root if it survived.
@@ -447,6 +461,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
 
     // ----- Gatekeeper -------------------------------------------------
     phase = "gatekeeper";
+    deps.onPhase?.(phase);
     const gateInput = formatGatekeeperInput({
       task: scoutResult.output,
       rawDiff,

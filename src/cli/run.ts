@@ -183,6 +183,8 @@ export async function runCommand(
   const configPath = join(opts.cwd, "evolving.config.json");
   // The cycle operates inside the per-run worktree.
   const cycleCwd = layout.worktreeRoot;
+  io.print(`starting run ${layout.runId} on branch ${layout.branch}`);
+  io.print(`  worktree: ${layout.worktreeRoot}`);
 
   // Pre-flight: branch + clean tree per spec §8. Scrub bare-repo plants
   // first — spec §6 (S-R3-3) requires the scrub before every orchestrator-
@@ -294,6 +296,7 @@ export async function runCommand(
   // trips, wasting the user's time and producing nothing actionable.
   // The lock is already held; release it before returning the
   // preflight-failed exit so a follow-up `evolving run` isn't blocked.
+  io.print(`baseline preflight: \`${config.testing.command}\` (this may take a moment)...`);
   const preflight = await runBaselinePreflight({
     cwd: cycleCwd,
     command: config.testing.command,
@@ -339,6 +342,7 @@ export async function runCommand(
       await scrubBareRepoPlants(layout.worktreeRoot, layout.runId);
       currentCheckpoint = await getCurrentCommitHash(cycleCwd);
 
+      io.print(`▸ cycle ${cycleNumber} starting`);
       const entry = await runCycle({
         cwd: cycleCwd,
         config,
@@ -358,6 +362,9 @@ export async function runCommand(
           // the user notices before relying on the (silent) `null` endpoint.
           if (event.reason === null || event.reason === "skipped") return;
           io.print(`metric ${event.name} (${phase}): ${event.reason}`);
+        },
+        onPhase: (phase) => {
+          io.print(`  → ${phaseLabel(phase)}`);
         },
       });
 
@@ -457,6 +464,34 @@ function formatCycleSummary(entry: {
   const tok = entry.tokens.scout + entry.tokens.worker + entry.tokens.gatekeeper;
   const sec = entry.duration_s.toFixed(1);
   return `cycle ${entry.cycle}: ${entry.status} · ${sec}s · ${tok} tokens`;
+}
+
+/**
+ * Map a CrashEntry["phase"] tag to a one-line human description for the
+ * inline progress stream. Names mirror the spec phases so log entries
+ * remain easy to correlate with what the user saw on stdout.
+ */
+function phaseLabel(phase: string): string {
+  switch (phase) {
+    case "preflight":
+      return "preflight (scrub + checkpoint)";
+    case "setup":
+      return "setup (installing deps if stale)";
+    case "baseline":
+      return "baseline tests + metrics";
+    case "scout":
+      return "scout (picking a task — calling agent)";
+    case "worker":
+      return "worker (executing task — calling agent)";
+    case "test":
+      return "post-work tests + metrics";
+    case "diff-classifier":
+      return "classifying diff";
+    case "gatekeeper":
+      return "gatekeeper (judging — calling agent)";
+    default:
+      return phase;
+  }
 }
 
 function defaultInstallSignalHandlers(handlers: SignalHandlers): () => void {
