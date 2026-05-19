@@ -18,6 +18,7 @@ function makeSandbox(result: {
       exitCode: result.exitCode,
       violations: [],
       timedOut: result.timedOut ?? false,
+      aborted: false,
     }),
   } as unknown as SandboxManager;
 }
@@ -57,7 +58,7 @@ describe("runBaselinePreflight", () => {
       sandbox,
     });
     expect(r.ok).toBe(false);
-    if (!r.ok) {
+    if (!r.ok && !("aborted" in r && r.aborted === true)) {
       expect(r.passed).toBe(5);
       expect(r.failed).toBe(1);
       // The summary should include the `(fail)` line so the user can

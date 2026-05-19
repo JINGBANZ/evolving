@@ -33,6 +33,7 @@ function fakeSandbox(events: Array<{ line: string; command?: string; timestamp: 
       // biome-ignore lint/suspicious/noExplicitAny: test fake — store type is irrelevant here
       violations: store as any,
       timedOut: false,
+      aborted: false,
     }),
     // biome-ignore lint/suspicious/noExplicitAny: test fake — duck-type store
     violations: () => store as any,

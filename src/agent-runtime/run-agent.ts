@@ -32,6 +32,9 @@ import {
   type GatekeeperOutput,
   gatekeeperOutput,
   gatekeeperOutputJsonSchema,
+  type PrWriterOutput,
+  prWriterOutput,
+  prWriterOutputJsonSchema,
   type RetrospectorOutput,
   retrospectorOutput,
   retrospectorOutputJsonSchema,
@@ -86,6 +89,16 @@ export interface RunAgentBase {
    * phase header.
    */
   onActivity?: (event: AgentActivityEvent) => void;
+  /**
+   * Optional caller-owned AbortSignal. Forwarded verbatim into every
+   * `runtime.run(...)` call (first attempt + schema-retry, if any). Carried
+   * on `RunAgentBase` so `runCycle` plumbs it once and all four role helpers
+   * (Scout / Worker / Gatekeeper / Retrospector) thread it without per-role
+   * argument changes. When the signal fires, the adapter returns
+   * `status: "aborted"` and `runAgent` surfaces it as `{ kind: "aborted" }`
+   * — no schema-retry, no remapping to `error`.
+   */
+  signal?: AbortSignal;
 }
 
 export interface RunAgentParams<TOutput> extends RunAgentBase {
@@ -121,6 +134,22 @@ export type RunAgentResult<TOutput> =
        * not just "runtime failed."
        */
       previousSchemaError?: string;
+    }
+  | {
+      /**
+       * The caller-supplied `signal` fired before (or during) the run. Distinct
+       * from `runtime-failed` so the orchestrator can short-circuit the cycle
+       * cleanly — abort is "user requested stop", not "transient error worth
+       * surfacing as a crash". The cycle does NOT retry an aborted run.
+       *
+       * `tokensUsed` / `durationMs` are best-effort accounting from whichever
+       * runtime call(s) ran before the abort fired; zero when the signal was
+       * already aborted on entry.
+       */
+      kind: "aborted";
+      rawOutput: string;
+      tokensUsed: number;
+      durationMs: number;
     };
 
 /**
@@ -176,6 +205,31 @@ export function runRetrospector(
   });
 }
 
+/**
+ * Off-pipeline convenience wrapper for the PR-writer role (spec §13). The
+ * orchestrator (`evolving pr`) invokes this once per run to produce a
+ * `{title, body}` pair from the cycle commit list and a diff summary; the
+ * structured result is then forwarded to `gh pr create`.
+ *
+ * Like `runRetrospector`, the PR writer runs outside the cycle loop, so the
+ * shared preamble's `cycleNumber` carries no operational meaning — the CLI
+ * passes `cycleNumber: 0` and a synthesized history summary describing the
+ * commit list. The preamble's autonomy framing and JSON-Schema injection
+ * still apply.
+ */
+export function runPrWriter(
+  base: RunAgentBase,
+  input: string,
+): Promise<RunAgentResult<PrWriterOutput>> {
+  return runAgent({
+    ...base,
+    role: "pr-writer",
+    input,
+    schema: prWriterOutput,
+    jsonSchema: prWriterOutputJsonSchema,
+  });
+}
+
 export async function runAgent<TOutput>(
   params: RunAgentParams<TOutput>,
 ): Promise<RunAgentResult<TOutput>> {
@@ -189,6 +243,18 @@ export async function runAgent<TOutput>(
   // adapters ignore the field. ADR 019.
   const logPath = params.role === "retrospector" ? params.toolsetPaths.logPath : undefined;
 
+  // Pre-flight check: if the caller already aborted before we even tried,
+  // skip the runtime entirely. The adapter would otherwise spawn a child
+  // just to kill it; this is the obvious shortcut.
+  if (params.signal?.aborted) {
+    return {
+      kind: "aborted",
+      rawOutput: "",
+      tokensUsed: 0,
+      durationMs: 0,
+    };
+  }
+
   // First attempt.
   const first = await params.runtime.run({
     systemPrompt,
@@ -198,7 +264,19 @@ export async function runAgent<TOutput>(
     role: params.role,
     logPath,
     onActivity: params.onActivity,
+    signal: params.signal,
   });
+  if (first.status === "aborted") {
+    // Caller-cancellation never retries — the user asked us to stop, not
+    // to try again. Surface the raw output (likely empty) and accounting
+    // from the partial run.
+    return {
+      kind: "aborted",
+      rawOutput: first.output,
+      tokensUsed: first.tokensUsed,
+      durationMs: first.durationMs,
+    };
+  }
   if (first.status !== "ok") return runtimeFailed(first);
 
   const firstParse = parseOutput(first.output, params.schema);
@@ -214,6 +292,18 @@ export async function runAgent<TOutput>(
 
   // One-shot retry — feed the Zod error back as a follow-up user message.
   // The runtime is stateless per call, so we reconstruct the prior context.
+  // Skip the retry if the caller aborted between the first call and now;
+  // also skip if the signal is already aborted (a slow first call may have
+  // returned `ok` after the abort fired, in which case we still honor the
+  // cancellation rather than queue another runtime call).
+  if (params.signal?.aborted) {
+    return {
+      kind: "aborted",
+      rawOutput: first.output,
+      tokensUsed: first.tokensUsed,
+      durationMs: first.durationMs,
+    };
+  }
   const retryInput = composeRetryInput(params.input, first.output, firstParse.error);
   const retry = await params.runtime.run({
     systemPrompt,
@@ -223,10 +313,19 @@ export async function runAgent<TOutput>(
     role: params.role,
     logPath,
     onActivity: params.onActivity,
+    signal: params.signal,
   });
   const totalTokens = first.tokensUsed + retry.tokensUsed;
   const totalDuration = first.durationMs + retry.durationMs;
 
+  if (retry.status === "aborted") {
+    return {
+      kind: "aborted",
+      rawOutput: retry.output,
+      tokensUsed: totalTokens,
+      durationMs: totalDuration,
+    };
+  }
   if (retry.status !== "ok") {
     // Preserve the first-attempt schema error — the retry runtime-fail isn't
     // the root cause; the agent already produced bad output once and only
@@ -297,6 +396,7 @@ function phaseTimeoutMs(role: AgentRole, config: Config): number {
     case "gatekeeper":
       return config.runtime.timeBudget.gatekeeper * minute;
     case "retrospector":
+    case "pr-writer":
       // Off-pipeline; budget ourselves the worker timeout as a generous upper bound.
       return config.runtime.timeBudget.worker * minute;
   }
@@ -369,8 +469,19 @@ function runtimeFailed<TOutput>(r: RuntimeResult): RunAgentResult<TOutput> {
   };
 }
 
+/**
+ * Maps an adapter-level runtime status onto the orchestrator-facing
+ * `runtime-failed` status set. Every caller is expected to have already
+ * branched on `"ok"` and `"aborted"` before reaching this helper — the
+ * `"aborted"` arm is dead code in practice, but we keep it explicit
+ * (rather than throwing) so this function stays total over the runtime
+ * status union and TypeScript catches any future status that lands in
+ * the union without an orchestrator-side handler. Routing a stray abort
+ * to `"error"` is a defensive fallback; the dedicated `kind: "aborted"`
+ * RunAgentResult is always taken on the real codepath.
+ */
 function mapRuntimeStatus(
-  status: "ok" | "stalled" | "timeout" | "error",
+  status: "ok" | "stalled" | "timeout" | "error" | "aborted",
 ): "stalled" | "timeout" | "error" {
   if (status === "stalled") return "stalled";
   if (status === "timeout") return "timeout";

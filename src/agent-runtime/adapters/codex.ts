@@ -83,10 +83,26 @@ async function runOnceCodex(
     composedInput,
   ];
 
-  const abortController = new AbortController();
   const startedAt = Date.now();
+  const abortController = new AbortController();
   let completed = false;
   let timedOut = false;
+  let aborted = false;
+  // Register the external-abort listener FIRST, then re-check
+  // `signal.aborted`. This closes the TOCTOU window where an abort fired
+  // between an entry-point check and the listener install would be lost
+  // — the listener would never run, the child would complete, and the
+  // status would be reported as `ok` / `timeout` instead of `aborted`.
+  const onExternalAbort = () => {
+    if (completed) return;
+    aborted = true;
+    abortController.abort();
+  };
+  run.signal?.addEventListener("abort", onExternalAbort);
+  if (run.signal?.aborted) {
+    run.signal.removeEventListener("abort", onExternalAbort);
+    return { output: "", tokensUsed: 0, durationMs: Date.now() - startedAt, status: "aborted" };
+  }
   const timer = setTimeout(() => {
     if (completed) return;
     timedOut = true;
@@ -99,6 +115,7 @@ async function runOnceCodex(
   } catch (err) {
     completed = true;
     clearTimeout(timer);
+    run.signal?.removeEventListener("abort", onExternalAbort);
     return {
       output: errorMessageOf(err),
       tokensUsed: 0,
@@ -131,7 +148,18 @@ async function runOnceCodex(
   if (stdoutResidue.length > 0) consumeJsonlLine(stdoutResidue, collected, run.onActivity);
   completed = true;
   clearTimeout(timer);
+  run.signal?.removeEventListener("abort", onExternalAbort);
 
+  // External abort takes precedence over timeout: when both fired in a
+  // tight race, the caller-driven cancel is the more-specific cause.
+  if (aborted) {
+    return {
+      output: "",
+      tokensUsed: collected.totalTokens,
+      durationMs: Date.now() - startedAt,
+      status: "aborted",
+    };
+  }
   if (timedOut) {
     return {
       output: "",

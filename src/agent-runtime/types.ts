@@ -13,7 +13,7 @@
 
 import type { Tool } from "../tool/types.js";
 
-export type AgentRole = "scout" | "worker" | "gatekeeper" | "retrospector";
+export type AgentRole = "scout" | "worker" | "gatekeeper" | "retrospector" | "pr-writer";
 
 /**
  * Adapter-neutral activity event surfaced to the orchestrator during a
@@ -50,8 +50,12 @@ export interface AgentResult {
    *   regardless of activity."
    * - `timeout` — the wall-clock budget timer fired.
    * - `error` — anything else (SDK error, non-stop finishReason, etc.).
+   * - `aborted` — the caller-supplied AbortSignal fired; the child was killed
+   *   and no result is available. Distinct from `timeout` / `stalled` (which
+   *   are owned by the adapter's own internal timers) so the orchestrator can
+   *   distinguish "user cancelled" from "adapter gave up on its own".
    */
-  status: "ok" | "stalled" | "timeout" | "error";
+  status: "ok" | "stalled" | "timeout" | "error" | "aborted";
 }
 
 export interface AgentRunOptions {
@@ -93,6 +97,16 @@ export interface AgentRunOptions {
    * must be cheap and non-throwing — the adapter does not catch.
    */
   onActivity?: (event: AgentActivityEvent) => void;
+  /**
+   * Optional caller-owned AbortSignal. When provided, the orchestrator (or
+   * any other caller) can cancel an in-flight run by aborting the controller
+   * the signal belongs to. The adapter chains this signal to its own internal
+   * AbortController so the spawned child (or in-process SDK call) is killed
+   * promptly. A run cancelled this way returns `status: "aborted"` rather
+   * than `stalled` / `timeout`, which are reserved for the adapter's own
+   * internal time-based bailouts.
+   */
+  signal?: AbortSignal;
 }
 
 export interface AgentRuntime {

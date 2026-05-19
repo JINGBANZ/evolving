@@ -14,6 +14,44 @@
 import { join } from "node:path";
 import type { AgentRole } from "../types.js";
 
+/**
+ * Patterns the pr-writer arm denies. The PR body is posted to GitHub —
+ * keeping these paths out of the agent's read scope means a careless or
+ * adversarial prompt cannot exfiltrate credentials through the body
+ * text. Two parallel forms because two layers consume them: filesystem
+ * paths (joined to the worktree root) for the kernel sandbox, and glob
+ * strings for Claude Code's `permissions.deny` `Read(<glob>)` rules.
+ *
+ * Keep in sync with the spec §15 "Security" subsection.
+ */
+export const PR_WRITER_SECRET_PATHS: readonly string[] = [
+  ".env",
+  ".env.*",
+  "**/.env",
+  "**/.env.*",
+  "*.pem",
+  "**/*.pem",
+  "*.key",
+  "**/*.key",
+  ".git/config",
+  ".git/credentials",
+  "secrets/**",
+  ".aws/**",
+  ".ssh/**",
+];
+
+export const PR_WRITER_SECRET_PATTERNS: readonly string[] = [
+  "**/.env",
+  "**/.env.*",
+  "**/*.pem",
+  "**/*.key",
+  "**/.git/config",
+  "**/.git/credentials",
+  "**/secrets/**",
+  "**/.aws/**",
+  "**/.ssh/**",
+];
+
 export interface ClaudeSettingsContext {
   role: AgentRole;
   worktreePath: string;
@@ -53,6 +91,39 @@ export function buildClaudeSettings(ctx: ClaudeSettingsContext): object {
         permissions: {
           allow: ["Read(*)", "Glob(*)", "Grep(*)"],
           deny: ["Edit(*)", "Write(*)", "Bash(*)"],
+        },
+      };
+    case "pr-writer":
+      // pr-writer runs read-only like scout/gatekeeper, BUT its output (the
+      // PR body) is forwarded to `gh pr create` and posted publicly. The
+      // role's filesystem read access spans the entire worktree, which can
+      // legitimately contain checked-in `.env.example` / pem fixtures, plus
+      // any out-of-band secrets a user leaves there. We layer denies at both
+      // the kernel sandbox (`sandbox.filesystem.denyRead`) and the
+      // Claude Code permission gate (`permissions.deny.Read(...)`) so neither
+      // a file-tool nor a glob/grep can surface secrets into the agent's
+      // context. Pattern syntax:
+      //   - `sandbox.filesystem.denyRead`: absolute-path glob fragments
+      //     joined to the worktree root. Seatbelt/bubblewrap match by path.
+      //   - `permissions.deny`: Claude Code rule strings; `Read(<glob>)`
+      //     blocks the in-process Read tool before it hits the OS.
+      return {
+        sandbox: {
+          ...baseSandbox,
+          filesystem: {
+            allowRead: [ctx.worktreePath],
+            denyRead: PR_WRITER_SECRET_PATHS.map((p) => join(ctx.worktreePath, p)),
+            allowWrite: [],
+          },
+        },
+        permissions: {
+          allow: ["Read(*)", "Glob(*)", "Grep(*)"],
+          deny: [
+            "Edit(*)",
+            "Write(*)",
+            "Bash(*)",
+            ...PR_WRITER_SECRET_PATTERNS.map((p) => `Read(${p})`),
+          ],
         },
       };
     case "worker":

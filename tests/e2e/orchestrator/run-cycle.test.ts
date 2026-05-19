@@ -139,6 +139,7 @@ const rolePrompts: Record<AgentRole, string> = {
   worker: "worker role prompt",
   gatekeeper: "gatekeeper role prompt",
   retrospector: "retrospector role prompt",
+  "pr-writer": "pr-writer role prompt",
 };
 
 interface RepoSetup {
@@ -1103,6 +1104,7 @@ const passingTestSpawn: SandboxedSpawnResult = {
   exitCode: 0,
   violations: { violations: [] } as unknown as SandboxedSpawnResult["violations"],
   timedOut: false,
+  aborted: false,
 };
 
 describe("runCycle — preflight phase (Task 27)", () => {
@@ -1243,6 +1245,7 @@ describe("runCycle — setup phase (Task 27)", () => {
             exitCode: 0,
             violations: { violations: [] } as unknown as SandboxedSpawnResult["violations"],
             timedOut: false,
+            aborted: false,
           },
         },
         { match: () => true, result: passingTestSpawn },
@@ -1305,6 +1308,7 @@ describe("runCycle — setup phase (Task 27)", () => {
             exitCode: 0,
             violations: { violations: [] } as unknown as SandboxedSpawnResult["violations"],
             timedOut: false,
+            aborted: false,
           },
         },
         { match: () => true, result: passingTestSpawn },
@@ -1395,6 +1399,7 @@ describe("runCycle — setup phase (Task 27)", () => {
             exitCode: 127,
             violations: { violations: [] } as unknown as SandboxedSpawnResult["violations"],
             timedOut: false,
+            aborted: false,
           },
         },
       ]);
@@ -1445,6 +1450,7 @@ describe("runCycle — setup phase (Task 27)", () => {
             exitCode: null,
             violations: { violations: [] } as unknown as SandboxedSpawnResult["violations"],
             timedOut: true,
+            aborted: false,
           },
         },
       ]);
@@ -1514,6 +1520,7 @@ describe("runCycle — setup phase (Task 27)", () => {
             exitCode: 0,
             violations: { violations: [] } as unknown as SandboxedSpawnResult["violations"],
             timedOut: false,
+            aborted: false,
           },
         },
         { match: () => true, result: passingTestSpawn },
@@ -1544,6 +1551,209 @@ describe("runCycle — setup phase (Task 27)", () => {
       });
       expect(result.status).toBe("idle");
       expect(setupRan).toBe(1);
+    });
+  });
+});
+
+// -------------------------------------------------------------------- //
+// M1.2 — caller AbortSignal short-circuits the cycle                    //
+// -------------------------------------------------------------------- //
+//
+// Spec contract: when the orchestrator's `signal` fires, the in-flight
+// phase returns `{ kind: "aborted" }`, runCycle skips every remaining
+// phase, and the result is an `IdleEntry` whose learnings string names
+// the phase that observed the abort. runCycle does NOT call resetToCommit
+// on this path — the SIGINT handler (M1.4) owns the hard-abort reset.
+describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCycle — abort short-circuit", () => {
+  test("pre-aborted signal: no phase runs, returns interrupted idle entry", async () => {
+    await withCycleRepo({}, async (cwd) => {
+      const calls: string[] = [];
+      const runtime: AgentRuntime = {
+        async run(opts: AgentRunOptions) {
+          calls.push(opts.role ?? "?");
+          // Honor the signal explicitly — runAgent's pre-flight guard should
+          // also catch it before we get here.
+          if (opts.signal?.aborted) {
+            return { output: "", tokensUsed: 0, durationMs: 0, status: "aborted" };
+          }
+          throw new Error("runtime was called despite pre-aborted signal");
+        },
+      };
+      const controller = new AbortController();
+      controller.abort();
+      const result = await runCycle({ ...baseDeps(cwd, runtime), signal: controller.signal });
+      expect(result.status).toBe("idle");
+      if (result.status === "idle") {
+        expect(result.learnings).toContain("interrupted");
+        expect(result.learnings).toContain("scout"); // Scout was the next phase
+      }
+      // The runtime must not have been called at all — runAgent's pre-flight
+      // guard short-circuits before issuing the first runtime.run.
+      expect(calls).toHaveLength(0);
+    });
+  });
+
+  test("Worker abort: Scout runs, Worker aborts, Gatekeeper is NOT called", async () => {
+    await withCycleRepo({}, async (cwd) => {
+      const controller = new AbortController();
+      const calls: string[] = [];
+      const runtime: AgentRuntime = {
+        async run(opts: AgentRunOptions) {
+          const role = opts.role ?? "?";
+          calls.push(role);
+          if (role === "scout") {
+            return {
+              output: JSON.stringify(validScout()),
+              tokensUsed: 100,
+              durationMs: 50,
+              status: "ok",
+            };
+          }
+          if (role === "worker") {
+            // Caller cancels mid-Worker — fire the abort and report aborted.
+            controller.abort();
+            return { output: "", tokensUsed: 42, durationMs: 13, status: "aborted" };
+          }
+          throw new Error(`gatekeeper must not be called when Worker aborted; got role=${role}`);
+        },
+      };
+
+      const before = spawnSync("git", ["rev-parse", "HEAD"], {
+        cwd,
+        encoding: "utf8",
+      }).stdout.trim();
+      const result = await runCycle({ ...baseDeps(cwd, runtime), signal: controller.signal });
+      const after = spawnSync("git", ["rev-parse", "HEAD"], {
+        cwd,
+        encoding: "utf8",
+      }).stdout.trim();
+
+      // Exactly two runtime calls: Scout (ok) + Worker (aborted). Gatekeeper
+      // must not run.
+      expect(calls).toEqual(["scout", "worker"]);
+      expect(result.status).toBe("idle");
+      if (result.status === "idle") {
+        expect(result.learnings).toContain("interrupted");
+        expect(result.learnings).toContain("worker");
+        // Worker token accounting flows into the entry.
+        expect(result.tokens.scout).toBe(100);
+        expect(result.tokens.worker).toBe(42);
+        expect(result.tokens.gatekeeper).toBe(0);
+      }
+      // No reset on the abort path — runCycle leaves HEAD untouched (the
+      // SIGINT handler is responsible for resetting if needed).
+      expect(after).toBe(before);
+    });
+  });
+
+  test("Scout abort: no Worker, no Gatekeeper, no commit", async () => {
+    await withCycleRepo({}, async (cwd) => {
+      const controller = new AbortController();
+      const calls: string[] = [];
+      const runtime: AgentRuntime = {
+        async run(opts: AgentRunOptions) {
+          const role = opts.role ?? "?";
+          calls.push(role);
+          if (role === "scout") {
+            controller.abort();
+            return { output: "", tokensUsed: 5, durationMs: 7, status: "aborted" };
+          }
+          throw new Error(`only Scout should run; got role=${role}`);
+        },
+      };
+      const result = await runCycle({ ...baseDeps(cwd, runtime), signal: controller.signal });
+      expect(calls).toEqual(["scout"]);
+      expect(result.status).toBe("idle");
+      if (result.status === "idle") {
+        expect(result.learnings).toContain("interrupted");
+        expect(result.learnings).toContain("scout");
+        expect(result.tokens.scout).toBe(5);
+        expect(result.tokens.worker).toBe(0);
+        expect(result.tokens.gatekeeper).toBe(0);
+      }
+    });
+  });
+
+  test("setup-phase sandbox abort surfaces as interrupted, not a setup-timeout crash", async () => {
+    // Regression: previously, a sandbox.spawn returning `timedOut: true`
+    // (pre-aborted external signal or mid-flight chained abort) caused
+    // run-cycle to throw "setup command timed out after Nms" and record a
+    // `phase: setup` crash for what was actually a user Ctrl+C. The fix
+    // splits the spawn result's `aborted` flag from `timedOut` and routes
+    // the abort path to `interruptedEntryOf` instead.
+    await withWorktreeSetup("abort-setup", async ({ worktreeRoot, runDir }) => {
+      const stamp = join(runDir, "last-install");
+      writeFileSync(join(worktreeRoot, "package.json"), '{"name":"x"}');
+      const { sandbox } = scriptedSandbox([
+        {
+          match: (o) => o.command.includes("install"),
+          result: {
+            stdout: "",
+            stderr: "",
+            exitCode: null,
+            violations: { violations: [] } as unknown as SandboxedSpawnResult["violations"],
+            timedOut: false,
+            aborted: true,
+          },
+        },
+        { match: () => true, result: passingTestSpawn },
+      ]);
+      const { runtime } = fakeRuntime([ok("scout", idleScout)]);
+      const config: Partial<Config> = {
+        setup: {
+          command: "npm install",
+          markerFile: "package.json",
+          installedSentinel: "node_modules", // missing → setup must run
+        },
+      };
+      const result = await runCycle({
+        ...baseDeps(worktreeRoot, runtime, config),
+        runId: "abort-setup",
+        worktreeRoot,
+        sandbox,
+        lastInstallStamp: stamp,
+      });
+      expect(result.status).toBe("idle");
+      if (result.status === "idle") {
+        expect(result.learnings).toContain("interrupted");
+      }
+    });
+  });
+
+  test("baseline-tests sandbox abort surfaces as interrupted, not a baseline crash", async () => {
+    // Mirror of the setup-abort regression: a Ctrl+C during baseline tests
+    // would previously land as a `phase: baseline` crash with a misleading
+    // "timed out" error. The fix routes the abort flag through `runTests`
+    // back to the orchestrator's interrupted short-circuit.
+    await withWorktreeSetup("abort-baseline", async ({ worktreeRoot }) => {
+      const { sandbox } = scriptedSandbox([
+        {
+          match: () => true,
+          result: {
+            stdout: "",
+            stderr: "",
+            exitCode: null,
+            violations: { violations: [] } as unknown as SandboxedSpawnResult["violations"],
+            timedOut: false,
+            aborted: true,
+          },
+        },
+      ]);
+      const runtime: AgentRuntime = {
+        async run() {
+          throw new Error("agent must not run when baseline tests abort");
+        },
+      };
+      const result = await runCycle({
+        ...baseDeps(worktreeRoot, runtime),
+        runId: "abort-baseline",
+        worktreeRoot,
+        sandbox,
+      });
+      expect(result.status).toBe("idle");
+      if (result.status === "idle") {
+        expect(result.learnings).toContain("interrupted");
+      }
     });
   });
 });

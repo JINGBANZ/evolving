@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   GATEKEEPER_PROMPT_DEFAULT,
+  PR_WRITER_PROMPT_DEFAULT,
   PROMPT_FILES,
   RETROSPECTOR_PROMPT_DEFAULT,
   SCOUT_PROMPT_DEFAULT,
@@ -8,9 +9,10 @@ import {
 } from "../../../src/agent-runtime/default-prompts.js";
 
 describe("default prompts", () => {
-  test("PROMPT_FILES contains exactly the four role files", () => {
+  test("PROMPT_FILES contains exactly the five role files", () => {
     expect(Object.keys(PROMPT_FILES).sort()).toEqual([
       "gatekeeper.md",
+      "pr-writer.md",
       "retrospector.md",
       "scout.md",
       "worker.md",
@@ -70,6 +72,35 @@ describe("default prompts", () => {
     expect(p).toMatch(/supporting evidence, not a hard gate/i);
     // Always populate learnings.
     expect(p).toMatch(/populate.*learnings/i);
+  });
+
+  test("PR_WRITER_PROMPT_DEFAULT is non-empty and instructs JSON `{title, body}` output", () => {
+    const p = PR_WRITER_PROMPT_DEFAULT;
+    // Non-trivial body, starts with markdown heading, newline-terminated.
+    expect(p.length).toBeGreaterThan(200);
+    expect(p.startsWith("# ")).toBe(true);
+    expect(p.endsWith("\n")).toBe(true);
+    // Off-pipeline framing, like the retrospector.
+    expect(p).toMatch(/off.pipeline/i);
+    expect(p).toMatch(/never inside a cycle/i);
+    // Explicit JSON output contract — both fields named.
+    expect(p).toContain('"title"');
+    expect(p).toContain('"body"');
+    // Output sections it must produce in the body.
+    expect(p).toContain("Commits");
+    expect(p).toContain("Test plan");
+    // Anti-hallucination clause.
+    expect(p).toMatch(/no invented facts|do not invent/i);
+    // Title length cap is mentioned so the agent doesn't blow past schema.
+    expect(p).toContain("140");
+    // Anti-secret-leak instruction (the body is posted publicly).
+    expect(p).toMatch(/no secrets/i);
+    expect(p).toContain(".env");
+    expect(p).toContain(".git/credentials");
+    expect(p).toMatch(/mention only the file path|never the contents/i);
+    // No stale Markdown placeholders.
+    expect(p).not.toContain("TODO");
+    expect(p).not.toContain("FIXME");
   });
 
   test("retrospector.md contains every required clause from spec §14", () => {

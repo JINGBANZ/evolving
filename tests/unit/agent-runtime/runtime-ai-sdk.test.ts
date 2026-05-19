@@ -258,6 +258,83 @@ describe("createAiSdkRuntime — timeout", () => {
   });
 });
 
+describe("createAiSdkRuntime — external abort", () => {
+  test("aborting the caller-supplied signal mid-flight maps to status: aborted", async () => {
+    const captured: { signal: AbortSignal | null } = { signal: null };
+    const fn: GenerateTextFn = (async (params: AnyGenerateParams) => {
+      captured.signal = params.abortSignal ?? null;
+      return await new Promise((_, reject) => {
+        const sig = captured.signal;
+        if (!sig) throw new Error("expected abortSignal");
+        if (sig.aborted) {
+          reject(new Error("AbortError"));
+          return;
+        }
+        sig.addEventListener("abort", () => reject(new Error("AbortError")));
+      });
+      // biome-ignore lint/suspicious/noExplicitAny: test seam
+    }) as any;
+    const runtime = createAiSdkRuntime({ model: "deepseek/deepseek-v4", generateTextFn: fn });
+    const external = new AbortController();
+    setTimeout(() => external.abort(), 10);
+    const result = await runtime.run(baseOpts({ timeoutMs: 5_000, signal: external.signal }));
+
+    expect(result.status).toBe("aborted");
+    expect(result.output).toBe("");
+    // The internal signal handed to generateText must itself have flipped
+    // to aborted — proves the chain from external -> internal fired.
+    expect(captured.signal?.aborted).toBe(true);
+  });
+
+  test("entry with an already-aborted signal short-circuits without calling generateText", async () => {
+    let calls = 0;
+    const fn: GenerateTextFn = (async () => {
+      calls += 1;
+      return buildResult();
+      // biome-ignore lint/suspicious/noExplicitAny: test seam
+    }) as any;
+    const runtime = createAiSdkRuntime({ model: "deepseek/deepseek-v4", generateTextFn: fn });
+    const external = new AbortController();
+    external.abort();
+    const result = await runtime.run(baseOpts({ signal: external.signal }));
+
+    expect(result.status).toBe("aborted");
+    expect(result.output).toBe("");
+    expect(result.tokensUsed).toBe(0);
+    expect(calls).toBe(0);
+  });
+
+  test("abort fired between addEventListener and the post-registration recheck still resolves as aborted", async () => {
+    // TOCTOU regression — see the matching test in runtime.test.ts for
+    // the full rationale. The adapter registers the abort listener before
+    // the pre-aborted check and re-checks `signal.aborted` afterwards so
+    // a race-fired abort isn't lost (the listener exists; the recheck
+    // observes the now-aborted state and short-circuits).
+    let calls = 0;
+    const fn: GenerateTextFn = (async () => {
+      calls += 1;
+      return buildResult();
+      // biome-ignore lint/suspicious/noExplicitAny: test seam
+    }) as any;
+    const runtime = createAiSdkRuntime({ model: "deepseek/deepseek-v4", generateTextFn: fn });
+    const external = new AbortController();
+    const sig = external.signal;
+    const origAdd = sig.addEventListener.bind(sig);
+    sig.addEventListener = ((type: string, listener: EventListener) => {
+      if (type === "abort") {
+        origAdd(type, listener);
+        external.abort();
+        return;
+      }
+      return origAdd(type, listener);
+    }) as typeof sig.addEventListener;
+
+    const result = await runtime.run(baseOpts({ signal: sig }));
+    expect(result.status).toBe("aborted");
+    expect(calls).toBe(0);
+  });
+});
+
 describe("createAiSdkRuntime — defaults", () => {
   test("uses sdk generateText when no override is supplied", () => {
     // Just smoke-test that the factory accepts the minimal options shape and

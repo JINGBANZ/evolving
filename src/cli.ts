@@ -6,6 +6,7 @@ import { initCommand } from "./cli/init.js";
 import { labelCommand } from "./cli/label.js";
 import { listCommand } from "./cli/list.js";
 import { mergeCommand } from "./cli/merge.js";
+import { prCommand } from "./cli/pr.js";
 import { retrospectCommand } from "./cli/retrospect.js";
 import { runCommand } from "./cli/run.js";
 import { sandboxViolationsCommand } from "./cli/sandbox-violations.js";
@@ -40,6 +41,8 @@ const since = sinceRaw === undefined ? undefined : Number(sinceRaw);
 const cycleRaw = readFlagValue(restArgs, "--cycle");
 const cycle = cycleRaw === undefined ? undefined : Number(cycleRaw);
 const into = readFlagValue(restArgs, "--into");
+const base = readFlagValue(restArgs, "--base");
+const dryRun = restArgs.includes("--dry-run");
 const io = { print: (line: string) => console.log(line) };
 
 const cwd = process.cwd();
@@ -82,6 +85,31 @@ const dispatch = async (): Promise<never> => {
     console.error(`merge produced an unrecognized exit kind: ${JSON.stringify(_exhaustive)}`);
     process.exit(1);
   }
+  if (command === "pr") {
+    const r = await prCommand({ cwd, run, label, base, dryRun }, io);
+    if (r.kind === "ok" || r.kind === "ok-dry-run") process.exit(0);
+    if (r.kind === "aborted") {
+      // SIGINT-style cancellation — print already happened in prCommand.
+      // Exit 130 mirrors the convention for "terminated by Ctrl+C".
+      process.exit(130);
+    }
+    if (
+      r.kind === "run-not-found" ||
+      r.kind === "run-ambiguous" ||
+      r.kind === "config-error" ||
+      r.kind === "no-commits" ||
+      r.kind === "gh-missing" ||
+      r.kind === "push-failed" ||
+      r.kind === "gh-failed" ||
+      r.kind === "agent-failed"
+    ) {
+      // Reason text was already printed by prCommand; just exit non-zero.
+      process.exit(1);
+    }
+    const _exhaustive: never = r;
+    console.error(`pr produced an unrecognized exit kind: ${JSON.stringify(_exhaustive)}`);
+    process.exit(1);
+  }
   if (command === "retrospect") {
     const r = await retrospectCommand({ cwd, run, label }, io);
     if (r.kind === "ok") process.exit(0);
@@ -116,6 +144,14 @@ const dispatch = async (): Promise<never> => {
     if (r.kind === "stopped") {
       io.print(`stopped after ${r.cyclesRan} cycle(s): ${r.reason}`);
       process.exit(0);
+    }
+    if (r.kind === "stopped-by-user") {
+      // POSIX convention: 128 + SIGINT(2) = 130 for "terminated by Ctrl+C".
+      // Both graceful and hard paths share the code; `reason` distinguishes
+      // them in the printed line for users and in logs for scripts that read
+      // stderr.
+      io.print(`run stopped by user (${r.reason}): ${r.cyclesRan} cycle(s) completed`);
+      process.exit(130);
     }
     if (
       r.kind === "lock-held" ||
@@ -231,6 +267,11 @@ function printHelp(): void {
       `  evolving merge [--run <runId> | --label <name>] [--into <branch>]\n` +
       `      Interactive merge of the run's branch into the user's main branch.\n` +
       `      Default --into is 'main'. Conflicts are left for manual resolution.\n` +
+      `\n` +
+      `  evolving pr [--run <runId> | --label <name>] [--base <branch>] [--dry-run]\n` +
+      `      Draft a PR title + body from the run's commits via the pr-writer\n` +
+      `      agent, then open the PR with \`gh pr create\`. Default --base is\n` +
+      `      'main'. --dry-run prints the draft without pushing or invoking gh.\n` +
       `\n` +
       `  evolving list\n` +
       `      Per-run summary table — runId, label, lock state, branch HEAD,\n` +

@@ -74,3 +74,5 @@ When a decision is reversed, write a new ADR that supersedes the old one. Update
 - [020 — Sandbox `$HOME` and `$TMPDIR` live outside the worktree (per-run state dir)](./020-sandbox-home-tmp-outside-worktree.md)
 - [021 — Set `allowGitConfig: true` on the ASRT profile so test-suite `git init` works under sandbox](./021-allow-git-config-relax-asrt-default.md)
 - [022 — `TestResult.success` tolerates non-zero exit when no tests actually failed](./022-test-runner-success-tolerates-secondary-gates.md)
+- [023 — Two-stage Ctrl+C; `idle` reused for caller-interrupted cycles](./023-idle-status-for-interrupted-cycles.md)
+- [024 — Shell out to `gh pr create` rather than calling the GitHub REST API directly](./024-gh-cli-for-pr-creation.md)

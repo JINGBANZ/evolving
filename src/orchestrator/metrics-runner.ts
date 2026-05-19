@@ -58,6 +58,15 @@ export interface RunMetricsOptions {
   /** Per-command wall-clock cap. Defaults to 60s. */
   timeoutMs?: number;
   /**
+   * Optional caller-owned AbortSignal. Forwarded into `sandbox.spawn` for
+   * each metric command so an external abort (orchestrator SIGINT) kills
+   * the in-flight metric process and short-circuits the remaining metrics
+   * — `sandbox.spawn` returns the timed-out shape (value: null, reason:
+   * "timeout") for both the in-flight one and any subsequent pre-aborted
+   * spawns, which is the right summary for "user cancelled".
+   */
+  signal?: AbortSignal;
+  /**
    * Called once per metric after evaluation, success or failure. Lets the
    * orchestrator log misconfigurations / skips without changing the wire
    * shape of `MetricSnapshot`.
@@ -68,7 +77,15 @@ export interface RunMetricsOptions {
 const DEFAULT_TIMEOUT_MS = 60_000;
 
 export async function runMetrics(opts: RunMetricsOptions): Promise<MetricSnapshot> {
-  const { cwd, cycleNumber, metrics, sandbox, timeoutMs = DEFAULT_TIMEOUT_MS, onResult } = opts;
+  const {
+    cwd,
+    cycleNumber,
+    metrics,
+    sandbox,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    signal,
+    onResult,
+  } = opts;
   const out: MetricSnapshot = {};
   for (const [name, entry] of Object.entries(metrics)) {
     if (entry.sampleEveryNCycles && cycleNumber % entry.sampleEveryNCycles !== 0) {
@@ -76,7 +93,16 @@ export async function runMetrics(opts: RunMetricsOptions): Promise<MetricSnapsho
       emit(onResult, { name, value: null, reason: "skipped" });
       continue;
     }
-    const result = await runOne(entry, cwd, sandbox, timeoutMs);
+    // Short-circuit when the caller's signal already fired — no point
+    // dispatching the remaining metrics through the sandbox's pre-aborted
+    // path one by one. The orchestrator's own abort short-circuit will
+    // unwind the cycle once metrics return.
+    if (signal?.aborted) {
+      out[name] = null;
+      emit(onResult, { name, value: null, reason: "skipped" });
+      continue;
+    }
+    const result = await runOne(entry, cwd, sandbox, timeoutMs, signal);
     out[name] = result.value;
     emit(onResult, { name, ...result });
   }
@@ -111,13 +137,17 @@ async function runOne(
   cwd: string,
   sandbox: SandboxManager,
   timeoutMs: number,
+  signal: AbortSignal | undefined,
 ): Promise<RunOneResult> {
   // Sandbox failures (initialization, wrap, spawn) surface as exceptions —
   // the orchestrator catches them at the phase boundary and records a crash.
   // Here we only branch on the structured spawn result. Per the
   // `SandboxedSpawnResult` contract, `exitCode === null` only occurs when
   // `timedOut === true`, so the timeout check below covers that case.
-  const r = await sandbox.spawn({ command: entry.command, cwd, timeoutMs });
+  const r = await sandbox.spawn({ command: entry.command, cwd, timeoutMs, signal });
+  // Caller-driven abort short-circuits to "skipped" — a user Ctrl+C in the
+  // middle of a metric command is not a misconfiguration to surface.
+  if (r.aborted) return { value: null, reason: "skipped" };
   if (r.timedOut) return { value: null, reason: "timeout" };
   if (r.exitCode !== 0) return { value: null, reason: "non-zero-exit" };
 

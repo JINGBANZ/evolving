@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   runAgent,
   runGatekeeper,
+  runPrWriter,
   runRetrospector,
   runScout,
   runWorker,
@@ -38,6 +39,7 @@ const rolePrompts: Record<AgentRole, string> = {
   worker: "# Worker\nYou implement.",
   gatekeeper: "# Gatekeeper\nYou judge.",
   retrospector: "# Retrospector\nYou suggest.",
+  "pr-writer": "# PR Writer\nYou draft PRs.",
 };
 
 const toolsetPaths: ToolsetPaths = {
@@ -97,6 +99,7 @@ function noopSandbox(): SandboxManager {
         // biome-ignore lint/suspicious/noExplicitAny: tests don't exercise the violations store
         violations: {} as any,
         timedOut: false,
+        aborted: false,
       };
     },
     // biome-ignore lint/suspicious/noExplicitAny: tests don't exercise the violations store
@@ -498,6 +501,159 @@ describe("runAgent — logPath role gating", () => {
     expect(calls).toHaveLength(2);
     expect(calls[0]?.logPath).toBe("/tmp/evolving.log.jsonl");
     expect(calls[1]?.logPath).toBe("/tmp/evolving.log.jsonl");
+  });
+});
+
+describe("runAgent — AbortSignal plumbing", () => {
+  test("forwards the caller's signal verbatim into runtime.run", async () => {
+    const controller = new AbortController();
+    const seenSignals: (AbortSignal | undefined)[] = [];
+    const runtime: AgentRuntime = {
+      async run(o: AgentRunOptions) {
+        seenSignals.push(o.signal);
+        return { output: validScoutTaskJson, tokensUsed: 0, durationMs: 0, status: "ok" };
+      },
+    };
+    await runScout({ ...baseDeps(runtime), signal: controller.signal }, "x");
+    expect(seenSignals).toHaveLength(1);
+    expect(seenSignals[0]).toBe(controller.signal);
+  });
+
+  test("aborted runtime result surfaces as kind: aborted (not runtime-failed)", async () => {
+    const { runtime, calls } = fakeRuntime({
+      responses: [{ output: "", tokensUsed: 12, durationMs: 34, status: "aborted" }],
+    });
+    const controller = new AbortController();
+    const result = await runScout({ ...baseDeps(runtime), signal: controller.signal }, "x");
+    expect(result.kind).toBe("aborted");
+    if (result.kind === "aborted") {
+      expect(result.rawOutput).toBe("");
+      expect(result.tokensUsed).toBe(12);
+      expect(result.durationMs).toBe(34);
+    }
+    // Critical: the abort must NOT trigger a schema-retry. Exactly one
+    // runtime call should have been made.
+    expect(calls).toHaveLength(1);
+  });
+
+  test("pre-aborted signal short-circuits without calling the runtime at all", async () => {
+    const { runtime, calls } = fakeRuntime({ responses: [] });
+    const controller = new AbortController();
+    controller.abort();
+    const result = await runScout({ ...baseDeps(runtime), signal: controller.signal }, "x");
+    expect(result.kind).toBe("aborted");
+    // Zero runtime calls — the pre-flight check fired.
+    expect(calls).toHaveLength(0);
+  });
+
+  test("abort between first call and retry is honored (no retry runtime call)", async () => {
+    // First call returns ok-but-schema-malformed; runAgent normally retries.
+    // But if the signal is aborted before the retry runs, we honor the abort
+    // and skip the retry — caller said stop.
+    const controller = new AbortController();
+    let callCount = 0;
+    const runtime: AgentRuntime = {
+      async run(_o: AgentRunOptions) {
+        callCount += 1;
+        if (callCount === 1) {
+          // Fire abort after the first call resolves; the retry guard should
+          // see signal.aborted === true and bail before issuing call #2.
+          controller.abort();
+          return { output: "{ not json", tokensUsed: 5, durationMs: 10, status: "ok" };
+        }
+        throw new Error("retry must not run — abort was set between calls");
+      },
+    };
+    const result = await runScout({ ...baseDeps(runtime), signal: controller.signal }, "x");
+    expect(result.kind).toBe("aborted");
+    if (result.kind === "aborted") {
+      // Token accounting reflects the one call that did execute.
+      expect(result.tokensUsed).toBe(5);
+      expect(result.durationMs).toBe(10);
+    }
+    expect(callCount).toBe(1);
+  });
+});
+
+describe("runPrWriter — off-pipeline PR-writer wrapper", () => {
+  const validPrJson = JSON.stringify({
+    title: "feat(parser): support empty input",
+    body: "Adds an early-return guard.\n\n## Commits\n- abc1234 add guard\n\n## Test plan\n- [ ] `bun run gate`",
+  });
+
+  test("ok path returns parsed structured output", async () => {
+    const { runtime, calls } = fakeRuntime({
+      responses: [{ output: validPrJson, tokensUsed: 200, durationMs: 80, status: "ok" }],
+    });
+    const result = await runPrWriter(baseDeps(runtime), "commits + diff summary");
+    if (result.kind !== "ok") throw new Error(`expected ok, got ${result.kind}`);
+    expect(result.output.title).toContain("feat(parser)");
+    expect(result.output.body).toContain("## Test plan");
+    expect(result.tokensUsed).toBe(200);
+    expect(calls[0]?.role).toBe("pr-writer");
+    // Off-pipeline like the retrospector: no `logPath` is gated through.
+    expect(calls[0]?.logPath).toBeUndefined();
+  });
+
+  test("falls through to the worker timeout (off-pipeline budget)", async () => {
+    const config = makeConfig({
+      runtime: {
+        backend: "claude-cli",
+        timeoutMinutes: 30,
+        timeBudget: { scout: 2, worker: 13, gatekeeper: 4 },
+      },
+    });
+    const { runtime, calls } = fakeRuntime({
+      responses: [{ output: validPrJson, tokensUsed: 0, durationMs: 0, status: "ok" }],
+    });
+    await runPrWriter({ ...baseDeps(runtime), config }, "x");
+    expect(calls[0]?.timeoutMs).toBe(13 * 60_000);
+  });
+
+  test("missing `body` triggers the schema-retry path", async () => {
+    const malformed = JSON.stringify({ title: "feat: x" });
+    const { runtime, calls } = fakeRuntime({
+      responses: [
+        { output: malformed, tokensUsed: 10, durationMs: 5, status: "ok" },
+        { output: validPrJson, tokensUsed: 20, durationMs: 10, status: "ok" },
+      ],
+    });
+    const result = await runPrWriter(baseDeps(runtime), "commits + diff");
+    expect(result.kind).toBe("ok");
+    expect(calls).toHaveLength(2);
+    const retryInput = calls[1]?.input ?? "";
+    expect(retryInput).toContain("did not parse");
+    // The Zod error should mention the missing `body` field by name.
+    expect(retryInput).toContain("body");
+    expect(retryInput).toContain("commits + diff"); // original task preserved
+    expect(result.tokensUsed).toBe(30);
+    expect(result.durationMs).toBe(15);
+  });
+
+  test("schema-failed when both attempts emit malformed output", async () => {
+    const { runtime } = fakeRuntime({
+      responses: [
+        { output: "{}", tokensUsed: 5, durationMs: 5, status: "ok" },
+        { output: '{"title":""}', tokensUsed: 5, durationMs: 5, status: "ok" },
+      ],
+    });
+    const result = await runPrWriter(baseDeps(runtime), "x");
+    expect(result.kind).toBe("schema-failed");
+    if (result.kind === "schema-failed") {
+      // Either the empty title or the missing body — both are valid surfaces
+      // for the error string. Pinning on "title" or "body" is enough.
+      expect(result.zodError).toMatch(/title|body/);
+    }
+  });
+
+  test("aborted runtime result surfaces as kind: aborted (no schema retry)", async () => {
+    const { runtime, calls } = fakeRuntime({
+      responses: [{ output: "", tokensUsed: 4, durationMs: 8, status: "aborted" }],
+    });
+    const controller = new AbortController();
+    const result = await runPrWriter({ ...baseDeps(runtime), signal: controller.signal }, "x");
+    expect(result.kind).toBe("aborted");
+    expect(calls).toHaveLength(1);
   });
 });
 

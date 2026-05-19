@@ -38,6 +38,16 @@ export interface RunCommandOptions {
   timeoutMs?: number;
   /** Head-truncation point for combined stdout+stderr. Defaults to 16k chars. */
   maxOutputChars?: number;
+  /**
+   * Optional caller-owned AbortSignal. Forwarded into `sandbox.spawn` so an
+   * external abort (orchestrator-side SIGINT) tears down the bash-tool
+   * subprocess instead of waiting on the 5-minute default timeout. The
+   * factory captures the signal at construction time. As of M1.4
+   * `buildToolset` threads the cycle's signal in, so any production caller
+   * that drives the worker palette through `buildToolset` gets end-to-end
+   * abort propagation into bash-tool spawns.
+   */
+  signal?: AbortSignal;
 }
 
 const DEFAULT_TIMEOUT_MS = 5 * 60 * 1_000;
@@ -49,6 +59,7 @@ export function createRunCommand(options: RunCommandOptions): Tool<RunCommandInp
     cwd: factoryCwd,
     timeoutMs = DEFAULT_TIMEOUT_MS,
     maxOutputChars = DEFAULT_MAX_OUTPUT_CHARS,
+    signal,
   } = options;
 
   return {
@@ -62,6 +73,7 @@ export function createRunCommand(options: RunCommandOptions): Tool<RunCommandInp
         command: input.command,
         cwd: spawnCwd,
         timeoutMs,
+        signal,
       });
       if (r.timedOut) {
         return {

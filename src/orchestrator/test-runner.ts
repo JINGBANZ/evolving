@@ -65,21 +65,30 @@ export interface RunTestsOptions {
   sandbox: SandboxManager;
   /** Wall-clock cap. Default: 30 minutes. Test suites are slow; we don't budget them. */
   timeoutMs?: number;
+  /**
+   * Optional caller-owned AbortSignal. Forwarded into `sandbox.spawn` so an
+   * external abort (e.g. orchestrator-side SIGINT) tears down a long-running
+   * test process immediately rather than waiting on the 30-minute timeout.
+   */
+  signal?: AbortSignal;
 }
 
 const DEFAULT_TIMEOUT_MS = 30 * 60 * 1000;
 
-export async function runTests(opts: RunTestsOptions): Promise<TestResult> {
-  const { cwd, command, sandbox, timeoutMs = DEFAULT_TIMEOUT_MS } = opts;
+export async function runTests(opts: RunTestsOptions): Promise<TestResult & { aborted: boolean }> {
+  const { cwd, command, sandbox, timeoutMs = DEFAULT_TIMEOUT_MS, signal } = opts;
 
-  const r = await sandbox.spawn({ command, cwd, timeoutMs });
+  const r = await sandbox.spawn({ command, cwd, timeoutMs, signal });
   const raw = `${r.stdout}${r.stderr ? `\n--- stderr ---\n${r.stderr}` : ""}`;
   // Parse first so we can use `passed` / `failed` to disambiguate a
   // non-zero exit from a secondary runner gate vs. an actual test
   // failure. See the module comment for `success` semantics.
   const parsed = parseTestOutput(raw, false);
-  const cleanExit = r.exitCode === 0 && !r.timedOut;
+  const cleanExit = r.exitCode === 0 && !r.timedOut && !r.aborted;
   const passedWithSecondaryGateTrip =
-    !r.timedOut && r.exitCode !== 0 && parsed.passed > 0 && parsed.failed === 0;
-  return { ...parsed, success: cleanExit || passedWithSecondaryGateTrip };
+    !r.timedOut && !r.aborted && r.exitCode !== 0 && parsed.passed > 0 && parsed.failed === 0;
+  // `aborted` is surfaced separately so the orchestrator can short-circuit
+  // to an interrupted cycle on a user Ctrl+C rather than mis-classifying
+  // the empty result as a baseline failure.
+  return { ...parsed, success: cleanExit || passedWithSecondaryGateTrip, aborted: r.aborted };
 }

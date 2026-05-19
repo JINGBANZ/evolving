@@ -478,6 +478,102 @@ describe("createClaudeCliRuntime — timeout", () => {
   });
 });
 
+describe("createClaudeCliRuntime — external abort", () => {
+  test("aborting the caller-supplied signal mid-flight maps to status: aborted", async () => {
+    let observedSignal: AbortSignal | undefined;
+    const spawnFn: ClaudeCliSpawnFn = (_cmd, _args, options) => {
+      observedSignal = options.signal;
+      const child = makeFakeChild();
+      // Adapter's internal abortController is what `options.signal` points
+      // at; chaining the external signal to it should propagate here.
+      options.signal?.addEventListener("abort", () => {
+        child.emitClose(null);
+      });
+      // System-init only — then we wait for the external abort to end it.
+      queueMicrotask(() => {
+        child.stdout.emit("data", systemInitLine());
+      });
+      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+    };
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      allowedDomains: ["api.anthropic.com"],
+    });
+    const external = new AbortController();
+    setTimeout(() => external.abort(), 10);
+    const result = await runtime.run(baseOpts({ timeoutMs: 5_000, signal: external.signal }));
+
+    expect(result.status).toBe("aborted");
+    expect(result.output).toBe("");
+    // The internal signal handed to spawn must itself have flipped to
+    // aborted — proves the chain from external -> internal -> child fired.
+    expect(observedSignal?.aborted).toBe(true);
+  });
+
+  test("entry with an already-aborted signal short-circuits without spawning", async () => {
+    let spawnCalled = false;
+    const spawnFn: ClaudeCliSpawnFn = () => {
+      spawnCalled = true;
+      const child = makeFakeChild();
+      queueMicrotask(() => child.emitClose(0));
+      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+    };
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      allowedDomains: ["api.anthropic.com"],
+    });
+    const external = new AbortController();
+    external.abort();
+    const result = await runtime.run(baseOpts({ signal: external.signal }));
+
+    expect(result.status).toBe("aborted");
+    expect(result.output).toBe("");
+    expect(result.tokensUsed).toBe(0);
+    expect(spawnCalled).toBe(false);
+  });
+
+  test("abort fired between addEventListener and the post-registration recheck still resolves as aborted", async () => {
+    // TOCTOU regression: previously, the entry-point `signal.aborted` check
+    // ran BEFORE `addEventListener`. An abort fired in that window was lost
+    // — the listener never installed, the child ran to completion, and the
+    // status returned as `ok` / `timeout` / `stalled`. The fix registers
+    // the listener first and re-checks `signal.aborted` after registration,
+    // closing the window. Simulate that race by aborting from within the
+    // signal's own `addEventListener` override — guaranteed to fire after
+    // registration but before the recheck reads `signal.aborted`.
+    let spawnCalled = false;
+    const spawnFn: ClaudeCliSpawnFn = () => {
+      spawnCalled = true;
+      const child = makeFakeChild();
+      queueMicrotask(() => child.emitClose(0));
+      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+    };
+    const runtime = createClaudeCliRuntime({
+      spawnFn,
+      allowedDomains: ["api.anthropic.com"],
+    });
+    const external = new AbortController();
+    const sig = external.signal;
+    const origAdd = sig.addEventListener.bind(sig);
+    sig.addEventListener = ((type: string, listener: EventListener) => {
+      if (type === "abort") {
+        // Install the listener, then immediately abort — the recheck after
+        // registration must see this and short-circuit.
+        origAdd(type, listener);
+        external.abort();
+        return;
+      }
+      return origAdd(type, listener);
+    }) as typeof sig.addEventListener;
+
+    const result = await runtime.run(baseOpts({ signal: sig }));
+    expect(result.status).toBe("aborted");
+    // The post-registration recheck short-circuits before spawn, so the
+    // child never starts.
+    expect(spawnCalled).toBe(false);
+  });
+});
+
 describe("createClaudeCliRuntime — stall detection", () => {
   test("event-stream inactivity past stallTimeoutMs maps to status: stalled", async () => {
     const spawnFn: ClaudeCliSpawnFn = (_cmd, _args, options) => {

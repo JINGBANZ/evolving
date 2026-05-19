@@ -150,7 +150,35 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
   let completed = false;
   let timedOut = false;
   let stalled = false;
+  let aborted = false;
   let lastEventAt = Date.now();
+  // Chain the caller-supplied signal FIRST, before any pre-aborted check.
+  // Otherwise an abort fired between an entry-point `signal.aborted` check
+  // and the `addEventListener` call would be lost: the listener would
+  // never install, the child would run to completion, and the status
+  // would be reported as `timeout` or `stalled` instead of `aborted`.
+  // Registering first then re-checking `signal.aborted` makes the window
+  // zero — any abort fired before registration is caught by the
+  // post-registration check; any abort after registration fires the
+  // listener.
+  const onExternalAbort = () => {
+    if (completed) return;
+    aborted = true;
+    abortController.abort();
+  };
+  run.signal?.addEventListener("abort", onExternalAbort);
+  if (run.signal?.aborted) {
+    // Listener is already registered; tear it down on the same path
+    // the success / fail / abort paths do — and short-circuit before
+    // launching a child only to immediately kill it.
+    run.signal.removeEventListener("abort", onExternalAbort);
+    return {
+      output: "",
+      tokensUsed: 0,
+      durationMs: Date.now() - startedAt,
+      status: "aborted",
+    };
+  }
   const timer = setTimeout(() => {
     if (completed) return;
     timedOut = true;
@@ -180,6 +208,7 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     completed = true;
     clearTimeout(timer);
     clearInterval(stallChecker);
+    run.signal?.removeEventListener("abort", onExternalAbort);
     return {
       output: errorMessageOf(err),
       tokensUsed: 0,
@@ -240,13 +269,25 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
   completed = true;
   clearTimeout(timer);
   clearInterval(stallChecker);
+  run.signal?.removeEventListener("abort", onExternalAbort);
 
   const final = extractFinalResult(events);
 
-  // Stall is checked before timeout: both flags can be set in a tight
-  // race, but stall is the more specific signal. In real cycles the
-  // wall-clock budget is always larger than `stallTimeoutMs * 1.5`, so
-  // the race only surfaces in tests that pass small overrides.
+  // Abort takes precedence over stall / timeout: external cancellation is
+  // the most-specific cause when multiple flags fire in a tight race (the
+  // internal abortController.abort() chained from the external signal can
+  // race the stall checker's next tick). Stall is checked before timeout
+  // for the same reason — both can be set together but stall is more
+  // specific. In real cycles the wall-clock budget is always larger than
+  // `stallTimeoutMs * 1.5`, so these races only surface in tests.
+  if (aborted) {
+    return {
+      output: "",
+      tokensUsed: final.tokensUsed,
+      durationMs: Date.now() - startedAt,
+      status: "aborted",
+    };
+  }
   if (stalled) {
     return {
       output: "",

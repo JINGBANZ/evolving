@@ -15,6 +15,7 @@
 
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { PROMPT_FILES } from "../agent-runtime/default-prompts.js";
 import { runRetrospector } from "../agent-runtime/run-agent.js";
 import { type AgentRuntime, runtimeFromConfig } from "../agent-runtime/runtime.js";
 import { loadConfig } from "../persistence/config-loader.js";
@@ -181,30 +182,48 @@ interface InPipelinePrompts {
   scout: string;
   worker: string;
   gatekeeper: string;
-  /** Re-shaped for `runRetrospector`'s `rolePrompts` requirement. */
-  allRoles: { scout: string; worker: string; gatekeeper: string; retrospector: string };
+  /**
+   * Re-shaped for `runRetrospector`'s `rolePrompts` requirement. The record
+   * must be total over `AgentRole`; the retrospector role never inspects the
+   * `pr-writer` entry (pr-writer is off-pipeline). We read `pr-writer.md`
+   * from disk with the same ENOENT fallback used for the other roles.
+   */
+  allRoles: {
+    scout: string;
+    worker: string;
+    gatekeeper: string;
+    retrospector: string;
+    "pr-writer": string;
+  };
 }
 
 async function readInPipelinePrompts(promptsDir: string): Promise<InPipelinePrompts> {
-  const [scout, worker, gatekeeper, retrospector] = await Promise.all([
-    readPromptFile(join(promptsDir, "scout.md")),
-    readPromptFile(join(promptsDir, "worker.md")),
-    readPromptFile(join(promptsDir, "gatekeeper.md")),
-    readPromptFile(join(promptsDir, "retrospector.md")),
+  const [scout, worker, gatekeeper, retrospector, prWriter] = await Promise.all([
+    readPromptFile(join(promptsDir, "scout.md"), PROMPT_FILES["scout.md"]),
+    readPromptFile(join(promptsDir, "worker.md"), PROMPT_FILES["worker.md"]),
+    readPromptFile(join(promptsDir, "gatekeeper.md"), PROMPT_FILES["gatekeeper.md"]),
+    readPromptFile(join(promptsDir, "retrospector.md"), PROMPT_FILES["retrospector.md"]),
+    readPromptFile(join(promptsDir, "pr-writer.md"), PROMPT_FILES["pr-writer.md"]),
   ]);
   return {
     scout,
     worker,
     gatekeeper,
-    allRoles: { scout, worker, gatekeeper, retrospector },
+    allRoles: {
+      scout,
+      worker,
+      gatekeeper,
+      retrospector,
+      "pr-writer": prWriter,
+    },
   };
 }
 
-async function readPromptFile(path: string): Promise<string> {
+async function readPromptFile(path: string, fallback = ""): Promise<string> {
   try {
     return await readFile(path, "utf8");
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return "";
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return fallback;
     throw err;
   }
 }

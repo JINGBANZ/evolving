@@ -534,6 +534,80 @@ describe("createCodexRuntime — timeout", () => {
   });
 });
 
+describe("createCodexRuntime — external abort", () => {
+  test("aborting the caller-supplied signal mid-flight maps to status: aborted", async () => {
+    let observedSignal: AbortSignal | undefined;
+    const spawnFn: SpawnFn = (_cmd, _args, options) => {
+      observedSignal = options.signal;
+      const child = makeFakeChild();
+      options.signal?.addEventListener("abort", () => {
+        child.emitClose(null);
+      });
+      // Never emits a result — only the external abort ends it.
+      return child as unknown as ReturnType<SpawnFn>;
+    };
+    const runtime = createCodexRuntime({ model: "gpt-5-codex", spawnFn });
+    const external = new AbortController();
+    setTimeout(() => external.abort(), 10);
+    const result = await runtime.run(baseOpts({ timeoutMs: 5_000, signal: external.signal }));
+
+    expect(result.status).toBe("aborted");
+    expect(result.output).toBe("");
+    // The internal signal handed to spawn must itself have flipped to
+    // aborted — proves the chain from external -> internal -> child fired.
+    expect(observedSignal?.aborted).toBe(true);
+  });
+
+  test("entry with an already-aborted signal short-circuits without spawning", async () => {
+    let spawnCalled = false;
+    const spawnFn: SpawnFn = () => {
+      spawnCalled = true;
+      const child = makeFakeChild();
+      queueMicrotask(() => child.emitClose(0));
+      return child as unknown as ReturnType<SpawnFn>;
+    };
+    const runtime = createCodexRuntime({ model: "gpt-5-codex", spawnFn });
+    const external = new AbortController();
+    external.abort();
+    const result = await runtime.run(baseOpts({ signal: external.signal }));
+
+    expect(result.status).toBe("aborted");
+    expect(result.output).toBe("");
+    expect(result.tokensUsed).toBe(0);
+    expect(spawnCalled).toBe(false);
+  });
+
+  test("abort fired between addEventListener and the post-registration recheck still resolves as aborted", async () => {
+    // TOCTOU regression — see the matching test in runtime.test.ts for
+    // the full rationale. The adapter must register the abort listener
+    // BEFORE the pre-aborted check and re-check `signal.aborted` after
+    // registration so a race-fired abort isn't lost.
+    let spawnCalled = false;
+    const spawnFn: SpawnFn = () => {
+      spawnCalled = true;
+      const child = makeFakeChild();
+      queueMicrotask(() => child.emitClose(0));
+      return child as unknown as ReturnType<SpawnFn>;
+    };
+    const runtime = createCodexRuntime({ model: "gpt-5-codex", spawnFn });
+    const external = new AbortController();
+    const sig = external.signal;
+    const origAdd = sig.addEventListener.bind(sig);
+    sig.addEventListener = ((type: string, listener: EventListener) => {
+      if (type === "abort") {
+        origAdd(type, listener);
+        external.abort();
+        return;
+      }
+      return origAdd(type, listener);
+    }) as typeof sig.addEventListener;
+
+    const result = await runtime.run(baseOpts({ signal: sig }));
+    expect(result.status).toBe("aborted");
+    expect(spawnCalled).toBe(false);
+  });
+});
+
 describe("createCodexRuntime — default spawn seam", () => {
   test("falls back to node:child_process spawn when no spawnFn is provided", async () => {
     // Point at a binary that won't exist. The default spawn function is what
