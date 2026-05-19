@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "goal": "simplify the codebase and refactoring while mainting the same capability",
+  "goal": "simplify the codebase and refactoring while maintaining the same capability",
   "testing": {
     "command": "npm test",
     "coverageThreshold": 80
