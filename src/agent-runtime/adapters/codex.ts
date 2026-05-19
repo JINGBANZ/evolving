@@ -83,15 +83,32 @@ async function runOnceCodex(
     composedInput,
   ];
 
-  const abortController = new AbortController();
   const startedAt = Date.now();
+  // Caller-supplied signal may already be aborted by the time we're invoked.
+  // Short-circuit before spawning so we don't launch a child only to
+  // immediately kill it.
+  if (run.signal?.aborted) {
+    return { output: "", tokensUsed: 0, durationMs: Date.now() - startedAt, status: "aborted" };
+  }
+
+  const abortController = new AbortController();
   let completed = false;
   let timedOut = false;
+  let aborted = false;
   const timer = setTimeout(() => {
     if (completed) return;
     timedOut = true;
     abortController.abort();
   }, run.timeoutMs);
+  // Chain the caller-supplied signal so an external abort kills the child.
+  // The listener is removed on the same path that clears the timer to
+  // avoid leaking against a long-lived orchestrator-scoped signal.
+  const onExternalAbort = () => {
+    if (completed) return;
+    aborted = true;
+    abortController.abort();
+  };
+  run.signal?.addEventListener("abort", onExternalAbort);
 
   let child: ChildProcess;
   try {
@@ -99,6 +116,7 @@ async function runOnceCodex(
   } catch (err) {
     completed = true;
     clearTimeout(timer);
+    run.signal?.removeEventListener("abort", onExternalAbort);
     return {
       output: errorMessageOf(err),
       tokensUsed: 0,
@@ -131,7 +149,18 @@ async function runOnceCodex(
   if (stdoutResidue.length > 0) consumeJsonlLine(stdoutResidue, collected, run.onActivity);
   completed = true;
   clearTimeout(timer);
+  run.signal?.removeEventListener("abort", onExternalAbort);
 
+  // External abort takes precedence over timeout: when both fired in a
+  // tight race, the caller-driven cancel is the more-specific cause.
+  if (aborted) {
+    return {
+      output: "",
+      tokensUsed: collected.totalTokens,
+      durationMs: Date.now() - startedAt,
+      status: "aborted",
+    };
+  }
   if (timedOut) {
     return {
       output: "",

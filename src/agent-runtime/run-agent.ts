@@ -370,9 +370,14 @@ function runtimeFailed<TOutput>(r: RuntimeResult): RunAgentResult<TOutput> {
 }
 
 function mapRuntimeStatus(
-  status: "ok" | "stalled" | "timeout" | "error",
+  status: "ok" | "stalled" | "timeout" | "error" | "aborted",
 ): "stalled" | "timeout" | "error" {
   if (status === "stalled") return "stalled";
   if (status === "timeout") return "timeout";
+  // TODO(M1.2): `"aborted"` should propagate as its own RunAgentResult kind so
+  // run-cycle can short-circuit on caller cancellation. M1.1 only wires the
+  // adapter-level signal — run-agent doesn't yet pass a signal through, so an
+  // adapter-produced "aborted" can't actually reach here today. Mapping to
+  // "error" is a safe placeholder until the next milestone threads it.
   return "error";
 }

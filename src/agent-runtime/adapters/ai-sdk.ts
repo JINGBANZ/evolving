@@ -138,18 +138,36 @@ async function runOnceAiSdk(
   const tools: ToolSet = {};
   const stop: StopCondition<ToolSet> = stepCountIs(maxSteps);
 
-  const abortController = new AbortController();
   const startedAt = Date.now();
+  // Caller-supplied signal may already be aborted by the time we're invoked.
+  // Short-circuit before kicking off generateText so we don't initiate a
+  // request only to immediately abort it.
+  if (run.signal?.aborted) {
+    return { output: "", tokensUsed: 0, durationMs: Date.now() - startedAt, status: "aborted" };
+  }
+
+  const abortController = new AbortController();
   // Same `completed` / `timedOut` race-guard pattern as the claude-cli backend
   // — a setTimeout that fires *just after* generateText resolves must not
   // flip status to "timeout" and discard a real result.
   let completed = false;
   let timedOut = false;
+  let aborted = false;
   const timer = setTimeout(() => {
     if (completed) return;
     timedOut = true;
     abortController.abort();
   }, run.timeoutMs);
+  // Chain the caller-supplied signal into our internal controller so an
+  // external abort propagates into generateText's `abortSignal`. The
+  // listener is removed on the same path that clears the timer to avoid
+  // leaking against a long-lived orchestrator-scoped signal.
+  const onExternalAbort = () => {
+    if (completed) return;
+    aborted = true;
+    abortController.abort();
+  };
+  run.signal?.addEventListener("abort", onExternalAbort);
 
   let result: GenerateTextResult<ToolSet, never> | null = null;
   let caught: unknown = null;
@@ -167,7 +185,14 @@ async function runOnceAiSdk(
   }
   completed = true;
   clearTimeout(timer);
+  run.signal?.removeEventListener("abort", onExternalAbort);
 
+  // External abort takes precedence over timeout / error: if both fired in
+  // a tight race (timer and external abort within the same microtask), the
+  // caller-driven cancel is the more-specific cause.
+  if (aborted) {
+    return { output: "", tokensUsed: 0, durationMs: Date.now() - startedAt, status: "aborted" };
+  }
   if (timedOut) {
     return { output: "", tokensUsed: 0, durationMs: Date.now() - startedAt, status: "timeout" };
   }

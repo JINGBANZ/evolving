@@ -108,6 +108,18 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     throw new Error("createClaudeCliRuntime requires AgentRunOptions.role");
   }
   const startedAt = Date.now();
+  // Caller-supplied signal may already be aborted by the time we're invoked
+  // (e.g. the orchestrator received a hard SIGINT between scheduling this
+  // phase and us being awaited). Short-circuit before spawning so we don't
+  // launch a child only to immediately kill it.
+  if (run.signal?.aborted) {
+    return {
+      output: "",
+      tokensUsed: 0,
+      durationMs: Date.now() - startedAt,
+      status: "aborted",
+    };
+  }
   let settings: object;
   try {
     settings = buildClaudeSettings({
@@ -150,6 +162,7 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
   let completed = false;
   let timedOut = false;
   let stalled = false;
+  let aborted = false;
   let lastEventAt = Date.now();
   const timer = setTimeout(() => {
     if (completed) return;
@@ -169,6 +182,19 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     },
     Math.max(1, Math.floor(ctx.stallTimeoutMs / 2)),
   );
+  // Chain the caller-supplied signal to our internal controller so an
+  // external abort kills the child. Tracked through a dedicated `aborted`
+  // flag (rather than reusing `stalled` / `timedOut`) so the final
+  // status-mapping below can report the most-specific cause. The
+  // `addEventListener` registration must be torn down on the same path
+  // that clears the timer / stallChecker — otherwise a long-lived
+  // orchestrator-scoped signal would leak this listener on every run.
+  const onExternalAbort = () => {
+    if (completed) return;
+    aborted = true;
+    abortController.abort();
+  };
+  run.signal?.addEventListener("abort", onExternalAbort);
 
   let child: ChildProcess;
   try {
@@ -180,6 +206,7 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     completed = true;
     clearTimeout(timer);
     clearInterval(stallChecker);
+    run.signal?.removeEventListener("abort", onExternalAbort);
     return {
       output: errorMessageOf(err),
       tokensUsed: 0,
@@ -240,13 +267,25 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
   completed = true;
   clearTimeout(timer);
   clearInterval(stallChecker);
+  run.signal?.removeEventListener("abort", onExternalAbort);
 
   const final = extractFinalResult(events);
 
-  // Stall is checked before timeout: both flags can be set in a tight
-  // race, but stall is the more specific signal. In real cycles the
-  // wall-clock budget is always larger than `stallTimeoutMs * 1.5`, so
-  // the race only surfaces in tests that pass small overrides.
+  // Abort takes precedence over stall / timeout: external cancellation is
+  // the most-specific cause when multiple flags fire in a tight race (the
+  // internal abortController.abort() chained from the external signal can
+  // race the stall checker's next tick). Stall is checked before timeout
+  // for the same reason — both can be set together but stall is more
+  // specific. In real cycles the wall-clock budget is always larger than
+  // `stallTimeoutMs * 1.5`, so these races only surface in tests.
+  if (aborted) {
+    return {
+      output: "",
+      tokensUsed: final.tokensUsed,
+      durationMs: Date.now() - startedAt,
+      status: "aborted",
+    };
+  }
   if (stalled) {
     return {
       output: "",
