@@ -325,6 +325,7 @@ export async function initCommand(
   }
 
   // 1. Sandbox preflight.
+  io.print("checking sandbox preflight...");
   const preflight = await sandboxPreflight(opts.preflightDeps);
   if (!preflight.ok) {
     const reason = `${preflight.reason} — ${preflight.installHint}`;
@@ -430,6 +431,7 @@ export async function initCommand(
   });
 
   // 6. `git worktree add` (also pre-creates the loose ref + sets gc.auto=0).
+  io.print(`creating worktree for runId ${runId}...`);
   let worktreeRoot = "";
   try {
     const r = await addWorktree({ repoRoot: opts.cwd, runId, baseBranch: "HEAD" });
@@ -470,6 +472,7 @@ export async function initCommand(
 
   // 8. Run setup command through the sandbox (defense in depth).
   if (detection.setup && detection.setup.command.length > 0) {
+    io.print(`running setup: ${detection.setup.command} (this may take a few minutes)`);
     const runSetup = opts.runSetup ?? defaultRunSetup;
     try {
       const result = await runSetup({
@@ -488,6 +491,7 @@ export async function initCommand(
         await runRollback(rollback);
         return { kind: "setup-failed", reason };
       }
+      io.print("setup complete");
     } catch (err) {
       const reason = (err as Error).message;
       io.print(`init aborted: setup command failed: ${reason}`);
@@ -535,6 +539,7 @@ export async function initCommand(
   }
 
   // 11. Prompts scaffold + .gitignore + scaffold commit.
+  io.print("scaffolding prompts and .gitignore...");
   const result = await scaffoldPrompts(opts.cwd);
   if (result.written.length > 0) {
     io.print(`wrote ${result.written.length} prompt file(s) under ${result.promptsDir}`);
