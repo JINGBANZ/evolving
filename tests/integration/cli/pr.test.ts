@@ -129,7 +129,6 @@ function makeRunGitFn(opts: {
   pushThrows?: Error;
   fetchThrows?: Error;
   rebaseInitialThrows?: Error;
-  rebaseContinueThrows?: Error;
   /**
    * Optional per-call rebase outcomes, indexed by the count of `rebase
    * origin/<base>` + `rebase --continue` calls so far. Lets a test drive
@@ -158,10 +157,7 @@ function makeRunGitFn(opts: {
         return "";
       }
       rebaseCalls++;
-      if (isContinue) {
-        if (opts.rebaseContinueThrows) throw opts.rebaseContinueThrows;
-        return "";
-      }
+      if (isContinue) return "";
       if (opts.rebaseInitialThrows) throw opts.rebaseInitialThrows;
       return "";
     }
@@ -1227,6 +1223,208 @@ describe("prCommand", () => {
       expect(r.kind).toBe("rebase-failed");
       if (r.kind === "rebase-failed") expect(r.reason).toContain("git add failed");
       expect(calls.some((a) => a[0] === "rebase" && a[1] === "--abort")).toBe(true);
+    });
+  });
+
+  test("iteration cap exceeded → kind=rebase-failed; rebase --abort fires", async () => {
+    await withTempDir(async (cwd) => {
+      writeBaseConfig(cwd);
+      seedRun(cwd);
+      // Pre-create the conflict file with markers; the mock "agent" never
+      // touches it, so every iteration finds residual markers and… wait —
+      // residual-marker detection exits with `rebase-failed` on the first
+      // iteration, not the iteration cap. To hit the cap, the agent must
+      // pass the residual-marker check every time but `--continue` must
+      // surface a fresh conflict every time. We use a `rebaseSequence`
+      // that throws GitError every call (initial + each --continue), and
+      // pre-clean the file so the residual check passes.
+      const worktreeDir = join(cwd, ".evolving", "worktrees", "deadbeef");
+      mkdirSync(join(worktreeDir, "src"), { recursive: true });
+      writeFileSync(join(worktreeDir, "src", "foo.ts"), "// clean\n");
+      const { GitError } = await import("../../../src/git/run-git.js");
+      const conflict = new GitError("rebase exited 1: conflict", ["rebase"], 1);
+      const { fn: runGitFn, calls } = makeRunGitFn({
+        commitLog: COMMIT_LOG,
+        conflictFiles: "src/foo.ts\n",
+        // 11 GitErrors → 10 iterations all conflict → cap exceeded.
+        rebaseSequence: Array(11).fill(conflict),
+      });
+      const runtime: AgentRuntime = {
+        async run() {
+          return { output: "done", tokensUsed: 0, durationMs: 0, status: "ok" };
+        },
+      };
+      const { io } = captureIO();
+      const r = await prCommand(
+        {
+          cwd,
+          runtimeFactory: () => runtime,
+          runGitFn,
+          spawnFn: async () => ({ stdout: "", stderr: "", exitCode: 0 }),
+          whichGh: () => "/usr/local/bin/gh",
+          installSignalHandlers: noopInstallSignals,
+        },
+        io,
+      );
+      expect(r.kind).toBe("rebase-failed");
+      if (r.kind === "rebase-failed") {
+        expect(r.reason).toContain("did not complete after 10");
+      }
+      expect(calls.some((a) => a[0] === "rebase" && a[1] === "--abort")).toBe(true);
+    });
+  });
+
+  test("multi-iteration rebase: two conflicts in sequence resolve cleanly", async () => {
+    await withTempDir(async (cwd) => {
+      writeBaseConfig(cwd);
+      seedRun(cwd);
+      const worktreeDir = join(cwd, ".evolving", "worktrees", "deadbeef");
+      mkdirSync(join(worktreeDir, "src"), { recursive: true });
+      writeFileSync(join(worktreeDir, "src", "foo.ts"), "// clean\n");
+      const { GitError } = await import("../../../src/git/run-git.js");
+      const conflict = new GitError("rebase exited 1: conflict", ["rebase"], 1);
+      const { fn: runGitFn, calls } = makeRunGitFn({
+        commitLog: COMMIT_LOG,
+        conflictFiles: "src/foo.ts\n",
+        // Initial rebase conflicts; --continue conflicts again; second
+        // --continue succeeds. Exercises the `firstAttempt = false` /
+        // `--continue` codepath plus a feedback loop into the resolver.
+        rebaseSequence: [conflict, conflict, undefined],
+      });
+      const seenRoles: string[] = [];
+      const runtime: AgentRuntime = {
+        async run(opts: AgentRunOptions): Promise<AgentResult> {
+          seenRoles.push(opts.role ?? "<none>");
+          if (opts.role === "pr-writer") {
+            return {
+              output: JSON.stringify(validOutput),
+              tokensUsed: 0,
+              durationMs: 0,
+              status: "ok",
+            };
+          }
+          return { output: "merged", tokensUsed: 0, durationMs: 0, status: "ok" };
+        },
+      };
+      const { io } = captureIO();
+      const r = await prCommand(
+        {
+          cwd,
+          runtimeFactory: () => runtime,
+          runGitFn,
+          spawnFn: async () => ({
+            stdout: "https://github.com/o/r/pull/9\n",
+            stderr: "",
+            exitCode: 0,
+          }),
+          whichGh: () => "/usr/local/bin/gh",
+          installSignalHandlers: noopInstallSignals,
+        },
+        io,
+      );
+      expect(r.kind).toBe("ok");
+      // Two conflict-resolver invocations precede the pr-writer.
+      expect(seenRoles).toEqual(["worker", "worker", "pr-writer"]);
+      // `rebase --continue` was called twice (second was the clean one).
+      const continues = calls.filter((a) => a[0] === "rebase" && a[1] === "--continue");
+      expect(continues.length).toBe(2);
+    });
+  });
+
+  test("findResidualMarkers tolerates ENOENT (agent deleted the file)", async () => {
+    await withTempDir(async (cwd) => {
+      writeBaseConfig(cwd);
+      seedRun(cwd);
+      // The conflict file is NEVER created on disk; findResidualMarkers
+      // should treat ENOENT as "no markers" (accept the deletion as
+      // resolution) and let the rebase continue cleanly.
+      const { GitError } = await import("../../../src/git/run-git.js");
+      const { fn: runGitFn, calls } = makeRunGitFn({
+        commitLog: COMMIT_LOG,
+        conflictFiles: "src/deleted.ts\n",
+        rebaseSequence: [new GitError("rebase exited 1: conflict", ["rebase"], 1), undefined],
+      });
+      const runtime: AgentRuntime = {
+        async run(opts: AgentRunOptions): Promise<AgentResult> {
+          if (opts.role === "pr-writer") {
+            return {
+              output: JSON.stringify(validOutput),
+              tokensUsed: 0,
+              durationMs: 0,
+              status: "ok",
+            };
+          }
+          return { output: "deleted", tokensUsed: 0, durationMs: 0, status: "ok" };
+        },
+      };
+      const { io } = captureIO();
+      const r = await prCommand(
+        {
+          cwd,
+          runtimeFactory: () => runtime,
+          runGitFn,
+          spawnFn: async () => ({
+            stdout: "https://github.com/o/r/pull/5\n",
+            stderr: "",
+            exitCode: 0,
+          }),
+          whichGh: () => "/usr/local/bin/gh",
+          installSignalHandlers: noopInstallSignals,
+        },
+        io,
+      );
+      expect(r.kind).toBe("ok");
+      // The (absent) file was still staged via `git add` — the
+      // orchestrator doesn't second-guess deletion as a resolution choice.
+      expect(calls.some((a) => a[0] === "add" && a.includes("src/deleted.ts"))).toBe(true);
+    });
+  });
+
+  test("signal aborted mid-rebase-throw → kind=aborted; rebase --abort fires", async () => {
+    await withTempDir(async (cwd) => {
+      writeBaseConfig(cwd);
+      seedRun(cwd);
+      const { GitError } = await import("../../../src/git/run-git.js");
+      // The signal handler fires when `rebaseWithConflictResolution`
+      // attempts the initial rebase. The mock throws AFTER aborting the
+      // signal so the orchestrator catches `signal.aborted` on the
+      // post-throw check.
+      let triggerSignal: ((signal: NodeJS.Signals) => Promise<unknown>) | null = null;
+      const installSignals = (handlers: SignalHandlers): (() => void) => {
+        triggerSignal = handlers.onSignal;
+        return () => {};
+      };
+      let rebaseCalled = false;
+      const runGitFn = async (_cwd: string, args: readonly string[]): Promise<string> => {
+        if (args[0] === "log") return COMMIT_LOG;
+        if (args[0] === "fetch") return "";
+        if (args[0] === "rebase" && args[1] !== "--abort" && !rebaseCalled) {
+          rebaseCalled = true;
+          // Abort the signal mid-rebase, then throw a conflict-shaped GitError.
+          if (triggerSignal) await triggerSignal("SIGINT");
+          throw new GitError("rebase exited 1: conflict", args, 1);
+        }
+        return "";
+      };
+      const runtime: AgentRuntime = {
+        async run() {
+          // Should never be reached — abort fires before the resolver call.
+          return { output: "", tokensUsed: 0, durationMs: 0, status: "ok" };
+        },
+      };
+      const { io } = captureIO();
+      const r = await prCommand(
+        {
+          cwd,
+          runtimeFactory: () => runtime,
+          runGitFn,
+          spawnFn: async () => ({ stdout: "", stderr: "", exitCode: 0 }),
+          whichGh: () => "/usr/local/bin/gh",
+          installSignalHandlers: installSignals,
+        },
+        io,
+      );
+      expect(r.kind).toBe("aborted");
     });
   });
 

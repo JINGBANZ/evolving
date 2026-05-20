@@ -631,11 +631,20 @@ type RebaseOutcome =
 /**
  * Drives `git rebase origin/<base>` to completion, handing each conflict
  * round to the conflict-resolver agent. The helper owns the entire rebase
- * lifecycle: any non-`ok` return value has either restored the worktree to
- * its pre-rebase state via `git rebase --abort` (rebase-failed, aborted)
- * or never started a rebase to begin with (the initial `rebase` command
- * itself failed for a non-conflict reason, in which case git did the
- * cleanup itself).
+ * lifecycle on every path where it actually starts one: a `rebase-failed`
+ * or `aborted` return after the loop body has run runs `git rebase --abort`
+ * before returning, leaving the worktree in its pre-rebase state. When the
+ * initial `git rebase origin/<base>` exits non-zero for a non-conflict
+ * reason (e.g. unknown upstream ref), git has already cleaned up its own
+ * state; the helper returns `rebase-failed` without an explicit `--abort`.
+ *
+ * Two paths leave the worktree in the post-rebase state on a non-`ok`
+ * outcome: (1) a clean rebase that finishes successfully, then the caller
+ * hits an abort downstream; (2) SIGINT fires *after* `runGit(... ["rebase",
+ * "origin/<base>"])` returns successfully but before the `signal.aborted`
+ * check fires (rare — a microtask of latency at most). Neither leaves the
+ * worktree corrupt; the run branch is just up-to-date with `origin/<base>`
+ * without a PR having been created.
  *
  * The agent invocation reuses the Worker role's sandbox / toolset (`role:
  * "worker"` — Bash + Edit + Write inside the worktree) with a dedicated
@@ -645,9 +654,8 @@ type RebaseOutcome =
  */
 async function rebaseWithConflictResolution(opts: RebaseLoopOpts): Promise<RebaseOutcome> {
   let firstAttempt = true;
-  let lastGitErr: GitError | null = null;
   for (let iter = 0; iter < REBASE_MAX_ITERATIONS; iter++) {
-    lastGitErr = null;
+    let lastGitErr: GitError;
     try {
       const args = firstAttempt ? ["rebase", `origin/${opts.base}`] : ["rebase", "--continue"];
       await opts.runGit(opts.worktreeRoot, args);
@@ -667,7 +675,7 @@ async function rebaseWithConflictResolution(opts: RebaseLoopOpts): Promise<Rebas
     if (conflictFiles.length === 0) {
       // The rebase command exited non-zero for a non-conflict reason
       // (e.g., unknown upstream ref). Git already cleaned up its own state.
-      return { kind: "rebase-failed", reason: lastGitErr?.message ?? "rebase failed" };
+      return { kind: "rebase-failed", reason: lastGitErr.message };
     }
 
     opts.io.print(`  → conflict-resolver (resolving ${conflictFiles.length} file(s))`);
