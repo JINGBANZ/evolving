@@ -24,6 +24,7 @@ import { resolveRunPaths } from "../persistence/run-paths.js";
 import { type RunRecord, resolveRun } from "../persistence/run-registry.js";
 import type { CycleEntry } from "../schema/log-entry.js";
 import { type RetrospectiveMeta, renderRetrospective } from "./render-retrospective.js";
+import { formatActivityLine } from "./run.js";
 
 export interface RetrospectCommandOptions {
   cwd: string;
@@ -135,6 +136,7 @@ export async function retrospectCommand(
   // `AgentRunOptions` and is set by `runAgent` only for the retrospector
   // role, so retrospect's invocation here doesn't need to plumb it.
   const runtime = opts.runtimeFactory ? opts.runtimeFactory() : runtimeFromConfig(config);
+  io.print("  → retrospector (analyzing window — calling agent)");
   const result = await runRetrospector(
     {
       runtime,
@@ -148,6 +150,10 @@ export async function retrospectCommand(
       // Off-pipeline; spec §14 says the Retrospector reads prompt files, not
       // the preamble. cycleNumber 0 + empty history are inert placeholders.
       preamble: { cycleNumber: 0, historySummary: "" },
+      onActivity: (event) => {
+        const line = formatActivityLine(event);
+        if (line) io.print(`      ${line}`);
+      },
     },
     input,
   );

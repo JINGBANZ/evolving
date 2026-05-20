@@ -396,4 +396,34 @@ describe("retrospectCommand", () => {
       expect(body).toMatch(/no patterns/i);
     });
   });
+
+  test("forwards runtime activity events to the io stream", async () => {
+    await withTempDir(async (cwd) => {
+      writeBaseConfig(cwd);
+      seedRun(cwd, [keepEntry(1)]);
+      const runtime: AgentRuntime = {
+        async run(opts: AgentRunOptions): Promise<AgentResult> {
+          opts.onActivity?.({ kind: "assistant-text", text: "scanning the window" });
+          opts.onActivity?.({
+            kind: "tool-use",
+            tool: "Read",
+            input: { file_path: ".evolving/prompts/scout.md" },
+          });
+          return {
+            output: JSON.stringify(validOutput),
+            tokensUsed: 0,
+            durationMs: 1,
+            status: "ok",
+          };
+        },
+      };
+      const { io, lines } = captureIO();
+      const r = await retrospectCommand({ cwd, runtimeFactory: () => runtime }, io);
+      expect(r.kind).toBe("ok");
+      const out = lines.join("\n");
+      expect(out).toContain("retrospector (analyzing window");
+      expect(out).toContain("scanning the window");
+      expect(out).toContain("Read: .evolving/prompts/scout.md");
+    });
+  });
 });
