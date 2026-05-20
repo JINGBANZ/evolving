@@ -792,4 +792,45 @@ describe("prCommand", () => {
       ).rejects.toThrow(boom);
     });
   });
+
+  test("forwards runtime activity events to the io stream", async () => {
+    await withTempDir(async (cwd) => {
+      writeBaseConfig(cwd);
+      seedRun(cwd);
+      const { fn: runGitFn } = makeRunGitFn({ commitLog: COMMIT_LOG });
+      const runtime: AgentRuntime = {
+        async run(opts: AgentRunOptions): Promise<AgentResult> {
+          opts.onActivity?.({ kind: "assistant-text", text: "drafting the title now" });
+          opts.onActivity?.({
+            kind: "tool-use",
+            tool: "Bash",
+            input: { command: "git log --oneline" },
+          });
+          return {
+            output: JSON.stringify(validOutput),
+            tokensUsed: 0,
+            durationMs: 1,
+            status: "ok",
+          };
+        },
+      };
+      const { io, lines } = captureIO();
+      const r = await prCommand(
+        {
+          cwd,
+          runtimeFactory: () => runtime,
+          runGitFn,
+          spawnFn: async () => ({ stdout: "https://x/y/pull/9\n", stderr: "", exitCode: 0 }),
+          whichGh: () => "/usr/local/bin/gh",
+          installSignalHandlers: noopInstallSignals,
+        },
+        io,
+      );
+      expect(r.kind).toBe("ok");
+      const out = lines.join("\n");
+      expect(out).toContain("pr-writer (drafting PR");
+      expect(out).toContain("drafting the title now");
+      expect(out).toContain("Bash: git log --oneline");
+    });
+  });
 });

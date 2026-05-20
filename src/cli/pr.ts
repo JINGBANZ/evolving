@@ -41,7 +41,7 @@ import { loadHistory } from "../persistence/load-history.js";
 import { resolveRunPaths } from "../persistence/run-paths.js";
 import { type RunRecord, resolveRun } from "../persistence/run-registry.js";
 import type { KeepEntry } from "../schema/log-entry.js";
-import { defaultInstallSignalHandlers, type SignalHandlers } from "./run.js";
+import { defaultInstallSignalHandlers, formatActivityLine, type SignalHandlers } from "./run.js";
 
 /**
  * Shape of the spawn seam tests inject for `gh`. We deliberately keep this
@@ -270,6 +270,7 @@ export async function prCommand(opts: PrCommandOptions, io: PrCommandIO): Promis
     },
   });
 
+  io.print("  → pr-writer (drafting PR — calling agent)");
   let agentResult: Awaited<ReturnType<typeof runPrWriter>>;
   try {
     agentResult = await runPrWriter(
@@ -288,6 +289,10 @@ export async function prCommand(opts: PrCommandOptions, io: PrCommandIO): Promis
         // pattern established by `retrospectCommand`.
         preamble: { cycleNumber: 0, historySummary },
         signal: prAbort.signal,
+        onActivity: (event) => {
+          const line = formatActivityLine(event);
+          if (line) io.print(`      ${line}`);
+        },
       },
       input,
     );
