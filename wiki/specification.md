@@ -122,7 +122,7 @@ interface PrWriterOutput {
 }
 ```
 
-The PR Writer does not write any files or push anything. The orchestrator forwards the structured output to `gh pr create`. See [§15](#15-evolving-pr-flow) for the full invocation flow.
+The PR Writer does not write any files or push anything. The orchestrator forwards the structured output to `gh pr create`. See [§15](#15-evolving-pr-flow) for the full invocation flow, including the rebase + conflict-resolution step that runs before the PR Writer and reuses the Worker sandbox via a separate one-shot conflict-resolver agent ([ADR 025](./decisions/025-rebase-and-conflict-resolution-in-pr.md)).
 
 ---
 
@@ -942,6 +942,14 @@ The per-agent subsections below describe only what each prompt *file* must conta
 - Anti-hallucination clause: must not claim facts that are not derivable from the commits, Worker notes, or files actually read.
 - No file writes, no git operations — return structured output only.
 
+### `conflict-resolver.md` must include
+
+- Off-pipeline framing: invoked only by `evolving pr`'s rebase step (§15) when `git rebase origin/<base>` halts on conflicts. Reuses the Worker role's sandbox / toolset; never runs during a cycle.
+- Hard "no git" clause: the agent must not run `git add`, `git commit`, `git rebase --continue`, `git rebase --abort`, `git reset`, or any other git command. The orchestrator owns staging and continuing; an agent that touches git state corrupts the rebase.
+- Scope clause: edits are confined to the files the orchestrator lists in the user message. No "while you're here" refactors.
+- Completeness clause: every conflict marker (`<<<<<<<`, `=======`, `>>>>>>>`) must be gone when the agent finishes. The orchestrator greps for them; any survivor aborts the PR.
+- Free-form text output (no JSON, no schema). The orchestrator verifies effects by reading the filesystem, not by parsing the response.
+
 ### On evolving the defaults
 
 Humans may freely edit any prompt. The Retrospector, however, should flag any suggested edit that would remove or weaken one of the required clauses above — those clauses exist so the orchestrator's assumptions hold. The human is still free to accept such an edit; the flag just ensures the choice is conscious.
@@ -966,19 +974,27 @@ evolving pr [--run <id>] [--label <name>] [--base <branch>] [--dry-run]
 
 1. Resolve the run via `resolveRun({ userRepoRoot, runId, label })` — same auto-resolution and ambiguity handling as `evolving retrospect` and `evolving merge`.
 2. Load `evolving.config.json` for the project goal and runtime config.
-3. Enumerate commits via `git log --reverse --pretty=%h %s <base>..<branch>` in the worktree. Empty result → `no-commits` exit.
-4. Fetch a diff-stat block via `git diff --stat <base>..<branch>` for the agent's context. Failure is non-fatal — the agent receives an empty block.
-5. Load the run's cycle log; index `keep` entries by short commit hash to decorate the commit list with each commit's `task`, `description`, and `learnings` fields.
-6. Synthesize the agent input: project goal + decorated commit list + diff-stat block.
-7. If not `--dry-run`, verify `gh` is on PATH. Missing `gh` → `gh-missing` exit before spending agent tokens.
-8. Load role prompts from `.evolving/prompts/`, falling back to the bundled default on ENOENT.
-9. Invoke `runPrWriter` with the synthesized input. SIGINT during this step is **single-stage abort** — PR generation is a one-shot off-pipeline action with no cycle checkpoint to wind down, so the two-stage protocol from `evolving run` (§9) does not apply. First Ctrl+C aborts the in-flight agent immediately; the M1.1/M1.2 signal plumbing tears the child down so no orphan process is left behind.
-10. Validate `PrWriterOutput` against schema. Malformed output = one retry per §2; second failure → `agent-failed` exit, no PR created.
-11. If `--dry-run`: print the drafted title, body, and the prospective `gh pr create` argv, then exit `ok-dry-run`.
-12. Push the branch: `git push -u origin <branch>`. Failure → `push-failed` exit.
-13. Invoke `gh pr create --base <base> --head <branch> --title <title> --body <body>` outside the per-run sandbox (this is a user-invoked command; `gh` needs network + filesystem access to `~/.config/gh/`). Non-zero exit → `gh-failed` exit with the exit code and stderr. See [ADR 024](./decisions/024-gh-cli-for-pr-creation.md) for the rationale behind using `gh` rather than the GitHub REST API directly.
-14. Print the PR URL to stdout. Exit `ok`.
+3. **Pre-rebase commit enumeration.** `git log --reverse --pretty=%h %s <base>..<branch>` in the worktree. Empty result → `no-commits` exit. The short hashes returned here are captured for positional remapping after rebase rewrites the history (step 7).
+4. If not `--dry-run`, verify `gh` is on PATH. Missing `gh` → `gh-missing` exit before mutating the worktree or spending agent tokens.
+5. Load role prompts from `.evolving/prompts/`, falling back to bundled defaults on ENOENT. Includes `conflict-resolver.md` for step 6's resolution loop.
+6. **Refresh base + rebase.** Run `git fetch origin <base>` (failure → `fetch-failed` exit) and then `git rebase origin/<base>` in the worktree.
+   - **Clean rebase** → continue to step 7.
+   - **Conflict** → enter the resolution loop, capped at ten iterations:
+     a. List the conflict files via `git diff --name-only --diff-filter=U`.
+     b. Invoke a one-shot conflict-resolver agent through `runtime.run(...)` directly (bypassing the schema-validating `runAgent` wrapper) with `role: "worker"` so it inherits the Worker's sandbox / toolset (Bash + Edit + Write inside the worktree) and a dedicated system prompt (`CONFLICT_RESOLVER_PROMPT_DEFAULT`, or the on-disk override) that forbids running git and confines edits to the listed files. Reusing the Worker sandbox keeps per-adapter configuration unchanged; the discipline lives in the prompt. See [ADR 025](./decisions/025-rebase-and-conflict-resolution-in-pr.md).
+     c. Verify the agent erased the conflict markers: read each listed file and scan for `^<<<<<<<` / `^>>>>>>>` at column zero. Residual markers, an `agent-failed` status, or a SIGINT abort all run `git rebase --abort` and exit `rebase-failed` (or `aborted` for SIGINT) — the worktree is restored to its pre-rebase state.
+     d. `git add <files>` then loop back to (b) via `git rebase --continue`; the next halt (if any) is handled identically.
+     e. Iteration cap exceeded → `git rebase --abort`, `rebase-failed` exit.
+7. **Post-rebase commit enumeration.** `git log --reverse --pretty=%h %s <base>..<branch>` again — rebase rewrote the commit hashes, so the agent and `gh pr create` see the new list. Empty result (every run commit was already in `origin/<base>`) → `no-commits` exit. When the post-rebase count matches the pre-rebase count (the common case), each keep-log entry is mapped positionally onto the new short hash so the agent's input retains its `task`, `description`, and `learnings` enrichment. Counts diverge only when a commit was elided as already-applied upstream; in that case the keep enrichment is skipped rather than risk mis-attribution.
+8. Fetch a diff-stat block via `git diff --stat <base>..<branch>` for the agent's context. Failure is non-fatal — the agent receives an empty block.
+9. Synthesize the agent input: project goal + decorated commit list (post-rebase hashes + worker notes from step 7) + diff-stat block.
+10. Invoke `runPrWriter` with the synthesized input. SIGINT during this step (or step 6's resolver) is **single-stage abort** — PR generation is a one-shot off-pipeline action with no cycle checkpoint to wind down, so the two-stage protocol from `evolving run` (§9) does not apply. First Ctrl+C aborts the in-flight agent immediately; the signal plumbing tears the child down so no orphan process is left behind, and an abort that lands mid-rebase triggers `git rebase --abort` before returning.
+11. Validate `PrWriterOutput` against schema. Malformed output = one retry per §2; second failure → `agent-failed` exit, no PR created.
+12. If `--dry-run`: print the drafted title, body, and the prospective `gh pr create` argv, then exit `ok-dry-run`. Note that `--dry-run` still performs the fetch + rebase from step 6 — the rebased state is what determines the PR's content, and previewing a stale-base draft would defeat the purpose. Only the network-touching push and `gh` call are skipped.
+13. Push the branch: `git push --force-with-lease -u origin <branch>`. `--force-with-lease` is required whenever the branch was previously pushed because step 6 rewrote the commit hashes; the leased form still refuses to overwrite remote work the local clone has never observed. Failure → `push-failed` exit.
+14. Invoke `gh pr create --base <base> --head <branch> --title <title> --body <body>` outside the per-run sandbox (this is a user-invoked command; `gh` needs network + filesystem access to `~/.config/gh/`). Non-zero exit → `gh-failed` exit with the exit code and stderr. See [ADR 024](./decisions/024-gh-cli-for-pr-creation.md) for the rationale behind using `gh` rather than the GitHub REST API directly.
+15. Print the PR URL to stdout. Exit `ok`.
 
-**Exit kinds:** `ok` · `ok-dry-run` · `run-not-found` · `run-ambiguous` · `config-error` · `no-commits` · `gh-missing` · `push-failed` · `gh-failed` · `agent-failed` · `aborted`.
+**Exit kinds:** `ok` · `ok-dry-run` · `run-not-found` · `run-ambiguous` · `config-error` · `no-commits` · `fetch-failed` · `rebase-failed` · `gh-missing` · `push-failed` · `gh-failed` · `agent-failed` · `aborted`.
 
 **Security.** The pr-writer agent runs read-only against the worktree (same scope as the Scout / Gatekeeper) and its body is forwarded verbatim to `gh pr create`, which posts it publicly. The role's sandbox layers two complementary denies — `sandbox.filesystem.denyRead` (kernel-level) and `permissions.deny: ["Read(<glob>)"]` (Claude Code permission gate) — over the worktree's `.env` / `.env.*`, `*.pem`, `*.key`, `.git/config`, `.git/credentials`, `secrets/`, `.aws/`, and `.ssh/` paths so credential material cannot be surfaced into the agent's context. The default `pr-writer.md` prompt also instructs the agent never to embed file contents from those paths in the body. Users posting against a public repo should still review the drafted body before submitting; `--dry-run` prints the draft without pushing or invoking `gh`.

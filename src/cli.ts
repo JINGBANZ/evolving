@@ -98,6 +98,8 @@ const dispatch = async (): Promise<never> => {
       r.kind === "run-ambiguous" ||
       r.kind === "config-error" ||
       r.kind === "no-commits" ||
+      r.kind === "fetch-failed" ||
+      r.kind === "rebase-failed" ||
       r.kind === "gh-missing" ||
       r.kind === "push-failed" ||
       r.kind === "gh-failed" ||

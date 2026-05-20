@@ -22,7 +22,13 @@ import type {
   AgentRunOptions,
   AgentRuntime,
 } from "../../../src/agent-runtime/runtime.js";
-import { defaultSpawnFn, prCommand, type SpawnFn, type SpawnResult } from "../../../src/cli/pr.js";
+import {
+  defaultSpawnFn,
+  prCommand,
+  type SpawnFn,
+  type SpawnResult,
+  startHeartbeat,
+} from "../../../src/cli/pr.js";
 import { defaultInstallSignalHandlers, type SignalHandlers } from "../../../src/cli/run.js";
 import type { PrWriterOutput } from "../../../src/schema/agent-output.js";
 
@@ -100,25 +106,84 @@ function fakeRuntime(output: PrWriterOutput): AgentRuntime {
 }
 
 /**
- * Records every git invocation. By default returns the commit-log output
- * for `git log --reverse --pretty=%h %s ...` and empty string for
- * everything else (diff-stat / push); tests can override.
+ * Records every git invocation. Default behavior matches a clean rebase
+ * path: `fetch` and `rebase origin/<base>` succeed with empty output;
+ * `log` returns `commitLog` on every call; `diff --stat` returns
+ * `diffStat`; `diff --name-only --diff-filter=U` returns `conflictFiles`
+ * (defaulting to ""); `add`, `rebase --continue`, `rebase --abort`, and
+ * `push` succeed silently. Per-command failures can be opted in.
+ *
+ * For tests that want different commit lists pre- vs. post-rebase (e.g.,
+ * to exercise the count-mismatch path), pass `postRebaseCommitLog`; the
+ * mock returns `commitLog` on the first `log` call and the post variant
+ * on subsequent calls.
  */
 function makeRunGitFn(opts: {
   commitLog?: string;
+  postRebaseCommitLog?: string;
   diffStat?: string;
+  conflictFiles?: string;
   pushFails?: boolean;
   logThrows?: Error;
+  postLogThrows?: Error;
   pushThrows?: Error;
+  fetchThrows?: Error;
+  rebaseInitialThrows?: Error;
+  rebaseContinueThrows?: Error;
+  /**
+   * Optional per-call rebase outcomes, indexed by the count of `rebase
+   * origin/<base>` + `rebase --continue` calls so far. Lets a test drive
+   * a multi-step rebase loop: e.g. `[GitError(...), undefined]` makes the
+   * first attempt conflict and the post-resolution `--continue` succeed.
+   */
+  rebaseSequence?: Array<Error | undefined>;
+  addThrows?: Error;
 }) {
   const calls: string[][] = [];
+  let logCalls = 0;
+  let rebaseCalls = 0;
   const fn = async (_cwd: string, args: readonly string[]): Promise<string> => {
     calls.push([...args]);
-    if (args[0] === "log") {
-      if (opts.logThrows) throw opts.logThrows;
-      return opts.commitLog ?? "";
+    if (args[0] === "fetch") {
+      if (opts.fetchThrows) throw opts.fetchThrows;
+      return "";
     }
-    if (args[0] === "diff") return opts.diffStat ?? "";
+    if (args[0] === "rebase") {
+      if (args[1] === "--abort") return "";
+      const isContinue = args[1] === "--continue";
+      if (opts.rebaseSequence) {
+        const err = opts.rebaseSequence[rebaseCalls];
+        rebaseCalls++;
+        if (err) throw err;
+        return "";
+      }
+      rebaseCalls++;
+      if (isContinue) {
+        if (opts.rebaseContinueThrows) throw opts.rebaseContinueThrows;
+        return "";
+      }
+      if (opts.rebaseInitialThrows) throw opts.rebaseInitialThrows;
+      return "";
+    }
+    if (args[0] === "log") {
+      logCalls++;
+      if (logCalls === 1) {
+        if (opts.logThrows) throw opts.logThrows;
+        return opts.commitLog ?? "";
+      }
+      if (opts.postLogThrows) throw opts.postLogThrows;
+      return opts.postRebaseCommitLog ?? opts.commitLog ?? "";
+    }
+    if (args[0] === "diff") {
+      // `git diff --name-only --diff-filter=U` (listConflictFiles)
+      if (args.includes("--name-only")) return opts.conflictFiles ?? "";
+      // `git diff --stat <range>`
+      return opts.diffStat ?? "";
+    }
+    if (args[0] === "add") {
+      if (opts.addThrows) throw opts.addThrows;
+      return "";
+    }
     if (args[0] === "push") {
       if (opts.pushThrows) throw opts.pushThrows;
       if (opts.pushFails) {
@@ -831,6 +896,564 @@ describe("prCommand", () => {
       expect(out).toContain("pr-writer (drafting PR");
       expect(out).toContain("drafting the title now");
       expect(out).toContain("Bash: git log --oneline");
+    });
+  });
+
+  test("fetch failure → kind=fetch-failed; no rebase or agent call", async () => {
+    await withTempDir(async (cwd) => {
+      writeBaseConfig(cwd);
+      seedRun(cwd);
+      const { GitError } = await import("../../../src/git/run-git.js");
+      const { fn: runGitFn, calls } = makeRunGitFn({
+        commitLog: COMMIT_LOG,
+        fetchThrows: new GitError(
+          "fetch exited 128: network down",
+          ["fetch", "origin", "main"],
+          128,
+        ),
+      });
+      let runtimeCalls = 0;
+      const runtime: AgentRuntime = {
+        async run() {
+          runtimeCalls++;
+          return { output: "", tokensUsed: 0, durationMs: 0, status: "ok" };
+        },
+      };
+      const { io, lines } = captureIO();
+      const r = await prCommand(
+        {
+          cwd,
+          runtimeFactory: () => runtime,
+          runGitFn,
+          spawnFn: async () => ({ stdout: "", stderr: "", exitCode: 0 }),
+          whichGh: () => "/usr/local/bin/gh",
+          installSignalHandlers: noopInstallSignals,
+        },
+        io,
+      );
+      expect(r.kind).toBe("fetch-failed");
+      if (r.kind === "fetch-failed") expect(r.reason).toContain("network down");
+      expect(runtimeCalls).toBe(0);
+      // Rebase never attempted.
+      expect(calls.find((a) => a[0] === "rebase")).toBeUndefined();
+      expect(lines.join("\n")).toContain("fetch failed");
+    });
+  });
+
+  test("rebase fails for non-conflict reason → kind=rebase-failed; no agent call", async () => {
+    await withTempDir(async (cwd) => {
+      writeBaseConfig(cwd);
+      seedRun(cwd);
+      const { GitError } = await import("../../../src/git/run-git.js");
+      const { fn: runGitFn, calls } = makeRunGitFn({
+        commitLog: COMMIT_LOG,
+        rebaseInitialThrows: new GitError(
+          "rebase exited 128: unknown upstream",
+          ["rebase", "origin/main"],
+          128,
+        ),
+        // No conflict files reported → rebase failed for a non-conflict reason.
+        conflictFiles: "",
+      });
+      let runtimeCalls = 0;
+      const runtime: AgentRuntime = {
+        async run() {
+          runtimeCalls++;
+          return { output: "", tokensUsed: 0, durationMs: 0, status: "ok" };
+        },
+      };
+      const { io, lines } = captureIO();
+      const r = await prCommand(
+        {
+          cwd,
+          runtimeFactory: () => runtime,
+          runGitFn,
+          spawnFn: async () => ({ stdout: "", stderr: "", exitCode: 0 }),
+          whichGh: () => "/usr/local/bin/gh",
+          installSignalHandlers: noopInstallSignals,
+        },
+        io,
+      );
+      expect(r.kind).toBe("rebase-failed");
+      if (r.kind === "rebase-failed") expect(r.reason).toContain("unknown upstream");
+      expect(runtimeCalls).toBe(0);
+      // No `add` (no resolution attempted).
+      expect(calls.find((a) => a[0] === "add")).toBeUndefined();
+      expect(lines.join("\n")).toContain("rebase failed");
+    });
+  });
+
+  test("conflict resolved cleanly → resolver called with worker role, --continue runs, ok", async () => {
+    await withTempDir(async (cwd) => {
+      writeBaseConfig(cwd);
+      seedRun(cwd);
+      // Create the conflict-marked file in the worktree, then have the test
+      // "agent" overwrite it during its run so findResidualMarkers sees a
+      // clean file. We pre-stage the cleaned file rather than write the
+      // raw conflict into a real file because the runtime is mocked.
+      const worktreeDir = join(cwd, ".evolving", "worktrees", "deadbeef");
+      mkdirSync(join(worktreeDir, "src"), { recursive: true });
+      writeFileSync(join(worktreeDir, "src", "foo.ts"), "// resolved\n");
+
+      const { GitError } = await import("../../../src/git/run-git.js");
+      const { fn: runGitFn, calls } = makeRunGitFn({
+        commitLog: COMMIT_LOG,
+        conflictFiles: "src/foo.ts\n",
+        rebaseSequence: [
+          // First attempt: conflict.
+          new GitError("rebase exited 1: conflict in src/foo.ts", ["rebase", "origin/main"], 1),
+          // --continue after resolution succeeds.
+          undefined,
+        ],
+      });
+
+      // Two-phase runtime: first call (conflict-resolver, role: "worker"),
+      // second call (pr-writer). The conflict-resolver returns "ok" with
+      // empty text; the pr-writer returns the structured JSON.
+      const seenRoles: string[] = [];
+      let phase = 0;
+      const runtime: AgentRuntime = {
+        async run(opts: AgentRunOptions): Promise<AgentResult> {
+          seenRoles.push(opts.role ?? "<none>");
+          phase++;
+          if (phase === 1) {
+            // Conflict-resolver
+            return {
+              output: "Merged both sides cleanly.",
+              tokensUsed: 10,
+              durationMs: 1,
+              status: "ok",
+            };
+          }
+          // PR-writer
+          return {
+            output: JSON.stringify(validOutput),
+            tokensUsed: 10,
+            durationMs: 1,
+            status: "ok",
+          };
+        },
+      };
+
+      const { io, lines } = captureIO();
+      const r = await prCommand(
+        {
+          cwd,
+          runtimeFactory: () => runtime,
+          runGitFn,
+          spawnFn: async () => ({
+            stdout: "https://github.com/o/r/pull/7\n",
+            stderr: "",
+            exitCode: 0,
+          }),
+          whichGh: () => "/usr/local/bin/gh",
+          installSignalHandlers: noopInstallSignals,
+        },
+        io,
+      );
+      expect(r.kind).toBe("ok");
+      // Conflict-resolver used the Worker role's sandbox/tools (the runtime
+      // saw `role: "worker"`); pr-writer ran second.
+      expect(seenRoles).toEqual(["worker", "pr-writer"]);
+      // The resolution loop staged the file and ran `rebase --continue`.
+      expect(calls.some((a) => a[0] === "add" && a.includes("src/foo.ts"))).toBe(true);
+      expect(calls.some((a) => a[0] === "rebase" && a[1] === "--continue")).toBe(true);
+      // Push used --force-with-lease (rebase rewrote history).
+      const pushCall = calls.find((a) => a[0] === "push");
+      expect(pushCall).toBeDefined();
+      expect(pushCall?.includes("--force-with-lease")).toBe(true);
+      expect(lines.join("\n")).toContain("conflict-resolver (resolving 1 file(s))");
+    });
+  });
+
+  test("residual markers after agent → kind=rebase-failed; rebase --abort fires", async () => {
+    await withTempDir(async (cwd) => {
+      writeBaseConfig(cwd);
+      seedRun(cwd);
+      // Write a file that STILL contains conflict markers after the (mocked)
+      // agent "runs" — i.e. the agent didn't clean up.
+      const worktreeDir = join(cwd, ".evolving", "worktrees", "deadbeef");
+      mkdirSync(join(worktreeDir, "src"), { recursive: true });
+      writeFileSync(
+        join(worktreeDir, "src", "foo.ts"),
+        "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> abc1234\n",
+      );
+
+      const { GitError } = await import("../../../src/git/run-git.js");
+      const { fn: runGitFn, calls } = makeRunGitFn({
+        commitLog: COMMIT_LOG,
+        conflictFiles: "src/foo.ts\n",
+        rebaseSequence: [new GitError("rebase exited 1: conflict", ["rebase", "origin/main"], 1)],
+      });
+      const runtime: AgentRuntime = {
+        async run() {
+          return { output: "done", tokensUsed: 0, durationMs: 0, status: "ok" };
+        },
+      };
+      const { io, lines } = captureIO();
+      const r = await prCommand(
+        {
+          cwd,
+          runtimeFactory: () => runtime,
+          runGitFn,
+          spawnFn: async () => ({ stdout: "", stderr: "", exitCode: 0 }),
+          whichGh: () => "/usr/local/bin/gh",
+          installSignalHandlers: noopInstallSignals,
+        },
+        io,
+      );
+      expect(r.kind).toBe("rebase-failed");
+      if (r.kind === "rebase-failed") {
+        expect(r.reason).toContain("conflict markers still present");
+        expect(r.reason).toContain("src/foo.ts");
+      }
+      // Cleanup ran: `git rebase --abort`.
+      expect(calls.some((a) => a[0] === "rebase" && a[1] === "--abort")).toBe(true);
+      // No push attempted.
+      expect(calls.find((a) => a[0] === "push")).toBeUndefined();
+      expect(lines.join("\n")).toContain("conflict markers still present");
+    });
+  });
+
+  test("conflict-resolver runtime fails → kind=rebase-failed; cleanup runs", async () => {
+    await withTempDir(async (cwd) => {
+      writeBaseConfig(cwd);
+      seedRun(cwd);
+      const { GitError } = await import("../../../src/git/run-git.js");
+      const { fn: runGitFn, calls } = makeRunGitFn({
+        commitLog: COMMIT_LOG,
+        conflictFiles: "src/foo.ts\n",
+        rebaseSequence: [new GitError("rebase exited 1: conflict", ["rebase", "origin/main"], 1)],
+      });
+      const runtime: AgentRuntime = {
+        async run(): Promise<AgentResult> {
+          return { output: "", tokensUsed: 0, durationMs: 0, status: "timeout" };
+        },
+      };
+      const { io } = captureIO();
+      const r = await prCommand(
+        {
+          cwd,
+          runtimeFactory: () => runtime,
+          runGitFn,
+          spawnFn: async () => ({ stdout: "", stderr: "", exitCode: 0 }),
+          whichGh: () => "/usr/local/bin/gh",
+          installSignalHandlers: noopInstallSignals,
+        },
+        io,
+      );
+      expect(r.kind).toBe("rebase-failed");
+      if (r.kind === "rebase-failed") expect(r.reason).toContain("conflict-resolver agent timeout");
+      expect(calls.some((a) => a[0] === "rebase" && a[1] === "--abort")).toBe(true);
+    });
+  });
+
+  test("SIGINT during conflict-resolver → kind=aborted; rebase --abort fires", async () => {
+    await withTempDir(async (cwd) => {
+      writeBaseConfig(cwd);
+      seedRun(cwd);
+      const { GitError } = await import("../../../src/git/run-git.js");
+      const { fn: runGitFn, calls } = makeRunGitFn({
+        commitLog: COMMIT_LOG,
+        conflictFiles: "src/foo.ts\n",
+        rebaseSequence: [new GitError("rebase exited 1: conflict", ["rebase", "origin/main"], 1)],
+      });
+      let triggerSignal: ((signal: NodeJS.Signals) => Promise<unknown>) | null = null;
+      const installSignals = (handlers: SignalHandlers): (() => void) => {
+        triggerSignal = handlers.onSignal;
+        return () => {};
+      };
+      const runtime: AgentRuntime = {
+        async run(opts: AgentRunOptions): Promise<AgentResult> {
+          if (triggerSignal) await triggerSignal("SIGINT");
+          return {
+            output: "",
+            tokensUsed: 0,
+            durationMs: 0,
+            status: opts.signal?.aborted ? "aborted" : "ok",
+          };
+        },
+      };
+      const { io } = captureIO();
+      const r = await prCommand(
+        {
+          cwd,
+          runtimeFactory: () => runtime,
+          runGitFn,
+          spawnFn: async () => ({ stdout: "", stderr: "", exitCode: 0 }),
+          whichGh: () => "/usr/local/bin/gh",
+          installSignalHandlers: installSignals,
+        },
+        io,
+      );
+      expect(r.kind).toBe("aborted");
+      expect(calls.some((a) => a[0] === "rebase" && a[1] === "--abort")).toBe(true);
+      // No PR-writer invocation, no push.
+      expect(calls.find((a) => a[0] === "push")).toBeUndefined();
+    });
+  });
+
+  test("git add fails after resolution → kind=rebase-failed", async () => {
+    await withTempDir(async (cwd) => {
+      writeBaseConfig(cwd);
+      seedRun(cwd);
+      const worktreeDir = join(cwd, ".evolving", "worktrees", "deadbeef");
+      mkdirSync(join(worktreeDir, "src"), { recursive: true });
+      writeFileSync(join(worktreeDir, "src", "foo.ts"), "// clean\n");
+      const { GitError } = await import("../../../src/git/run-git.js");
+      const { fn: runGitFn, calls } = makeRunGitFn({
+        commitLog: COMMIT_LOG,
+        conflictFiles: "src/foo.ts\n",
+        rebaseSequence: [new GitError("rebase exited 1: conflict", ["rebase", "origin/main"], 1)],
+        addThrows: new GitError("add exited 1: index locked", ["add"], 1),
+      });
+      const runtime: AgentRuntime = {
+        async run() {
+          return { output: "done", tokensUsed: 0, durationMs: 0, status: "ok" };
+        },
+      };
+      const { io } = captureIO();
+      const r = await prCommand(
+        {
+          cwd,
+          runtimeFactory: () => runtime,
+          runGitFn,
+          spawnFn: async () => ({ stdout: "", stderr: "", exitCode: 0 }),
+          whichGh: () => "/usr/local/bin/gh",
+          installSignalHandlers: noopInstallSignals,
+        },
+        io,
+      );
+      expect(r.kind).toBe("rebase-failed");
+      if (r.kind === "rebase-failed") expect(r.reason).toContain("git add failed");
+      expect(calls.some((a) => a[0] === "rebase" && a[1] === "--abort")).toBe(true);
+    });
+  });
+
+  test("post-rebase commit list empty → kind=no-commits", async () => {
+    await withTempDir(async (cwd) => {
+      writeBaseConfig(cwd);
+      seedRun(cwd);
+      const { fn: runGitFn } = makeRunGitFn({
+        commitLog: COMMIT_LOG,
+        // After rebase, the run branch is fully contained in origin/<base>.
+        postRebaseCommitLog: "",
+      });
+      const runtime: AgentRuntime = {
+        async run() {
+          return { output: "", tokensUsed: 0, durationMs: 0, status: "ok" };
+        },
+      };
+      const { io, lines } = captureIO();
+      const r = await prCommand(
+        {
+          cwd,
+          runtimeFactory: () => runtime,
+          runGitFn,
+          spawnFn: async () => ({ stdout: "", stderr: "", exitCode: 0 }),
+          whichGh: () => "/usr/local/bin/gh",
+          installSignalHandlers: noopInstallSignals,
+        },
+        io,
+      );
+      expect(r.kind).toBe("no-commits");
+      if (r.kind === "no-commits") expect(r.reason).toContain("after rebase");
+      expect(lines.join("\n")).toContain("after rebase");
+    });
+  });
+
+  test("post-rebase git log throws → kind=no-commits with git error", async () => {
+    await withTempDir(async (cwd) => {
+      writeBaseConfig(cwd);
+      seedRun(cwd);
+      const { GitError } = await import("../../../src/git/run-git.js");
+      const { fn: runGitFn } = makeRunGitFn({
+        commitLog: COMMIT_LOG,
+        postLogThrows: new GitError("log exited 128: bad ref", ["log"], 128),
+      });
+      const runtime: AgentRuntime = {
+        async run() {
+          return { output: "", tokensUsed: 0, durationMs: 0, status: "ok" };
+        },
+      };
+      const { io } = captureIO();
+      const r = await prCommand(
+        {
+          cwd,
+          runtimeFactory: () => runtime,
+          runGitFn,
+          spawnFn: async () => ({ stdout: "", stderr: "", exitCode: 0 }),
+          whichGh: () => "/usr/local/bin/gh",
+          installSignalHandlers: noopInstallSignals,
+        },
+        io,
+      );
+      expect(r.kind).toBe("no-commits");
+      if (r.kind === "no-commits") expect(r.reason).toContain("bad ref");
+    });
+  });
+
+  test("count mismatch pre/post rebase → keep map empty, PR drafted without notes", async () => {
+    await withTempDir(async (cwd) => {
+      writeBaseConfig(cwd);
+      seedRun(cwd);
+      // Seed a keep log entry for "abc1234" — would normally enrich the PR.
+      const logPath = join(cwd, ".evolving", "runs", "deadbeef", "log.jsonl");
+      const keepEntry = {
+        ts: "2026-05-20T00:00:00Z",
+        run: "deadbeef",
+        cycle: 1,
+        status: "keep",
+        commit: "abc1234567",
+        task: "task description",
+        description: "Worker note",
+        successCriteria: "X passes",
+        scopeJustification: "single session",
+        diffStats: { filesChanged: 1, insertions: 5, deletions: 1 },
+        learnings: "learned something",
+        confusions: {},
+        durationMs: 1,
+        scoutDurationMs: 1,
+        workerDurationMs: 1,
+        gatekeeperDurationMs: 1,
+        tokensUsed: 1,
+        scoutTokens: 1,
+        workerTokens: 1,
+        gatekeeperTokens: 1,
+        simplification: false,
+      };
+      writeFileSync(logPath, `${JSON.stringify(keepEntry)}\n`);
+      // Pre-rebase: 2 commits. Post-rebase: 1 commit (one was elided as
+      // already-applied upstream). Counts differ → enrichment skipped.
+      const { fn: runGitFn } = makeRunGitFn({
+        commitLog: COMMIT_LOG,
+        postRebaseCommitLog: "abc1234 only one\n",
+      });
+      let capturedInput = "";
+      const runtime: AgentRuntime = {
+        async run(opts: AgentRunOptions): Promise<AgentResult> {
+          if (opts.role === "pr-writer") {
+            capturedInput = opts.input;
+          }
+          return {
+            output: JSON.stringify(validOutput),
+            tokensUsed: 0,
+            durationMs: 0,
+            status: "ok",
+          };
+        },
+      };
+      const { io } = captureIO();
+      const r = await prCommand(
+        {
+          cwd,
+          runtimeFactory: () => runtime,
+          runGitFn,
+          spawnFn: async () => ({
+            stdout: "https://x/y/pull/1\n",
+            stderr: "",
+            exitCode: 0,
+          }),
+          whichGh: () => "/usr/local/bin/gh",
+          installSignalHandlers: noopInstallSignals,
+        },
+        io,
+      );
+      expect(r.kind).toBe("ok");
+      // The Worker note was NOT attached — counts diverged.
+      expect(capturedInput).not.toContain("Worker note");
+      expect(capturedInput).not.toContain("task description");
+    });
+  });
+
+  test("heartbeat fires after idle threshold and ignores invisible events", async () => {
+    const captured: string[] = [];
+    const io = { print: (l: string) => captured.push(l) };
+    // 30ms idle, 5ms poll — keeps the test fast.
+    const heartbeat = startHeartbeat(io, 30, 5);
+    try {
+      // Empty assistant-text → `formatActivityLine` returns "" → MUST NOT
+      // bump the idle clock. If the bug regresses (the wrapper bumps on
+      // every event regardless of visibility), the heartbeat won't fire
+      // within the test's wait window and the assertion below fails.
+      const invisibleTick = setInterval(() => {
+        heartbeat.onActivity({ kind: "assistant-text", text: "  \n  " });
+      }, 5);
+      await new Promise((r) => setTimeout(r, 80));
+      clearInterval(invisibleTick);
+    } finally {
+      heartbeat.stop();
+    }
+    const heartbeats = captured.filter((l) => l.includes("still working"));
+    expect(heartbeats.length).toBeGreaterThan(0);
+    // Invisible events MUST NOT have printed visible lines.
+    const visible = captured.filter((l) => !l.includes("still working"));
+    expect(visible).toEqual([]);
+  });
+
+  test("heartbeat suppressed by visible events; resumes after they stop", async () => {
+    const captured: string[] = [];
+    const io = { print: (l: string) => captured.push(l) };
+    const heartbeat = startHeartbeat(io, 50, 5);
+    try {
+      // Stream a visible event every ~10ms for 80ms — no heartbeat should
+      // fire because lastVisible keeps bumping inside the 50ms threshold.
+      const visibleTicker = setInterval(() => {
+        heartbeat.onActivity({ kind: "assistant-text", text: "still talking" });
+      }, 10);
+      await new Promise((r) => setTimeout(r, 80));
+      clearInterval(visibleTicker);
+      const visibleOnly = captured.filter((l) => l.includes("still talking"));
+      const heartbeatsDuring = captured.filter((l) => l.includes("still working"));
+      expect(visibleOnly.length).toBeGreaterThan(0);
+      expect(heartbeatsDuring).toEqual([]);
+      // Now go silent — heartbeat MUST fire within the next ~80ms.
+      const beforeSilent = captured.length;
+      await new Promise((r) => setTimeout(r, 80));
+      const heartbeatsAfter = captured
+        .slice(beforeSilent)
+        .filter((l) => l.includes("still working"));
+      expect(heartbeatsAfter.length).toBeGreaterThan(0);
+    } finally {
+      heartbeat.stop();
+    }
+  });
+
+  test("malformed log lines surface a warning to stdout", async () => {
+    await withTempDir(async (cwd) => {
+      writeBaseConfig(cwd);
+      seedRun(cwd);
+      const logPath = join(cwd, ".evolving", "runs", "deadbeef", "log.jsonl");
+      writeFileSync(logPath, "this is not json\n");
+      const { fn: runGitFn } = makeRunGitFn({ commitLog: COMMIT_LOG });
+      const runtime: AgentRuntime = {
+        async run() {
+          return {
+            output: JSON.stringify(validOutput),
+            tokensUsed: 0,
+            durationMs: 0,
+            status: "ok",
+          };
+        },
+      };
+      const { io, lines } = captureIO();
+      const r = await prCommand(
+        {
+          cwd,
+          runtimeFactory: () => runtime,
+          runGitFn,
+          spawnFn: async () => ({
+            stdout: "https://x/y/pull/1\n",
+            stderr: "",
+            exitCode: 0,
+          }),
+          whichGh: () => "/usr/local/bin/gh",
+          installSignalHandlers: noopInstallSignals,
+        },
+        io,
+      );
+      expect(r.kind).toBe("ok");
+      expect(lines.join("\n")).toMatch(/skipped \d+ malformed log line/);
     });
   });
 });

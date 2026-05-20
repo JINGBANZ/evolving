@@ -17,12 +17,13 @@ function withTempDir(fn: (dir: string) => Promise<void> | void): Promise<void> {
 }
 
 describe("scaffoldPrompts", () => {
-  test("creates `.evolving/prompts/` under the user repo and writes all five files on a fresh run", async () => {
+  test("creates `.evolving/prompts/` under the user repo and writes all bundled prompts on a fresh run", async () => {
     await withTempDir(async (dir) => {
       const result = await scaffoldPrompts(dir);
 
       expect(result.promptsDir).toBe(join(dir, ".evolving", "prompts"));
       expect(result.written.sort()).toEqual([
+        "conflict-resolver.md",
         "gatekeeper.md",
         "pr-writer.md",
         "retrospector.md",
@@ -47,6 +48,7 @@ describe("scaffoldPrompts", () => {
       expect(result.promptsDir).toBe(promptsDir);
       expect(result.kept).toContain("scout.md");
       expect(result.written.sort()).toEqual([
+        "conflict-resolver.md",
         "gatekeeper.md",
         "pr-writer.md",
         "retrospector.md",
@@ -65,6 +67,7 @@ describe("scaffoldPrompts", () => {
       const second = await scaffoldPrompts(dir);
       expect(second.written).toEqual([]);
       expect(second.kept.sort()).toEqual([
+        "conflict-resolver.md",
         "gatekeeper.md",
         "pr-writer.md",
         "retrospector.md",
