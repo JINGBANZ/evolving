@@ -643,6 +643,61 @@ exit 2
     });
   });
 
+  test("pre-Worker dirty paths are exempted; only Worker-introduced dirt crashes the cycle", async () => {
+    await withCycleRepo({}, async (cwd) => {
+      // Plant an untracked file before runCycle starts. This represents
+      // user scratch / fixture artifact / residue from a crashed prior
+      // cycle. The Worker doesn't touch it; the assertion must not blame
+      // the Worker for it.
+      writeFileSync(join(cwd, "pre-existing-scratch.txt"), "user notes");
+
+      const runtime: AgentRuntime = {
+        async run(opts: AgentRunOptions) {
+          const role = rolePromptForTool(opts);
+          if (role === "scout") {
+            return {
+              output: JSON.stringify(validScout()),
+              tokensUsed: 100,
+              durationMs: 50,
+              status: "ok",
+            };
+          }
+          if (role === "worker") {
+            // Well-behaved Worker: writes a tracked file and commits it
+            // via path-scoped `git add`. Leaves the pre-existing scratch
+            // alone.
+            writeFileSync(join(cwd, "feat.ts"), "export const x = 1;\n");
+            runSync(cwd, "git", ["add", "feat.ts"]);
+            runSync(cwd, "git", ["commit", "-q", "-m", "feat: add x"]);
+            return {
+              output: JSON.stringify(validWorker),
+              tokensUsed: 200,
+              durationMs: 50,
+              status: "ok",
+            };
+          }
+          if (role === "gatekeeper") {
+            return {
+              output: JSON.stringify(validKeepGate),
+              tokensUsed: 80,
+              durationMs: 50,
+              status: "ok",
+            };
+          }
+          throw new Error(`unexpected role ${role}`);
+        },
+      };
+
+      const result = await runCycle(baseDeps(cwd, runtime));
+
+      // The pre-existing scratch is still there post-Worker, but it was
+      // also there pre-Worker — the assertion exempts it, so the cycle
+      // proceeds through tests and Gatekeeper to a clean keep.
+      expect(result.status).toBe("keep");
+      expect(existsSync(join(cwd, "pre-existing-scratch.txt"))).toBe(true);
+    });
+  });
+
   test("Worker under-stages new file → crash with reset; worktree-clean assertion fires", async () => {
     await withCycleRepo({}, async (cwd) => {
       const runtime: AgentRuntime = {

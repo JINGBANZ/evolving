@@ -536,6 +536,15 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     // Scrub bare-repo plants before the git status invocation per S-R3-3:
     // a Worker that planted `HEAD`/`objects/` would otherwise make git
     // reinterpret the worktree root.
+    //
+    // The orphan-file gap: `safelyScrubThenReset` runs `git reset --hard`,
+    // which restores tracked files but deliberately leaves untracked ones
+    // on disk (spec §6 — protects user scratch). So `newDirty` files
+    // survive into the next cycle. That cycle's `preWorkerDirty` snapshot
+    // will include them, so the assertion correctly exempts them — the
+    // next Worker isn't blamed for the previous Worker's leftovers. The
+    // tradeoff: orphans persist until the human notices and deletes them.
+    // Acceptable for now; revisit if cross-cycle test noise becomes real.
     await scrubIfWorktree(deps);
     const postWorkerDirty = await getDirtyPathsAtHead(deps.cwd);
     const newDirty = postWorkerDirty.filter((p) => !preWorkerDirty.has(p));
