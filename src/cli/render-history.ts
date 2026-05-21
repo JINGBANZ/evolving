@@ -138,7 +138,6 @@ function renderCoverage(e: CycleEntry): string {
       if (baseline === undefined || postWork === undefined) return "—";
       return `${fmtCov(baseline)} → ${fmtCov(postWork)}`;
     case "idle":
-      return baseline === undefined ? "—" : fmtCov(baseline);
     case "crash":
       return baseline === undefined ? "—" : fmtCov(baseline);
     default: {
