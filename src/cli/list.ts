@@ -158,12 +158,5 @@ interface Row {
 }
 
 function formatRow(row: Row, widths: Record<keyof Row, number>): string {
-  return [
-    row.runId.padEnd(widths.runId, " "),
-    row.label.padEnd(widths.label, " "),
-    row.lock.padEnd(widths.lock, " "),
-    row.head.padEnd(widths.head, " "),
-    row.lastCycle.padEnd(widths.lastCycle, " "),
-    row.violations.padEnd(widths.violations, " "),
-  ].join("  ");
+  return (Object.keys(COLS) as (keyof Row)[]).map((k) => row[k].padEnd(widths[k], " ")).join("  ");
 }
