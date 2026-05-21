@@ -64,10 +64,7 @@ function renderRow(entry: CycleEntry, showViolations: boolean): string {
   const cycle = String(entry.cycle).padStart(5, " ");
   const status = entry.status.padEnd(7, " ");
   const start = formatLocalTimestamp(entry.timestamp).padEnd(TIME_COL_WIDTH, " ");
-  const end = formatLocalEndTimestamp(entry.timestamp, entry.duration_s).padEnd(
-    TIME_COL_WIDTH,
-    " ",
-  );
+  const end = formatLocalTimestamp(entry.timestamp, entry.duration_s).padEnd(TIME_COL_WIDTH, " ");
   const duration = formatDuration(entry.duration_s).padEnd(8, " ");
   const tokens = formatTokens(totalTokens(entry)).padEnd(6, " ");
   const coverage = renderCoverage(entry).padEnd(8, " ");
@@ -78,16 +75,10 @@ function renderRow(entry: CycleEntry, showViolations: boolean): string {
   return `${cycle}  ${status}  ${start}  ${end}  ${duration}  ${tokens}  ${coverage}${violations}  ${task}`;
 }
 
-function formatLocalTimestamp(iso: string): string {
+function formatLocalTimestamp(iso: string, offsetSeconds = 0): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
-  return formatDate(d);
-}
-
-function formatLocalEndTimestamp(iso: string, durationSeconds: number): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "—";
-  return formatDate(new Date(d.getTime() + durationSeconds * 1000));
+  return formatDate(offsetSeconds === 0 ? d : new Date(d.getTime() + offsetSeconds * 1000));
 }
 
 function formatDate(d: Date): string {
