@@ -273,7 +273,7 @@ export async function prCommand(opts: PrCommandOptions, io: PrCommandIO): Promis
     // possibly resolve again → finish) and the abort path (`--abort` on
     // any unrecoverable state), so on return the worktree is either fully
     // rebased onto `origin/<base>` or restored to its pre-rebase state.
-    io.print(`  → git rebase origin/${base}`);
+    // Phase markers are printed by the loop itself.
     const rebaseOutcome = await rebaseWithConflictResolution({
       worktreeRoot: layout.worktreeRoot,
       base,
@@ -505,15 +505,19 @@ interface HeartbeatHandle {
 /**
  * Wraps formatted activity printing with an idle-timer heartbeat. While
  * the returned handle is live, a `· still working (Ns elapsed, Ms silent)`
- * line is printed once the agent has gone {@link HEARTBEAT_IDLE_MS}
- * without producing **visible** output, and again every poll tick after
- * that until visible activity resumes. Used around long-running agent
- * calls (`evolving pr`'s conflict-resolver and pr-writer turns) where
- * Claude Code's stream-json output can emit invisible events (whitespace-
- * only text deltas, parser-dropped block types) for many seconds while
- * the model is generating a long response — those don't print and must
- * not suppress the heartbeat, or the user has no signal that the run is
- * alive between content blocks.
+ * line is printed once {@link HEARTBEAT_IDLE_MS} has passed without any
+ * **visible** activity, and again every poll tick after that until
+ * visible activity resumes. Two usage shapes in `evolving pr`:
+ *
+ *  - The pr-writer turn brackets the agent call directly, feeding
+ *    `onActivity` to the runtime so model output suppresses the cue.
+ *  - The rebase loop wraps the *entire* loop (conflict-resolver agent +
+ *    `git rebase --continue` + `git add`), so stretches with no agent
+ *    activity at all — e.g. a slow rebase --continue — still produce
+ *    the cue. Claude Code's stream-json can also emit invisible events
+ *    (whitespace-only text deltas, parser-dropped block types) for
+ *    many seconds during a long response; those don't count as visible
+ *    either, which keeps the cue firing through both kinds of silence.
  *
  * The heartbeat owns the activity formatting (`formatActivityLine`) so
  * the visibility check and the timer-reset are guaranteed to agree on
@@ -653,36 +657,47 @@ type RebaseOutcome =
  * configuration unchanged; the discipline lives in the prompt.
  */
 async function rebaseWithConflictResolution(opts: RebaseLoopOpts): Promise<RebaseOutcome> {
-  let firstAttempt = true;
-  for (let iter = 0; iter < REBASE_MAX_ITERATIONS; iter++) {
-    let lastGitErr: GitError;
-    try {
-      const args = firstAttempt ? ["rebase", `origin/${opts.base}`] : ["rebase", "--continue"];
-      await opts.runGit(opts.worktreeRoot, args);
-      return { kind: "ok" };
-    } catch (err) {
-      if (!(err instanceof GitError)) throw err;
-      lastGitErr = err;
-    }
-    firstAttempt = false;
+  // One heartbeat for the full loop lifetime. Activity events from the
+  // conflict-resolver agent keep it silent during model output; every
+  // other phase (git rebase --continue, git add, residual scan) goes
+  // through stretches with no activity, so the heartbeat falls back to
+  // the idle-timer "still working" cue. Without this wider scope the
+  // user gets no signal between the agent finishing and the next iter's
+  // `git rebase --continue` returning — exactly the gap that hid the
+  // editor-hang incident this comment documents.
+  const heartbeat = startHeartbeat(opts.io, opts.heartbeatIntervalMs);
+  try {
+    let firstAttempt = true;
+    for (let iter = 0; iter < REBASE_MAX_ITERATIONS; iter++) {
+      let lastGitErr: GitError;
+      try {
+        const args = firstAttempt ? ["rebase", `origin/${opts.base}`] : ["rebase", "--continue"];
+        // Phase marker so the user can see which git invocation owns the
+        // current heartbeat window — a hang in `--continue` is otherwise
+        // indistinguishable from a hang in the agent.
+        opts.io.print(`  → git ${args.join(" ")}`);
+        await opts.runGit(opts.worktreeRoot, args);
+        return { kind: "ok" };
+      } catch (err) {
+        if (!(err instanceof GitError)) throw err;
+        lastGitErr = err;
+      }
+      firstAttempt = false;
 
-    if (opts.signal.aborted) {
-      await abortRebase(opts.worktreeRoot, opts.runGit);
-      return { kind: "aborted" };
-    }
+      if (opts.signal.aborted) {
+        await abortRebase(opts.worktreeRoot, opts.runGit);
+        return { kind: "aborted" };
+      }
 
-    const conflictFiles = await listConflictFiles(opts.worktreeRoot, opts.runGit);
-    if (conflictFiles.length === 0) {
-      // The rebase command exited non-zero for a non-conflict reason
-      // (e.g., unknown upstream ref). Git already cleaned up its own state.
-      return { kind: "rebase-failed", reason: lastGitErr.message };
-    }
+      const conflictFiles = await listConflictFiles(opts.worktreeRoot, opts.runGit);
+      if (conflictFiles.length === 0) {
+        // The rebase command exited non-zero for a non-conflict reason
+        // (e.g., unknown upstream ref). Git already cleaned up its own state.
+        return { kind: "rebase-failed", reason: lastGitErr.message };
+      }
 
-    opts.io.print(`  → conflict-resolver (resolving ${conflictFiles.length} file(s))`);
-    const heartbeat = startHeartbeat(opts.io, opts.heartbeatIntervalMs);
-    let agentResult: ConflictResolverResult;
-    try {
-      agentResult = await invokeConflictResolver({
+      opts.io.print(`  → conflict-resolver (resolving ${conflictFiles.length} file(s))`);
+      const agentResult = await invokeConflictResolver({
         runtime: opts.runtime,
         conflictFiles,
         worktreeRoot: opts.worktreeRoot,
@@ -693,44 +708,44 @@ async function rebaseWithConflictResolution(opts: RebaseLoopOpts): Promise<Rebas
         signal: opts.signal,
         onActivity: heartbeat.onActivity,
       });
-    } finally {
-      heartbeat.stop();
-    }
-    if (agentResult.kind === "aborted") {
-      await abortRebase(opts.worktreeRoot, opts.runGit);
-      return { kind: "aborted" };
-    }
-    if (agentResult.kind === "failed") {
-      await abortRebase(opts.worktreeRoot, opts.runGit);
-      return { kind: "rebase-failed", reason: `conflict-resolver agent ${agentResult.reason}` };
-    }
-
-    const residual = await findResidualMarkers(opts.worktreeRoot, conflictFiles);
-    if (residual.length > 0) {
-      await abortRebase(opts.worktreeRoot, opts.runGit);
-      return {
-        kind: "rebase-failed",
-        reason: `conflict markers still present in: ${residual.join(", ")}`,
-      };
-    }
-
-    try {
-      await opts.runGit(opts.worktreeRoot, ["add", "--", ...conflictFiles]);
-    } catch (err) {
-      if (err instanceof GitError) {
+      if (agentResult.kind === "aborted") {
         await abortRebase(opts.worktreeRoot, opts.runGit);
-        return { kind: "rebase-failed", reason: `git add failed: ${err.message}` };
+        return { kind: "aborted" };
       }
-      throw err;
+      if (agentResult.kind === "failed") {
+        await abortRebase(opts.worktreeRoot, opts.runGit);
+        return { kind: "rebase-failed", reason: `conflict-resolver agent ${agentResult.reason}` };
+      }
+
+      const residual = await findResidualMarkers(opts.worktreeRoot, conflictFiles);
+      if (residual.length > 0) {
+        await abortRebase(opts.worktreeRoot, opts.runGit);
+        return {
+          kind: "rebase-failed",
+          reason: `conflict markers still present in: ${residual.join(", ")}`,
+        };
+      }
+
+      try {
+        await opts.runGit(opts.worktreeRoot, ["add", "--", ...conflictFiles]);
+      } catch (err) {
+        if (err instanceof GitError) {
+          await abortRebase(opts.worktreeRoot, opts.runGit);
+          return { kind: "rebase-failed", reason: `git add failed: ${err.message}` };
+        }
+        throw err;
+      }
+      // Loop body falls through; next iteration runs `git rebase --continue`.
     }
-    // Loop body falls through; next iteration runs `git rebase --continue`.
+    // Bounded loop tripped — bail rather than spin indefinitely.
+    await abortRebase(opts.worktreeRoot, opts.runGit);
+    return {
+      kind: "rebase-failed",
+      reason: `rebase did not complete after ${REBASE_MAX_ITERATIONS} conflict-resolution iterations`,
+    };
+  } finally {
+    heartbeat.stop();
   }
-  // Bounded loop tripped — bail rather than spin indefinitely.
-  await abortRebase(opts.worktreeRoot, opts.runGit);
-  return {
-    kind: "rebase-failed",
-    reason: `rebase did not complete after ${REBASE_MAX_ITERATIONS} conflict-resolution iterations`,
-  };
 }
 
 /** `git rebase --abort` with failures swallowed — we're already in an error path. */
