@@ -8,6 +8,15 @@
  * git operation in the same repo (e.g. a commit/pull while the
  * orchestrator is mid-cycle). Mutating commands like `git reset` accept
  * the flag too — it's a no-op for them.
+ *
+ * Non-interactive hardening: every spawn closes stdin and forces git's
+ * editor / credential-prompt env vars to no-op equivalents. The
+ * orchestrator never wants a human-in-the-loop git invocation; without
+ * this, `git rebase --continue` (merge backend) launches `git commit -e`
+ * which launches `$EDITOR`, which blocks forever waiting for input that
+ * a piped subprocess cannot provide. See wiki §pr-flow for the original
+ * incident; the env vars + closed stdin are belt-and-suspenders against
+ * the whole class.
  */
 
 import { spawn } from "node:child_process";
@@ -18,6 +27,37 @@ import { spawn } from "node:child_process";
 // and silently break the lock-avoidance contract. Reviewers: do not
 // re-order the spread in `runGit` below.
 const LEADING_FLAGS = ["--no-optional-locks"];
+
+/**
+ * Env vars applied to every git subprocess to suppress interactive
+ * prompts. `GIT_EDITOR=true` makes `/usr/bin/true` git's editor — exits 0
+ * without modifying the message file, so `git commit -e` / `git rebase
+ * --continue` proceed with the existing message. `GIT_SEQUENCE_EDITOR`
+ * does the same for the interactive-rebase todo list.
+ * `GIT_TERMINAL_PROMPT=0` turns credential / passphrase prompts into
+ * immediate failures instead of stalls.
+ */
+const NON_INTERACTIVE_GIT_ENV = {
+  GIT_EDITOR: "true",
+  GIT_SEQUENCE_EDITOR: "true",
+  GIT_TERMINAL_PROMPT: "0",
+} as const;
+
+/**
+ * Default per-call wall-clock cap. Generous enough for a normal `git
+ * fetch` against an internet remote, tight enough that a wedged
+ * subprocess (e.g. an editor that slipped past the env hardening, a
+ * network stall on `git push`) surfaces as a structured `GitError`
+ * within a couple of minutes rather than hanging the orchestrator
+ * indefinitely. Override via {@link RunGitOptions.timeoutMs} when a
+ * caller has a different budget in mind.
+ */
+const DEFAULT_TIMEOUT_MS = 120_000;
+
+export interface RunGitOptions {
+  /** Override the per-call timeout. Defaults to {@link DEFAULT_TIMEOUT_MS}. */
+  timeoutMs?: number;
+}
 
 export class GitError extends Error {
   constructor(
@@ -54,21 +94,50 @@ export async function assertInsideGitRepo(cwd: string): Promise<void> {
   if (out.trim() !== "true") throw new NotAGitRepoError(cwd);
 }
 
-export function runGit(cwd: string, args: readonly string[]): Promise<string> {
+export function runGit(
+  cwd: string,
+  args: readonly string[],
+  opts: RunGitOptions = {},
+): Promise<string> {
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   return new Promise((resolve, reject) => {
-    const child = spawn("git", [...LEADING_FLAGS, ...args], { cwd });
+    const child = spawn("git", [...LEADING_FLAGS, ...args], {
+      cwd,
+      env: { ...process.env, ...NON_INTERACTIVE_GIT_ENV },
+      // stdin=ignore is the last-line defense: even if some git command
+      // bypasses the editor env vars (or a future caller forgets to inherit
+      // them) and tries to read from stdin, the child gets immediate EOF
+      // instead of blocking on an unconnected pipe.
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     let stdout = "";
     let stderr = "";
-    child.stdout.on("data", (d: Buffer) => {
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      // SIGTERM gives the child a chance to flush; the `close` handler
+      // below will fire shortly after and produce the timeout error. We
+      // don't escalate to SIGKILL — a git that ignores SIGTERM is rare
+      // enough that the bounded wait + clearer diagnostic isn't worth
+      // the added complexity.
+      child.kill("SIGTERM");
+    }, timeoutMs);
+    child.stdout?.on("data", (d: Buffer) => {
       stdout += d.toString();
     });
-    child.stderr.on("data", (d: Buffer) => {
+    child.stderr?.on("data", (d: Buffer) => {
       stderr += d.toString();
     });
     child.on("error", (err) => {
+      clearTimeout(timer);
       reject(new GitError(`failed to spawn git: ${err.message}`, args, null));
     });
     child.on("close", (code) => {
+      clearTimeout(timer);
+      if (timedOut) {
+        reject(new GitError(`git ${args.join(" ")} timed out after ${timeoutMs}ms`, args, null));
+        return;
+      }
       if (code === 0) resolve(stdout);
       else
         reject(new GitError(`git ${args.join(" ")} exited ${code}: ${stderr.trim()}`, args, code));

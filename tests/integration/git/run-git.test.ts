@@ -86,6 +86,28 @@ describe("runGit", () => {
     }
   });
 
+  test("times out and rejects with GitError when command exceeds timeoutMs", async () => {
+    // 1ms is well below the time a real `git status` subprocess takes to
+    // spawn, run, and close (tens of ms minimum even on a fast host), so
+    // the timer fires before the child's `close` event — reliably driving
+    // the SIGTERM-then-timeout path without needing a slow git operation.
+    await withTempGitRepo(
+      async () => {},
+      async (repo) => {
+        let caught: GitError | null = null;
+        try {
+          await runGit(repo, ["status"], { timeoutMs: 1 });
+        } catch (err) {
+          caught = err as GitError;
+        }
+        expect(caught).toBeInstanceOf(GitError);
+        expect(caught?.exitCode).toBeNull();
+        expect(caught?.message).toContain("timed out after 1ms");
+        expect(caught?.args).toEqual(["status"]);
+      },
+    );
+  });
+
   test("rejects with GitError(exitCode=null) when spawn fails (cwd does not exist)", async () => {
     // child_process.spawn emits 'error' (not a non-zero exit) when the cwd
     // is missing — exercises the on('error') path that exit-code failures
