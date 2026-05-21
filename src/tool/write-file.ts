@@ -15,6 +15,7 @@
 import { writeFile as fsWriteFile, mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
+import { errorMessage } from "./error-message.js";
 import { checkMutationPath } from "./mutation-policy.js";
 import type { Tool, ToolResult } from "./types.js";
 
@@ -50,8 +51,4 @@ export function createWriteFile(): Tool<WriteFileInput> {
       };
     },
   };
-}
-
-function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }

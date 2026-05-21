@@ -9,6 +9,7 @@
 
 import { unlink } from "node:fs/promises";
 import { z } from "zod";
+import { errorMessage } from "./error-message.js";
 import { checkMutationPath } from "./mutation-policy.js";
 import type { Tool, ToolResult } from "./types.js";
 
@@ -39,8 +40,4 @@ export function createDeleteFile(): Tool<DeleteFileInput> {
       return { data: `deleted ${input.path}`, isError: false };
     },
   };
-}
-
-function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }

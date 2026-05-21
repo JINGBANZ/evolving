@@ -206,7 +206,6 @@ describe("createAiSdkRuntime — timeout", () => {
   // *just after* generateText resolves must not flip status to "timeout".
   test("a timer firing after a successful run does not clobber the result", async () => {
     let abortObserved = false;
-    // biome-ignore lint/suspicious/noExplicitAny: test seam — generateText has many overloads
     const fn: GenerateTextFn = (async (params: AnyGenerateParams) => {
       params.abortSignal?.addEventListener("abort", () => {
         abortObserved = true;
@@ -228,7 +227,6 @@ describe("createAiSdkRuntime — timeout", () => {
 
   test("trips the AbortController and maps to status: timeout", async () => {
     const captured: { signal: AbortSignal | null } = { signal: null };
-    // biome-ignore lint/suspicious/noExplicitAny: test seam — generateText has many overloads
     const fn: GenerateTextFn = (async (params: AnyGenerateParams) => {
       captured.signal = params.abortSignal ?? null;
       return await new Promise((_, reject) => {

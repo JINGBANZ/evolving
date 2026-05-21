@@ -18,6 +18,7 @@
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { type CycleEntry, cycleEntry } from "../schema/log-entry.js";
+import { errorMessage } from "./error-message.js";
 import { applyHardBackstop, type Tool, type ToolResult } from "./types.js";
 
 const inputSchema = z.object({
@@ -96,8 +97,4 @@ function parseJsonl(raw: string): { entries: CycleEntry[]; malformed: number } {
     else malformed++;
   }
   return { entries, malformed };
-}
-
-function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }

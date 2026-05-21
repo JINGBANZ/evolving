@@ -19,7 +19,8 @@
  * without `runAgent`), the safer `read-only` default applies.
  */
 
-import { type ChildProcess, spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { errorMessage } from "../../tool/error-message.js";
 import type {
   AgentActivityEvent,
   AgentResult,
@@ -27,17 +28,12 @@ import type {
   AgentRunOptions,
   AgentRuntime,
 } from "../types.js";
+import { isRecord } from "./is-record.js";
+import { numberOr } from "./number-or.js";
+import { defaultSpawn, type SpawnFn } from "./spawn.js";
+import { formatStderrTail } from "./stderr-tail.js";
 
-/**
- * Injectable seam — defaults to `node:child_process`'s `spawn`. Tests
- * substitute a fake that yields a synthetic JSONL event stream so the
- * adapter can be exercised without a real `codex` binary on PATH.
- */
-export type SpawnFn = (
-  command: string,
-  args: readonly string[],
-  options: { cwd: string; signal?: AbortSignal },
-) => ChildProcess;
+export type { SpawnFn };
 
 export interface CodexRuntimeOptions {
   /** Codex model id (e.g. `"gpt-5-codex"`, `"gpt-5.4"`). */
@@ -56,9 +52,6 @@ export function createCodexRuntime(opts: CodexRuntimeOptions): AgentRuntime {
   const binary = opts.binary ?? "codex";
   return { run: (run) => runOnceCodex(spawnFn, binary, opts.model, run) };
 }
-
-const defaultSpawn: SpawnFn = (command, args, options) =>
-  spawn(command, [...args], { cwd: options.cwd, signal: options.signal });
 
 async function runOnceCodex(
   spawnFn: SpawnFn,
@@ -117,7 +110,7 @@ async function runOnceCodex(
     clearTimeout(timer);
     run.signal?.removeEventListener("abort", onExternalAbort);
     return {
-      output: errorMessageOf(err),
+      output: errorMessage(err),
       tokensUsed: 0,
       durationMs: Date.now() - startedAt,
       status: "error",
@@ -180,9 +173,8 @@ async function runOnceCodex(
   // stream emitted with the tail of stderr, so the orchestrator's
   // crash-learnings synthesizer has something specific to chew on.
   const reasons = collected.errors.length > 0 ? collected.errors.join("; ") : "no error event";
-  const stderrTail = stderrBuf.trim().split("\n").slice(-3).join(" | ");
   return {
-    output: `codex exec exited ${exitCode}: ${reasons}${stderrTail.length > 0 ? ` (stderr: ${stderrTail})` : ""}`,
+    output: `codex exec exited ${exitCode}: ${reasons}${formatStderrTail(stderrBuf)}`,
     tokensUsed: collected.totalTokens,
     durationMs: Date.now() - startedAt,
     status: "error",
@@ -230,20 +222,20 @@ function consumeJsonlLine(
     // Malformed line — Codex sometimes prints non-JSON setup text. Ignore.
     return;
   }
-  if (typeof event !== "object" || event === null) return;
-  const e = event as Record<string, unknown>;
-  if (e.type === "item.started" && typeof e.item === "object" && e.item !== null) {
+  if (!isRecord(event)) return;
+  const e = event;
+  if (e.type === "item.started" && isRecord(e.item)) {
     // Return here even when `itemStartedToActivity` declines the item
     // (text-style types, missing `type` field): no other branch below
     // wants `item.started` lines, and falling through would only matter if
     // a future contributor added one. The `agent_message` text path lives
     // exclusively on `item.completed`, not `item.started`.
-    const activity = itemStartedToActivity(e.item as Record<string, unknown>);
+    const activity = itemStartedToActivity(e.item);
     if (activity && onActivity) onActivity(activity);
     return;
   }
-  if (e.type === "item.completed" && typeof e.item === "object" && e.item !== null) {
-    const item = e.item as Record<string, unknown>;
+  if (e.type === "item.completed" && isRecord(e.item)) {
+    const item = e.item;
     if (item.type === "agent_message" && typeof item.text === "string") {
       out.finalText = item.text;
     } else if (item.type === "reasoning" && typeof item.text === "string" && onActivity) {
@@ -251,10 +243,10 @@ function consumeJsonlLine(
     }
     return;
   }
-  if (e.type === "turn.completed" && typeof e.usage === "object" && e.usage !== null) {
-    const usage = e.usage as Record<string, unknown>;
-    const input = numberOr0(usage.input_tokens);
-    const output = numberOr0(usage.output_tokens);
+  if (e.type === "turn.completed" && isRecord(e.usage)) {
+    const usage = e.usage;
+    const input = numberOr(usage.input_tokens, 0);
+    const output = numberOr(usage.output_tokens, 0);
     out.totalTokens += input + output;
     return;
   }
@@ -284,10 +276,6 @@ function itemStartedToActivity(item: Record<string, unknown>): AgentActivityEven
   return { kind: "tool-use", tool: itemType, input };
 }
 
-function numberOr0(v: unknown): number {
-  return typeof v === "number" && Number.isFinite(v) ? v : 0;
-}
-
 /**
  * Map a phase role to Codex's `--sandbox` flag. Worker writes within the
  * worktree; everyone else is read-only. An absent role (test direct call,
@@ -296,9 +284,4 @@ function numberOr0(v: unknown): number {
  */
 function sandboxFor(role: AgentRole | undefined): "read-only" | "workspace-write" {
   return role === "worker" ? "workspace-write" : "read-only";
-}
-
-function errorMessageOf(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  return String(err);
 }

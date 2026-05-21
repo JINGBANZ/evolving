@@ -14,6 +14,7 @@
 
 import { readFile as fsReadFile } from "node:fs/promises";
 import { z } from "zod";
+import { errorMessage } from "./error-message.js";
 import { resolveInsideCwd } from "./path-scope.js";
 import { applyHardBackstop, type Tool, type ToolResult } from "./types.js";
 
@@ -59,7 +60,7 @@ export async function readPaginated(input: ReadFileInput, cwd: string): Promise<
   try {
     content = await fsReadFile(scope.absolute, "utf8");
   } catch (err) {
-    return { data: err instanceof Error ? err.message : String(err), isError: true };
+    return { data: errorMessage(err), isError: true };
   }
 
   const lines = content.split("\n");

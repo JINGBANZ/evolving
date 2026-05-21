@@ -66,6 +66,7 @@ import type {
   ViolationSummary,
 } from "../schema/log-entry.js";
 import type { TestResult } from "../schema/test-result.js";
+import { errorMessage } from "../tool/error-message.js";
 import { runBuiltinLoc } from "./builtin-metrics.js";
 import {
   type MetricResultEvent,
@@ -1131,7 +1132,7 @@ function crashEntryFromException(
   postWorkSnap: TestSnapshot | undefined,
   violations: ViolationSummary | undefined,
 ): CrashEntry {
-  const message = err instanceof Error ? err.message : String(err);
+  const message = errorMessage(err);
   const cause: CrashCause = { kind: "runtime_error", message };
   return crashEntry(
     deps,

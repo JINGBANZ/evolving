@@ -19,7 +19,8 @@
  * kinds `parseClaudeStreamLine` drops — do not trip a false stall.
  */
 
-import { type ChildProcess, spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { errorMessage } from "../../tool/error-message.js";
 import type { AgentActivityEvent, AgentResult, AgentRunOptions, AgentRuntime } from "../types.js";
 import { buildClaudeSettings } from "./claude-settings.js";
 import {
@@ -27,6 +28,10 @@ import {
   extractFinalResult,
   parseClaudeStreamLine,
 } from "./claude-stream.js";
+import { defaultSpawn, type SpawnFn } from "./spawn.js";
+import { formatStderrTail } from "./stderr-tail.js";
+
+export type { SpawnFn };
 
 /**
  * Default event-stream inactivity threshold for stall detection. Two
@@ -35,17 +40,6 @@ import {
  * (e.g. a project test suite spinning up) does not trip a false alarm.
  */
 const STALL_TIMEOUT_MS = 120_000;
-
-/**
- * Injectable seam — defaults to `node:child_process`'s `spawn`. Tests
- * substitute a fake that emits a synthetic stream-json event stream so
- * the adapter can be exercised without a real `claude` binary on PATH.
- */
-export type SpawnFn = (
-  command: string,
-  args: readonly string[],
-  options: { cwd: string; signal?: AbortSignal },
-) => ChildProcess;
 
 export interface ClaudeCliRuntimeOptions {
   /** Override the spawn function for tests. */
@@ -87,9 +81,6 @@ export function createClaudeCliRuntime(opts: ClaudeCliRuntimeOptions): AgentRunt
   };
 }
 
-const defaultSpawn: SpawnFn = (command, args, options) =>
-  spawn(command, [...args], { cwd: options.cwd, signal: options.signal });
-
 interface RunCtx {
   spawnFn: SpawnFn;
   binary: string;
@@ -122,7 +113,7 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     // letting it bubble out as an unhandled rejection — the orchestrator
     // already maps `error` to a crash phase.
     return {
-      output: errorMessageOf(err),
+      output: errorMessage(err),
       tokensUsed: 0,
       durationMs: Date.now() - startedAt,
       status: "error",
@@ -210,7 +201,7 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     clearInterval(stallChecker);
     run.signal?.removeEventListener("abort", onExternalAbort);
     return {
-      output: errorMessageOf(err),
+      output: errorMessage(err),
       tokensUsed: 0,
       durationMs: Date.now() - startedAt,
       status: "error",
@@ -319,18 +310,12 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     final.sandboxViolations.length > 0
       ? final.sandboxViolations.map((v) => `${v.tool}: ${v.message}`).join("; ")
       : final.subtype;
-  const stderrTail = stderrBuf.trim().split("\n").slice(-3).join(" | ");
   return {
-    output: `claude exited ${exitCode}: ${reasons}${stderrTail.length > 0 ? ` (stderr: ${stderrTail})` : ""}`,
+    output: `claude exited ${exitCode}: ${reasons}${formatStderrTail(stderrBuf)}`,
     tokensUsed: final.tokensUsed,
     durationMs: Date.now() - startedAt,
     status: "error",
   };
-}
-
-function errorMessageOf(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  return String(err);
 }
 
 /**
