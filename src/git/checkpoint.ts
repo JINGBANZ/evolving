@@ -23,3 +23,26 @@ export async function getCurrentCommitHash(cwd: string): Promise<string> {
 export async function resetToCommit(cwd: string, hash: string): Promise<void> {
   await runGit(cwd, ["reset", "--hard", hash]);
 }
+
+/**
+ * Returns the porcelain status lines for `cwd`. An empty array means the
+ * worktree exactly matches HEAD — no modifications, no staged-but-uncommitted
+ * entries, no untracked-but-not-ignored files.
+ *
+ * The orchestrator calls this after the Worker commits and before running
+ * post-work tests. The Worker is contracted to commit every file it touches
+ * (path-scoped `git add <task.where...>`); a non-empty result means the
+ * Worker under-staged — typically `git commit -am` / `git add -u`, which
+ * silently drop new files. Without the assertion, post-work tests run
+ * against the on-disk worktree while the commit ships broken imports.
+ *
+ * Gitignored paths (`.evolving/runs/`, `node_modules/`, etc.) never appear
+ * here because `git status` ignores them by default.
+ */
+export async function getDirtyPathsAtHead(cwd: string): Promise<readonly string[]> {
+  const out = await runGit(cwd, ["status", "--porcelain"]);
+  return out
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .filter((line) => line.length > 0);
+}

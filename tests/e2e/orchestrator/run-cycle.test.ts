@@ -643,6 +643,59 @@ exit 2
     });
   });
 
+  test("Worker under-stages new file → crash with reset; worktree-clean assertion fires", async () => {
+    await withCycleRepo({}, async (cwd) => {
+      const runtime: AgentRuntime = {
+        async run(opts: AgentRunOptions) {
+          const role = rolePromptForTool(opts);
+          if (role === "scout") {
+            return {
+              output: JSON.stringify(validScout()),
+              tokensUsed: 100,
+              durationMs: 50,
+              status: "ok",
+            };
+          }
+          if (role === "worker") {
+            // Reproduce the under-staging bug: the Worker writes a tracked
+            // modification + a new file, then `git commit -am` stages only
+            // the modification. `new.ts` is left untracked on disk.
+            writeFileSync(join(cwd, "README.md"), "modified by worker\n");
+            writeFileSync(join(cwd, "new.ts"), "export const x = 1;\n");
+            runSync(cwd, "git", ["commit", "-qam", "under-staged"]);
+            return {
+              output: JSON.stringify(validWorker),
+              tokensUsed: 200,
+              durationMs: 50,
+              status: "ok",
+            };
+          }
+          throw new Error(`unexpected role ${role}`);
+        },
+      };
+      const before = spawnSync("git", ["rev-parse", "HEAD"], {
+        cwd,
+        encoding: "utf8",
+      }).stdout.trim();
+      const result = await runCycle(baseDeps(cwd, runtime));
+      const after = spawnSync("git", ["rev-parse", "HEAD"], {
+        cwd,
+        encoding: "utf8",
+      }).stdout.trim();
+
+      expect(result.status).toBe("crash");
+      // The Worker's partial commit must not survive — keep semantics
+      // require a clean Gatekeeper verdict, which we never reached.
+      expect(after).toBe(before);
+      if (result.status === "crash") {
+        expect(result.phase).toBe("worker");
+        expect(result.crashReason).toBe("runtime_error");
+        expect(result.error).toContain("Worker commit incomplete");
+        expect(result.error).toContain("new.ts");
+      }
+    });
+  });
+
   test("Gatekeeper crash resets to checkpoint", async () => {
     await withCycleRepo({}, async (cwd) => {
       const runtime: AgentRuntime = {
@@ -1219,10 +1272,14 @@ describe("runCycle — preflight phase (Task 27)", () => {
         sandbox,
       });
       expect(result.status).toBe("crash");
-      // The scrub throws inside the diff-classifier phase's try block;
-      // the outer catch maps it to a crash with phase = "diff-classifier".
+      // The post-Worker worktree-clean assertion does `git status`, which
+      // is itself an orchestrator-side git invocation — so it gets a scrub
+      // immediately before. That scrub catches the Worker's plant within
+      // the worker phase (one phase earlier than the diff-classifier scrub
+      // used to catch it; the security property is identical, the phase
+      // attribution shifts to whoever did the planting).
       if (result.status === "crash") {
-        expect(result.phase).toBe("diff-classifier");
+        expect(result.phase).toBe("worker");
         expect(result.error).toContain("bare-repo plant detected");
       }
     });

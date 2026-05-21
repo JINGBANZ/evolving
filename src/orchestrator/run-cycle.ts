@@ -46,7 +46,7 @@ import type { AgentRuntime } from "../agent-runtime/runtime.js";
 import type { AgentRole, ToolsetPaths } from "../agent-runtime/toolset.js";
 import type { AgentActivityEvent } from "../agent-runtime/types.js";
 import { classifyDiff } from "../diff-classifier/index.js";
-import { getCurrentCommitHash, resetToCommit } from "../git/checkpoint.js";
+import { getCurrentCommitHash, getDirtyPathsAtHead, resetToCommit } from "../git/checkpoint.js";
 import { getGitDiffSummary } from "../git/diff-summary.js";
 import { runGit } from "../git/run-git.js";
 import { BareRepoPlantError, scrubBareRepoPlants } from "../git/worktree.js";
@@ -467,6 +467,12 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     // ----- Worker ------------------------------------------------------
     phase = "worker";
     deps.onPhase?.(phase);
+    // Snapshot dirty paths *before* the Worker runs so we can later detect
+    // files the Worker introduced but didn't commit. Pre-existing dirt
+    // (user scratch, test fixtures, residue from a prior crashed cycle that
+    // the gitignored-aware reset chose not to wipe) is exempt — only paths
+    // the Worker leaves behind on its own watch are its responsibility.
+    const preWorkerDirty = new Set(await getDirtyPathsAtHead(deps.cwd));
     const workerInput = formatWorkerInput(scoutResult.output);
     const workerResult = await runWorker(base, workerInput);
     tokenTotals.worker = workerResult.tokensUsed;
@@ -509,6 +515,39 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
         deps,
         "worker",
         { kind: "token_budget_exhausted" },
+        startedAt,
+        tokenTotals,
+        task,
+        baselineSnap,
+        undefined,
+        finalizeViolations(),
+      );
+    }
+
+    // The Worker is contracted to commit every file it touched. Any dirty
+    // path that wasn't dirty before the Worker started is the Worker's
+    // responsibility — under-staging (typically `git commit -am` /
+    // `git add -u`, which silently drop new files) lands a commit while
+    // leaving the new file untracked on disk. Without this check, post-work
+    // tests run against the on-disk worktree (so they pass) while the
+    // committed tree ships broken imports, and the Gatekeeper would
+    // unwittingly `keep` a busted commit.
+    //
+    // Scrub bare-repo plants before the git status invocation per S-R3-3:
+    // a Worker that planted `HEAD`/`objects/` would otherwise make git
+    // reinterpret the worktree root.
+    await scrubIfWorktree(deps);
+    const postWorkerDirty = await getDirtyPathsAtHead(deps.cwd);
+    const newDirty = postWorkerDirty.filter((p) => !preWorkerDirty.has(p));
+    if (newDirty.length > 0) {
+      await safelyScrubThenReset(deps, checkpoint);
+      return crashEntry(
+        deps,
+        "worker",
+        {
+          kind: "runtime_error",
+          message: `Worker commit incomplete: working tree dirty after commit (${newDirty.join("; ")})`,
+        },
         startedAt,
         tokenTotals,
         task,

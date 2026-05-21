@@ -491,19 +491,38 @@ async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     task = scoutResult.output  // narrowed to ScoutTaskOutput
 
     phase = "worker"
+    // Snapshot dirty paths before the Worker runs so the post-commit
+    // assertion (below) only flags paths the Worker introduced — pre-existing
+    // user scratch or fixture artifacts are exempt.
+    const preWorkerDirty = new Set(getDirtyPathsAtHead())
     const workerResult = await runWorker(base, { task })
     // Worker's commit step uses a path-scoped add — `git add <task.where...>`,
-    // NEVER `git add -A` / `git add .`. This keeps accidental untracked files
-    // (editor scratch, `.env`, build artifacts) out of the cycle commit.
-    // The Worker may touch files beyond `task.where` (subject to the tool
-    // layer's cwd-scope and `.git/` checks); the Gatekeeper sees this via
-    // DiffStats and weighs scope creep accordingly.
+    // NEVER `git add -A` / `git add .` (over-stages), NEVER `git commit -am`
+    // or `git add -u` (under-stages — silently drops new files). The Worker
+    // may touch files beyond `task.where` (subject to the tool layer's
+    // cwd-scope and `.git/` checks); the Gatekeeper sees this via DiffStats
+    // and weighs scope creep accordingly.
     if (workerResult.kind === "aborted") {
       return idleEntry({ learnings: "cycle interrupted by caller during worker phase; no commit produced." })
     }
     if (workerResult.kind !== "ok") throw toCrashCause(workerResult)
 
-    // Orchestrator runs authoritative tests — Worker may have run tests too, but these are the official results
+    // Post-Worker worktree-cleanliness assertion. The Worker is contracted to
+    // commit every file it touched; any dirty path that wasn't dirty
+    // pre-Worker means under-staging — the commit ships incomplete while the
+    // on-disk worktree still has the missing file, so post-work tests would
+    // pass against a tree the committed code can't reproduce. Crash so the
+    // gap surfaces instead of letting the Gatekeeper `keep` a busted commit.
+    // Scrub before the `git status` invocation per S-R3-3.
+    scrubBareRepoPlants(worktreeRoot, runId)
+    const newDirty = getDirtyPathsAtHead().filter(p => !preWorkerDirty.has(p))
+    if (newDirty.length > 0) {
+      throw { kind: "runtime_error", message: `Worker commit incomplete: working tree dirty after commit (${newDirty.join("; ")})` }
+    }
+
+    // Orchestrator runs authoritative tests against the committed tree
+    // (the assertion above guarantees worktree == HEAD modulo pre-existing
+    // dirt). Worker may have run tests too, but these are the official results.
     phase = "test"
     const testResults = await runTests(config.testing.command, { signal: deps.signal })
     const postWorkMetrics = await runMetrics(config.metrics, cycleNumber, { signal: deps.signal })
@@ -908,7 +927,7 @@ The per-agent subsections below describe only what each prompt *file* must conta
 - **Pre-write reasoning preamble.** Before any edit: list the files you will touch, and search for callers of any symbol you plan to rename, delete, or change the signature of. Only then write.
 - **When uncertain between two paths, pick one and document the choice in `notes`.** The Gatekeeper judges the outcome — not the deliberation.
 - Tests run during the Worker phase are for self-correction only; the orchestrator's post-work run is authoritative.
-- Must produce exactly one commit (an empty commit with an explanation is allowed when the task turns out to be already satisfied).
+- Must produce exactly one commit (an empty commit with an explanation is allowed when the task turns out to be already satisfied). The commit must capture every file the Worker touched — the orchestrator asserts a clean worktree post-commit (§6) and crashes the cycle if a new or modified file is left uncommitted, since `git commit -am` / `git add -u` silently drop new files and would otherwise ship a commit whose tests only pass against the on-disk worktree.
 - If the cycle adds or changes feature code *and* removes test assertions, the `notes` field must explicitly justify the test edits — the Gatekeeper will treat silent test-weakening as grounds for discard.
 
 ### `gatekeeper.md` must include

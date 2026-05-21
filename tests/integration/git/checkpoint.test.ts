@@ -2,7 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { getCurrentCommitHash, resetToCommit } from "../../../src/git/checkpoint.js";
+import {
+  getCurrentCommitHash,
+  getDirtyPathsAtHead,
+  resetToCommit,
+} from "../../../src/git/checkpoint.js";
 import { sanitizedGitEnv, withTempGitRepo } from "../../helpers/temp-git-repo.js";
 
 function git(cwd: string, args: string[]): string {
@@ -50,6 +54,79 @@ describe("checkpoint primitives", () => {
 
         await resetToCommit(repo, checkpoint);
         expect(readFileSync(join(repo, "a.txt"), "utf8")).toBe("v1");
+      },
+    );
+  });
+
+  test("getDirtyPathsAtHead returns [] on a clean worktree", async () => {
+    await withTempGitRepo(
+      async (repo) => {
+        writeFileSync(join(repo, "a.txt"), "x");
+        git(repo, ["add", "."]);
+        git(repo, ["commit", "-m", "first"]);
+      },
+      async (repo) => {
+        const dirty = await getDirtyPathsAtHead(repo);
+        expect(dirty).toEqual([]);
+      },
+    );
+  });
+
+  test("getDirtyPathsAtHead surfaces modified tracked files", async () => {
+    await withTempGitRepo(
+      async (repo) => {
+        writeFileSync(join(repo, "a.txt"), "v1");
+        git(repo, ["add", "."]);
+        git(repo, ["commit", "-m", "first"]);
+      },
+      async (repo) => {
+        writeFileSync(join(repo, "a.txt"), "v2");
+        const dirty = await getDirtyPathsAtHead(repo);
+        expect(dirty).toEqual([" M a.txt"]);
+      },
+    );
+  });
+
+  test("getDirtyPathsAtHead surfaces untracked files — the Worker under-staging trap", async () => {
+    await withTempGitRepo(
+      async (repo) => {
+        writeFileSync(join(repo, "tracked.ts"), "export const a = 1;\n");
+        git(repo, ["add", "."]);
+        git(repo, ["commit", "-m", "first"]);
+      },
+      async (repo) => {
+        // Simulate the bug: Worker writes a new file + modifies an existing
+        // one, then runs `git commit -am` (only stages the modification).
+        writeFileSync(join(repo, "tracked.ts"), "export const a = 2;\n");
+        writeFileSync(join(repo, "new.ts"), "export const b = 1;\n");
+        git(repo, ["commit", "-am", "under-staged"]);
+
+        const dirty = await getDirtyPathsAtHead(repo);
+        // Tracked modification is gone (got committed), but the new file is
+        // still floating around as untracked. This is exactly the state the
+        // orchestrator's post-Worker assertion catches.
+        expect(dirty).toEqual(["?? new.ts"]);
+      },
+    );
+  });
+
+  test("getDirtyPathsAtHead ignores gitignored paths", async () => {
+    await withTempGitRepo(
+      async (repo) => {
+        writeFileSync(join(repo, ".gitignore"), ".evolving/\nnode_modules/\n");
+        writeFileSync(join(repo, "tracked.txt"), "v1");
+        git(repo, ["add", "."]);
+        git(repo, ["commit", "-m", "first"]);
+      },
+      async (repo) => {
+        const fs = await import("node:fs");
+        fs.mkdirSync(join(repo, ".evolving", "runs"), { recursive: true });
+        writeFileSync(join(repo, ".evolving", "runs", "log.jsonl"), "{}\n");
+        fs.mkdirSync(join(repo, "node_modules", "x"), { recursive: true });
+        writeFileSync(join(repo, "node_modules", "x", "index.js"), "");
+
+        const dirty = await getDirtyPathsAtHead(repo);
+        expect(dirty).toEqual([]);
       },
     );
   });
