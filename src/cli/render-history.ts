@@ -195,7 +195,10 @@ function coverageTrend(entries: CycleEntry[]): string | null {
   let last: number | null = null;
   for (const e of entries) {
     const b = e.tests?.baseline?.coverage;
-    if (b !== undefined && first === null) first = b;
+    if (b !== undefined) {
+      first = b;
+      break;
+    }
   }
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i];
