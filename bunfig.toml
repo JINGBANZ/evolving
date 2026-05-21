@@ -3,6 +3,15 @@ coverage = true
 coverageThreshold = { lines = 0.95, functions = 0.95, statements = 0.95 }
 coverageReporter = ["text", "lcov"]
 coverageSkipTestFiles = true
+# Bun's default per-test timeout is 5000 ms, which is genuinely tight for
+# the e2e tests under `tests/e2e/cli/`: those run `withInitedRepo`, which
+# does a full ASRT sandbox init + `git init` + worktree creation + prompt
+# scaffolding + multiple `runGit` calls inside the test body. In isolation
+# each takes ~400 ms, but under the full ~990-test suite on a loaded host
+# any of them can creep past 5 s and trip the cap. 30 s gives a >50×
+# safety margin; unit tests run in milliseconds so the higher ceiling is
+# invisible to them.
+testTimeout = 30000
 # `src/cli/run.ts` and `src/cli/init.ts` are excluded for the same reason as
 # `src/cli.ts`: all three are CLI orchestration entry points with multiple
 # catch-and-rethrow branches (acquireLock non-LockHeldError, loadRolePrompts
