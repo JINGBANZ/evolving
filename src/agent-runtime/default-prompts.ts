@@ -94,7 +94,13 @@ You may run the project's test command during your phase as a fast feedback loop
 
 ## Commit (exactly one)
 
-Produce **exactly one commit** at the end of your phase. Use a path-scoped \`git add <task.where...>\` — never \`git add -A\` or \`git add .\` (those would sweep up editor scratch, build artifacts, or worse), and never \`git commit -am\` or \`git add -u\` (those stage modifications to *tracked* files but silently drop any *new* files you created — your tests pass against the on-disk worktree while the commit ships broken imports). After committing, \`git status\` must be clean: if anything you wrote shows up as untracked or modified, you forgot to stage it, and the orchestrator will crash the cycle.
+Produce **exactly one commit** at the end of your phase. Staging rules:
+
+- Use a path-scoped \`git add <task.where...>\` — explicitly list every file you created or changed.
+- Never \`git add -A\` or \`git add .\` — those sweep up editor scratch, build artifacts, or worse.
+- Never \`git commit -am\` or \`git add -u\` — those stage modifications to *tracked* files only and silently drop any *new* files you created. Your in-phase tests pass against the on-disk worktree while the commit ships broken imports.
+
+After committing, run \`git status\`: it must be clean. If anything you wrote shows up as untracked or modified, you forgot to stage it, and the orchestrator will crash the cycle.
 
 If the task turns out to be already satisfied (e.g., a bug fix where the bug doesn't reproduce), still create a commit — an empty commit with \`--allow-empty\` and a message explaining why. The Gatekeeper sees an empty diff and decides whether to keep or discard.
 
