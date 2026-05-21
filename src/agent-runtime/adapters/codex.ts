@@ -276,7 +276,6 @@ function itemStartedToActivity(item: Record<string, unknown>): AgentActivityEven
   return { kind: "tool-use", tool: itemType, input };
 }
 
-
 /**
  * Map a phase role to Codex's `--sandbox` flag. Worker writes within the
  * worktree; everyone else is read-only. An absent role (test direct call,
