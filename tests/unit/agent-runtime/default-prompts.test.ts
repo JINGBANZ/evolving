@@ -51,6 +51,12 @@ describe("default prompts", () => {
     expect(p).toMatch(/exactly one commit/i);
     expect(p).toContain("--allow-empty");
     expect(p).toContain("git add <task.where");
+    // Commit hygiene: warn against `git commit -am` / `git add -u`, which
+    // silently drop new files and pair with the post-Worker worktree-clean
+    // assertion in run-cycle.ts.
+    expect(p).toMatch(/git commit -am/);
+    expect(p).toMatch(/git add -u/);
+    expect(p).toMatch(/git status.*must be clean/i);
     // Justify test edits when adding feature code.
     expect(p).toMatch(/justify the test edits/i);
   });
