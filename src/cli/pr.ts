@@ -1008,17 +1008,59 @@ function shellQuote(s: string): string {
 }
 
 /**
+ * Wall-clock cap for the `gh` invocation. `gh pr create` is a single
+ * network round trip and normally completes in seconds; 120s mirrors
+ * `runGit`'s default and bounds the worst case for the same reason —
+ * if `gh` ever tries to prompt the user (auth, confirmation) and the
+ * `stdin: "ignore"` backstop somehow fails to short-circuit it, the
+ * timer surfaces a clean error within two minutes instead of hanging
+ * the orchestrator forever.
+ */
+const GH_SPAWN_TIMEOUT_MS = 120_000;
+
+/**
  * Default spawn implementation — exported so a focused test can exercise
  * it against a known-good binary (e.g. `/bin/echo`) without needing to
  * cover it from the main `prCommand` happy path (which always injects a
- * fake `spawnFn` to avoid shelling out to real `gh`).
+ * fake `spawnFn` to avoid shelling out to real `gh`). Non-interactive
+ * hardening mirrors the rationale in `src/git/run-git.ts`: closing stdin
+ * means any prompt-on-stdin behavior from `gh` fails immediately rather
+ * than blocking on an unconnected pipe, and a wall-clock cap bounds the
+ * worst case if `gh` ever wedges for an unrelated reason (network
+ * stall, etc.).
  */
 export const defaultSpawnFn: SpawnFn = async (argv) => {
-  const proc = Bun.spawn([...argv], { stdout: "pipe", stderr: "pipe" });
-  const [stdout, stderr] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
-  const exitCode = await proc.exited;
-  return { stdout, stderr, exitCode };
+  const proc = Bun.spawn([...argv], {
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    proc.kill();
+  }, GH_SPAWN_TIMEOUT_MS);
+  try {
+    const [stdout, stderr] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ]);
+    const exitCode = await proc.exited;
+    if (timedOut) {
+      // 124 matches the conventional `timeout(1)` exit code so a caller
+      // grepping for "the process didn't finish" sees a familiar number.
+      // The stderr append carries the diagnostic into `gh-failed.reason`
+      // built by the caller, so the user sees the timeout in the printed
+      // error rather than a bare "exited 143" / SIGTERM code.
+      return {
+        stdout,
+        stderr:
+          `${stderr.trim()}${stderr.length > 0 ? "\n" : ""}${argv[0]} timed out after ${GH_SPAWN_TIMEOUT_MS}ms`.trim(),
+        exitCode: 124,
+      };
+    }
+    return { stdout, stderr, exitCode };
+  } finally {
+    clearTimeout(timer);
+  }
 };
