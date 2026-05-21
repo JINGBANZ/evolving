@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigError, loadConfig } from "../../../src/persistence/config-loader.js";
@@ -32,7 +32,8 @@ const minimalConfig = {
 describe("loadConfig", () => {
   test("loads and returns a typed Config when file is valid", async () => {
     await withTempDir(async (dir) => {
-      const path = join(dir, "evolving.config.json");
+      const path = join(dir, ".evolving/config.json");
+      mkdirSync(join(dir, ".evolving"), { recursive: true });
       writeFileSync(path, JSON.stringify(minimalConfig));
       const cfg = await loadConfig(path);
       expect(cfg.goal).toBe("Improve UX");

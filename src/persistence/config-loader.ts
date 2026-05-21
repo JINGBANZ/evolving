@@ -1,5 +1,5 @@
 /**
- * Loads `evolving.config.json` from disk and validates it against the
+ * Loads `.evolving/config.json` from disk and validates it against the
  * Zod schema in `src/schema/config.ts`. The orchestrator calls this once
  * at startup; agent-runtime code never reads the config file directly.
  *

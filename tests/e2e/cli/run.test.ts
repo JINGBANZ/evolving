@@ -79,7 +79,7 @@ async function withInitedRepo(
     const worktreeRoot = paths.worktreeDir;
 
     // The cycle now runs INSIDE the worktree. Write test.sh + the config-of-
-    // record there. evolving.config.json itself lives at the user repo root
+    // record there. .evolving/config.json itself lives at the user repo root
     // (run.ts reads it from opts.cwd) — only the testing.command targets the
     // worktree's filesystem.
     const testScript = "test.sh";
@@ -97,11 +97,11 @@ exit 0
 
     // Update the config at the user repo root with the test command. This
     // commit lands on `evolving/main` (the user's checkout post-init).
-    const cfgPath = join(cwd, "evolving.config.json");
+    const cfgPath = join(cwd, ".evolving/config.json");
     const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
     cfg.testing.command = opts.testCommand ?? "sh test.sh";
     writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
-    runSync(cwd, "git", ["add", "evolving.config.json"]);
+    runSync(cwd, "git", ["add", ".evolving/config.json"]);
     runSync(cwd, "git", ["commit", "-q", "-m", "test command"]);
 
     await fn({ cwd, runId, worktreeRoot, paths });
@@ -246,9 +246,9 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCommand — preflight (run-path la
     );
   });
 
-  test("aborts with config-error when evolving.config.json is missing", async () => {
+  test("aborts with config-error when .evolving/config.json is missing", async () => {
     await withInitedRepo(async ({ cwd }) => {
-      rmSync(join(cwd, "evolving.config.json"));
+      rmSync(join(cwd, ".evolving/config.json"));
       runSync(cwd, "git", ["add", "-A"]);
       runSync(cwd, "git", ["commit", "-q", "-m", "remove config"]);
       const { io } = captureIO();
@@ -444,11 +444,11 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCommand — loop safety caps", () 
   test("exits with stopped after maxCyclesWithoutProgress consecutive non-keep cycles", async () => {
     await withInitedRepo(async ({ cwd }) => {
       // Tighten the cap to 2 so we don't burn time.
-      const cfgPath = join(cwd, "evolving.config.json");
+      const cfgPath = join(cwd, ".evolving/config.json");
       const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
       cfg.safety.maxCyclesWithoutProgress = 2;
       writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
-      runSync(cwd, "git", ["add", "evolving.config.json"]);
+      runSync(cwd, "git", ["add", ".evolving/config.json"]);
       runSync(cwd, "git", ["commit", "-q", "-m", "tighten cap"]);
 
       const { io, lines } = captureIO();
@@ -473,11 +473,11 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCommand — loop safety caps", () 
 
   test("exits with stopped when lifetime tokens hit safety.maxTotalTokens", async () => {
     await withInitedRepo(async ({ cwd }) => {
-      const cfgPath = join(cwd, "evolving.config.json");
+      const cfgPath = join(cwd, ".evolving/config.json");
       const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
       cfg.safety.maxTotalTokens = 50; // very small
       writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
-      runSync(cwd, "git", ["add", "evolving.config.json"]);
+      runSync(cwd, "git", ["add", ".evolving/config.json"]);
       runSync(cwd, "git", ["commit", "-q", "-m", "tighten lifetime cap"]);
 
       const { io } = captureIO();
@@ -567,11 +567,11 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)(
       await withInitedRepo(async ({ cwd, worktreeRoot }) => {
         // Cycle 1: idle. Cycle 2: keep (resets counter to 0 — covers line 186).
         // Cycle 3: idle, idle, idle (3 in a row trips maxCyclesWithoutProgress=3).
-        const cfgPath = join(cwd, "evolving.config.json");
+        const cfgPath = join(cwd, ".evolving/config.json");
         const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
         cfg.safety.maxCyclesWithoutProgress = 3;
         writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
-        runSync(cwd, "git", ["add", "evolving.config.json"]);
+        runSync(cwd, "git", ["add", ".evolving/config.json"]);
         runSync(cwd, "git", ["commit", "-q", "-m", "tighten cap"]);
 
         let call = 0;

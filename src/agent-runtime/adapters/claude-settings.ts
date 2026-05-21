@@ -57,7 +57,7 @@ export interface ClaudeSettingsContext {
   worktreePath: string;
   /**
    * Hosts the Worker's bash sandbox is allowed to reach. Always includes
-   * the model API; per-project additions come from `evolving.config.json`
+   * the model API; per-project additions come from `.evolving/config.json`
    * `runtime.allowedDomains`. Read-only roles inherit the same list —
    * `network.allowedDomains` applies uniformly across the Claude Code
    * session.

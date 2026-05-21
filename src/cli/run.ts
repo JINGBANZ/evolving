@@ -198,7 +198,7 @@ export async function runCommand(
     return { kind: "run-ambiguous", reason, runs: layoutResult.runs };
   }
   const layout = layoutResult.layout;
-  const configPath = join(opts.cwd, "evolving.config.json");
+  const configPath = join(opts.cwd, ".evolving/config.json");
   // The cycle operates inside the per-run worktree.
   const cycleCwd = layout.worktreeRoot;
   io.print(`starting run ${layout.runId} on branch ${layout.branch}`);

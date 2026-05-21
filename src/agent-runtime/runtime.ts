@@ -10,7 +10,7 @@
  *
  * This module is the public surface: it re-exports each adapter's
  * creator and the shared types, and owns the {@link runtimeFromConfig}
- * dispatcher that selects an adapter from `evolving.config.json`.
+ * dispatcher that selects an adapter from `.evolving/config.json`.
  * Per-adapter implementation detail lives in the corresponding file
  * under `./adapters/`.
  *

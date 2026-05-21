@@ -174,7 +174,7 @@ interface AgentResult {
 
 ### Backends
 
-Three backends ship; the user picks via `runtime.backend` in `evolving.config.json`:
+Three backends ship; the user picks via `runtime.backend` in `.evolving/config.json`:
 
 - **`claude-cli`** — shells out to the `claude` CLI as a fresh subprocess per phase. Uses the existing Claude subscription; no API key required.
 - **`ai-sdk`** — bring-your-own-API-key. Calls AI SDK v6's `generateText` in-process against a provider-native package (e.g. `@ai-sdk/deepseek`). Takes `model: "<provider>/<model>"` (e.g. `"deepseek/deepseek-v4"`); the runtime resolves the prefix to a wired provider and reads the provider's own key from the environment (`DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, etc.). `evolving init` captures the key at setup time and writes it to `<repo>/.env` (gitignored).
@@ -243,7 +243,7 @@ The shape of the configuration is adapter-specific. The same role-to-permissions
 
 - **`claude-cli`** — Bash runs in Claude Code's OS sandbox (Seatbelt on macOS, [bubblewrap](https://github.com/containers/bubblewrap) on Linux) at the kernel level; `Read`, `Edit`, `Write`, `Glob`, and `Grep` are gated by Claude Code's permission rules in-process. Both surfaces consume the same `sandbox.filesystem.{allow,deny}{Read,Write}` + `sandbox.network.allowedDomains` + `permissions.{allow,deny}` settings the adapter emits per role. See the [Claude Code sandboxing docs](https://code.claude.com/docs/en/sandboxing) for the host-side mechanism and [runtime.md](./runtime.md#backend-claude-cli) for the role-to-settings mapping.
 - **`codex`** — All tools run inside the Codex host's OS sandbox: Seatbelt on macOS, Landlock on Linux. The adapter sets `--sandbox=read-only` for Scout, Gatekeeper, and Retrospector and `--sandbox=workspace-write` for Worker — a single kernel-level confinement covers shell and file edits uniformly. See [runtime.md](./runtime.md#backend-codex).
-- **`ai-sdk`** — No host sandbox is available. The adapter ships an empty `ToolSet`; it remains wired for power users who edit `evolving.config.json` by hand but is hidden from `evolving init`'s interactive picker per the deferred-decision pattern in [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md).
+- **`ai-sdk`** — No host sandbox is available. The adapter ships an empty `ToolSet`; it remains wired for power users who edit `.evolving/config.json` by hand but is hidden from `evolving init`'s interactive picker per the deferred-decision pattern in [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md).
 
 ---
 
@@ -798,36 +798,38 @@ The CLI dispatcher verifies `cwd` is inside a git work tree before invoking any 
 6. **Setup auto-detection.** Inspect the worktree root: a `package.json#packageManager` value (e.g. `"bun@1.x"`) wins over any lockfile present; otherwise the first matching lockfile / marker file selects the ecosystem (`bun.lock` → bun, `pnpm-lock.yaml` → pnpm, `package-lock.json` → npm, `Pipfile.lock` → pipenv, `poetry.lock` → poetry, `Gemfile.lock` → bundler, etc.). Multiple unrelated ecosystems (e.g. bun + poetry) fail-closed and ask the user to set `setup` manually.
 7. **Setup spawn.** Run the detected install command (e.g. `bun install --frozen-lockfile --ignore-scripts`, `npm ci --ignore-scripts`, `pipenv install`) through the per-cycle sandbox. JS install commands carry `--ignore-scripts` by default — `prepare` / `postinstall` hooks (husky and friends) write to `.git/config`, which the sandbox correctly denies; users with native modules to compile override `setup.command` in their config. Non-zero exit aborts and rolls back the worktree.
 8. **Last-install stamp.** Write `<runDir>/last-install` with the SHA-256 of the marker file (e.g. `bun.lock`) so the cycle's setup-staleness check can detect future drift.
-9. **Config + prompts scaffold.** When `evolving.config.json` is missing, prompt the user for the **evolving goal**, a **runtime backend** (Claude Code subprocess or bring-your-own API key), and — for the API-key backend — a **model** from a curated preset list plus the matching provider's API key (e.g. `DEEPSEEK_API_KEY`) unless it is already in `process.env`. The key is persisted to `<userRepoRoot>/.env`. The detected `setup` block is written into the config alongside the runtime block and the safety / retrospect / metrics defaults. Empty/whitespace goal, unknown backend values, and an empty API key are rejected at prompt time. `.evolving/prompts/` is scaffolded with default agent system prompts (existing files are kept — humans evolve them).
+9. **Config + prompts scaffold.** When `.evolving/config.json` is missing, prompt the user for the **evolving goal**, a **runtime backend** (Claude Code subprocess or bring-your-own API key), and — for the API-key backend — a **model** from a curated preset list plus the matching provider's API key (e.g. `DEEPSEEK_API_KEY`) unless it is already in `process.env`. The key is persisted to `<userRepoRoot>/.env`. The detected `setup` block is written into the config alongside the runtime block and the safety / retrospect / metrics defaults. Empty/whitespace goal, unknown backend values, and an empty API key are rejected at prompt time. `.evolving/prompts/` is scaffolded with default agent system prompts (existing files are kept — humans evolve them).
 10. **Gitignore.** Ensure `.env`, `evolving.log.jsonl`, `.evolving/lock`, `.evolving/runs/`, `.evolving/worktrees/`, and `.evolving/retrospectives/` are in `.gitignore`.
 11. **Release lock.** Commit the scaffold on `evolving/<runId>`, release the lock, and print the `runId` and worktree path.
 
 ### File Layout
 
-Per-run state and the run's worktree live under `.evolving/`:
+Everything evolving writes lives under `.evolving/`:
 
 ```
 project/
-├── evolving.config.json          # shared across runs: goal, runtime, setup, safety, retrospect, metrics
 └── .evolving/
-    ├── prompts/                  # system prompts (human-editable; shared across runs)
+    ├── config.json              # shared across runs: goal, runtime, setup, safety, retrospect, metrics
+    ├── prompts/                 # system prompts (human-editable; shared across runs)
     │   ├── scout.md
     │   ├── worker.md
     │   ├── gatekeeper.md
     │   ├── retrospector.md
     │   └── pr-writer.md
-    ├── retrospectives/           # Retrospector output, per-run filenames (gitignored)
+    ├── retrospectives/          # Retrospector output, per-run filenames (gitignored)
     │   └── 2026-04-30T14-22-01Z-3f9a1b2c.md
     ├── runs/
-    │   └── 3f9a1b2c/             # 8-hex runId from crypto.randomBytes(4)
-    │       ├── lock              # PID-keyed runtime lockfile (gitignored)
-    │       ├── log.jsonl         # append-only cycle history for this run (gitignored)
-    │       ├── label             # optional human-readable alias (gitignored)
-    │       ├── last-install      # SHA-256 of marker file at last successful setup (gitignored)
-    │       └── violations/       # per-cycle sandbox violation records (gitignored)
+    │   └── 3f9a1b2c/            # 8-hex runId from crypto.randomBytes(4)
+    │       ├── lock             # PID-keyed runtime lockfile (gitignored)
+    │       ├── log.jsonl        # append-only cycle history for this run (gitignored)
+    │       ├── label            # optional human-readable alias (gitignored)
+    │       ├── last-install     # SHA-256 of marker file at last successful setup (gitignored)
+    │       └── violations/      # per-cycle sandbox violation records (gitignored)
     └── worktrees/
-        └── 3f9a1b2c/             # this run's git worktree, on branch evolving/3f9a1b2c
+        └── 3f9a1b2c/            # this run's git worktree, on branch evolving/3f9a1b2c
 ```
+
+`.evolving/config.json` and `.evolving/prompts/` are tracked; everything else under `.evolving/` is gitignored.
 
 `.evolving/prompts/` and `.evolving/retrospectives/` are shared across runs; everything keyed by `runId` is owned by one run for its lifetime.
 
@@ -908,7 +910,7 @@ The Retrospector's tool permission set excludes `writeFile`, so it cannot modify
 
 The orchestrator prepends a shared preamble to every agent's system prompt at runtime, so each `.evolving/prompts/*.md` file stays focused on role-specific clauses. The preamble is assembled in code, not editable in the prompt files, and contains:
 
-- **Project goal.** From `evolving.config.json`. Every agent needs this for framing — Scout to pick the task, Worker to resolve ambiguity in the task, Gatekeeper to weigh "worth it for this project."
+- **Project goal.** From `.evolving/config.json`. Every agent needs this for framing — Scout to pick the task, Worker to resolve ambiguity in the task, Gatekeeper to weigh "worth it for this project."
 - **Cycle orientation.** Current cycle number; relevant history summary per agent (Scout gets the full summarization from §8, Gatekeeper gets the current cycle's baseline + post-work test results, etc.).
 - **Autonomy framing.** "You are operating inside evolving's cycle loop. The orchestrator runs you, validates your output against a schema, and moves on. You are fully autonomous; no human will answer questions during your turn."
 - **Output schema.** The JSON Schema exported from the role's Zod schema (see §1). Agents follow schemas better when given the grammar directly than when given prose.
@@ -992,7 +994,7 @@ evolving pr [--run <id>] [--label <name>] [--base <branch>] [--dry-run]
 **Procedure:**
 
 1. Resolve the run via `resolveRun({ userRepoRoot, runId, label })` — same auto-resolution and ambiguity handling as `evolving retrospect` and `evolving merge`.
-2. Load `evolving.config.json` for the project goal and runtime config.
+2. Load `.evolving/config.json` for the project goal and runtime config.
 3. **Pre-rebase commit enumeration.** `git log --reverse --pretty=%h %s <base>..<branch>` in the worktree. Empty result → `no-commits` exit. The short hashes returned here are captured for positional remapping after rebase rewrites the history (step 7).
 4. If not `--dry-run`, verify `gh` is on PATH. Missing `gh` → `gh-missing` exit before mutating the worktree or spending agent tokens.
 5. Load role prompts from `.evolving/prompts/`, falling back to bundled defaults on ENOENT. Includes `conflict-resolver.md` for step 6's resolution loop.

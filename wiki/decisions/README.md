@@ -77,3 +77,4 @@ When a decision is reversed, write a new ADR that supersedes the old one. Update
 - [023 — Two-stage Ctrl+C; `idle` reused for caller-interrupted cycles](./023-idle-status-for-interrupted-cycles.md)
 - [024 — Shell out to `gh pr create` rather than calling the GitHub REST API directly](./024-gh-cli-for-pr-creation.md)
 - [025 — Rebase + LLM-driven conflict resolution inside `evolving pr`](./025-rebase-and-conflict-resolution-in-pr.md)
+- [026 — Move the per-repo config under `.evolving/`](./026-config-under-dot-evolving.md)

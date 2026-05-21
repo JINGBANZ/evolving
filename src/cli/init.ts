@@ -15,7 +15,7 @@
  *     wins; multi-ecosystem fail-closed).
  *   - Setup command spawned through the sandbox (defense in depth).
  *   - `last-install` SHA-256 stamp of the marker file written.
- *   - `evolving.config.json` written from interactive prompts (refuses to
+ *   - `.evolving/config.json` written from interactive prompts (refuses to
  *     overwrite an existing file), prompt scaffold, and `.gitignore` block.
  *
  * Failure handling: every step that mutates state records a rollback hook;
@@ -177,7 +177,7 @@ const MODEL_PRESETS: SelectOption[] = [
  * dispatcher arm, init handler, tests, and `runtime.md` documentation all
  * remain in place — so a user who wants to drive a non-Anthropic, non-Codex
  * provider can still set `runtime.backend = "ai-sdk"` (with the matching
- * `model` and `<PROVIDER>_API_KEY`) by editing `evolving.config.json` by
+ * `model` and `<PROVIDER>_API_KEY`) by editing `.evolving/config.json` by
  * hand. The init flow simply doesn't lead them there: claude-cli and codex
  * are the two paths we actively support.
  *
@@ -321,7 +321,7 @@ export async function initCommand(
   }
 
   const platform = opts.platform ?? process.platform;
-  const configPath = join(opts.cwd, "evolving.config.json");
+  const configPath = join(opts.cwd, ".evolving/config.json");
 
   // 0. Windows-native check — sandbox preflight also catches this, but a
   // dedicated kind makes the CLI dispatcher's exit message specific.
@@ -360,10 +360,10 @@ export async function initCommand(
     return { kind: "reftable-not-supported", reason };
   }
 
-  // 3. Pre-config check: `evolving.config.json` is per-repo. Refuse to
+  // 3. Pre-config check: `.evolving/config.json` is per-repo. Refuse to
   // overwrite — `--reinit` is gone, so this is the only signal.
   if (existsSync(configPath)) {
-    // Legacy compat: existing repos already have `evolving.config.json`
+    // Legacy compat: existing repos already have `.evolving/config.json`
     // and run.test.ts re-inits to set up its fixture. Falling through to
     // the per-run worktree creation while keeping the existing config
     // matches the old idempotent behavior; the user-facing surface
@@ -471,7 +471,7 @@ export async function initCommand(
     const numbered = detection.multiEcosystem.map((e, i) => `  ${i + 1}) ${e}`).join("\n");
     const reason =
       `multiple ecosystems detected — set \`setup.command\`, \`setup.markerFile\`, ` +
-      `and \`setup.installedSentinel\` manually in evolving.config.json.\n${numbered}`;
+      `and \`setup.installedSentinel\` manually in .evolving/config.json.\n${numbered}`;
     io.print(`init aborted: ${reason}`);
     await runRollback(rollback);
     return { kind: "multi-ecosystem", reason, detected: [...detection.multiEcosystem] };
@@ -516,7 +516,7 @@ export async function initCommand(
     }
   }
 
-  // 10. Legacy: write `evolving.config.json` (interactive prompts) only if
+  // 10. Legacy: write `.evolving/config.json` (interactive prompts) only if
   // it's missing. Existing config is left untouched.
   const detectedSetup = detection.setup;
   if (!existsSync(configPath)) {
@@ -611,7 +611,7 @@ async function commitScaffold(cwd: string, promptsDir: string): Promise<void> {
   const relPrompts = promptsDir.startsWith(cwd)
     ? promptsDir.slice(cwd.length).replace(/^\/+/, "")
     : promptsDir;
-  await runGit(cwd, ["add", "evolving.config.json", ".gitignore", relPrompts]);
+  await runGit(cwd, ["add", ".evolving/config.json", ".gitignore", relPrompts]);
   const status = await runGit(cwd, ["status", "--porcelain", "--untracked-files=no"]);
   if (status.trim().length === 0) return;
   await runGit(cwd, ["commit", "-q", "-m", "evolving: scaffold"]);
@@ -717,7 +717,7 @@ export function defaultPrompts(
         question: "Runtime backend:",
         // `ai-sdk` is intentionally hidden from the interactive picker. The
         // adapter, schema variant, and BACKEND_INIT entry remain wired so
-        // power users can opt in by editing `evolving.config.json` directly
+        // power users can opt in by editing `.evolving/config.json` directly
         // (`runtime.backend = "ai-sdk"` + `model = "<provider>/<model>"`),
         // but the canonical init paths surface only the two backends we
         // actively support: claude-cli and codex.

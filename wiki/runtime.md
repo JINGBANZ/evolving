@@ -2,7 +2,7 @@
 
 The runtime is the component that drives each agent session — pipeline phases (Scout, Worker, Gatekeeper, Retrospector) and off-pipeline roles (PR Writer, Retrospector). Given a system prompt, an input, a role, and a working directory, it runs the agent to completion and returns the final structured output.
 
-It is a pluggable boundary. Three backends ship: `claude-cli` (drives a Claude Code subprocess), `ai-sdk` (in-process Vercel AI SDK call against any provider, defaulting to AI Gateway), and `codex` (drives the OpenAI Codex CLI as a subprocess). Users pick via `runtime.backend` in `evolving.config.json`. The interface admits more backends without orchestrator changes — see [runtime-backend-survey.md](./runtime-backend-survey.md) for evaluations of candidate backends not yet implemented.
+It is a pluggable boundary. Three backends ship: `claude-cli` (drives a Claude Code subprocess), `ai-sdk` (in-process Vercel AI SDK call against any provider, defaulting to AI Gateway), and `codex` (drives the OpenAI Codex CLI as a subprocess). Users pick via `runtime.backend` in `.evolving/config.json`. The interface admits more backends without orchestrator changes — see [runtime-backend-survey.md](./runtime-backend-survey.md) for evaluations of candidate backends not yet implemented.
 
 ## Interface
 
@@ -49,7 +49,7 @@ claude
 
 ### Per-role settings
 
-[`buildClaudeSettings`](../src/agent-runtime/adapters/claude-settings.ts) emits one of three shapes keyed on `AgentRunOptions.role`. Every shape sets `sandbox.enabled: true`, `sandbox.failIfUnavailable: true`, and `sandbox.network.allowedDomains` to the orchestrator-provided list (model API plus `runtime.allowedDomains` from `evolving.config.json`).
+[`buildClaudeSettings`](../src/agent-runtime/adapters/claude-settings.ts) emits one of three shapes keyed on `AgentRunOptions.role`. Every shape sets `sandbox.enabled: true`, `sandbox.failIfUnavailable: true`, and `sandbox.network.allowedDomains` to the orchestrator-provided list (model API plus `runtime.allowedDomains` from `.evolving/config.json`).
 
 | Role | `filesystem.allowRead` | `filesystem.allowWrite` | `filesystem.denyWrite` | `permissions.allow` | `permissions.deny` |
 |---|---|---|---|---|---|
@@ -107,7 +107,7 @@ Sandbox-violation entries in the cycle log come from two channels under the `Vio
 
 ### In-process call to Vercel AI SDK
 
-Each phase calls `generateText({ model, system, prompt, tools, stopWhen, abortSignal })` from `ai@6` directly in-process. No subprocess, no IPC, no MCP server. The `tools` parameter is an empty `ToolSet` — per [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md), the orchestrator no longer assembles a `Tool<T>[]` palette, and the "drop ai-sdk entirely vs. resurface as the canonical BYOK path" decision is deferred. The adapter is hidden from the `evolving init` interactive picker via `HIDDEN_AT_INIT`; power users who opt in via `evolving.config.json` get a Claude-Code-shaped session with no tool calls.
+Each phase calls `generateText({ model, system, prompt, tools, stopWhen, abortSignal })` from `ai@6` directly in-process. No subprocess, no IPC, no MCP server. The `tools` parameter is an empty `ToolSet` — per [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md), the orchestrator no longer assembles a `Tool<T>[]` palette, and the "drop ai-sdk entirely vs. resurface as the canonical BYOK path" decision is deferred. The adapter is hidden from the `evolving init` interactive picker via `HIDDEN_AT_INIT`; power users who opt in via `.evolving/config.json` get a Claude-Code-shaped session with no tool calls.
 
 ### Configuration shape
 

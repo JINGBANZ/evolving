@@ -76,7 +76,8 @@ function writeBaseConfig(cwd: string, windowSize = 10): void {
     retrospect: { windowSize },
     metrics: {},
   };
-  writeFileSync(join(cwd, "evolving.config.json"), JSON.stringify(cfg, null, 2));
+  mkdirSync(join(cwd, ".evolving"), { recursive: true });
+  writeFileSync(join(cwd, ".evolving/config.json"), JSON.stringify(cfg, null, 2));
 }
 
 function writePrompts(promptsDir: string): void {

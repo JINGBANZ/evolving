@@ -129,7 +129,7 @@ describe("initCommand", () => {
       expect(branches.length).toBeGreaterThan(0);
 
       // Config exists with the expected version literal.
-      const cfg = JSON.parse(readFileSync(join(cwd, "evolving.config.json"), "utf8"));
+      const cfg = JSON.parse(readFileSync(join(cwd, ".evolving/config.json"), "utf8"));
       expect(cfg.version).toBe(1);
       expect(cfg.runtime.backend).toBe("claude-cli");
 
@@ -176,7 +176,7 @@ describe("initCommand", () => {
         expect(r.reason).toContain("--reinit is no longer supported");
       }
       // No state created — refusal happens before any mutation.
-      expect(existsSync(join(cwd, "evolving.config.json"))).toBe(false);
+      expect(existsSync(join(cwd, ".evolving/config.json"))).toBe(false);
       expect(lines.some((l) => l.includes("--reinit"))).toBe(true);
     });
   });
@@ -288,7 +288,7 @@ describe("initCommand", () => {
       );
       expect(r.kind).toBe("ok");
       expect(calls).toEqual(["bun install --frozen-lockfile --ignore-scripts"]);
-      const cfg = JSON.parse(readFileSync(join(cwd, "evolving.config.json"), "utf8"));
+      const cfg = JSON.parse(readFileSync(join(cwd, ".evolving/config.json"), "utf8"));
       expect(cfg.setup.command).toBe("bun install --frozen-lockfile --ignore-scripts");
       // last-install stamp is the SHA-256 of the marker file, in hex.
       const stamp = readFileSync(join(cwd, ".evolving/runs/pmtest00/last-install"), "utf8");
@@ -511,7 +511,7 @@ describe("initCommand", () => {
         io,
       );
       // Mutate the user's config to verify it's preserved.
-      writeFileSync(join(cwd, "evolving.config.json"), '{"version":1,"goal":"USER EDIT"}');
+      writeFileSync(join(cwd, ".evolving/config.json"), '{"version":1,"goal":"USER EDIT"}');
 
       const promptCalls: string[] = [];
       const failingPrompts: InitPrompts = {
@@ -545,7 +545,7 @@ describe("initCommand", () => {
       );
       expect(r2.kind).toBe("ok");
       expect(promptCalls).toHaveLength(0);
-      const cfg = readFileSync(join(cwd, "evolving.config.json"), "utf8");
+      const cfg = readFileSync(join(cwd, ".evolving/config.json"), "utf8");
       expect(cfg).toContain("USER EDIT");
       expect(lines.some((l) => l.includes("kept existing"))).toBe(true);
     });
@@ -594,7 +594,7 @@ describe("initCommand", () => {
         );
         expect(r.kind).toBe("ok");
 
-        const cfg = JSON.parse(readFileSync(join(cwd, "evolving.config.json"), "utf8"));
+        const cfg = JSON.parse(readFileSync(join(cwd, ".evolving/config.json"), "utf8"));
         expect(cfg.goal).toBe("Make the test runner faster.");
       });
     });
@@ -612,7 +612,7 @@ describe("initCommand", () => {
           io,
         );
 
-        const cfg = JSON.parse(readFileSync(join(cwd, "evolving.config.json"), "utf8"));
+        const cfg = JSON.parse(readFileSync(join(cwd, ".evolving/config.json"), "utf8"));
         expect(cfg.boundaries).toBeUndefined();
       });
     });
@@ -637,7 +637,7 @@ describe("initCommand", () => {
         );
         expect(r.kind).toBe("input-error");
         // No config written.
-        expect(existsSync(join(cwd, "evolving.config.json"))).toBe(false);
+        expect(existsSync(join(cwd, ".evolving/config.json"))).toBe(false);
         // Cleanup walked back the run dir + worktree.
         expect(existsSync(join(cwd, ".evolving/runs/emptygol"))).toBe(false);
       });
@@ -657,7 +657,7 @@ describe("initCommand", () => {
           io,
         );
 
-        const cfg = JSON.parse(readFileSync(join(cwd, "evolving.config.json"), "utf8"));
+        const cfg = JSON.parse(readFileSync(join(cwd, ".evolving/config.json"), "utf8"));
         expect(cfg.runtime.backend).toBe("claude-cli");
         expect(cfg.runtime.model).toBeUndefined();
       });
@@ -689,7 +689,7 @@ describe("initCommand", () => {
           );
           expect(r.kind).toBe("ok");
 
-          const cfg = JSON.parse(readFileSync(join(cwd, "evolving.config.json"), "utf8"));
+          const cfg = JSON.parse(readFileSync(join(cwd, ".evolving/config.json"), "utf8"));
           expect(cfg.runtime.backend).toBe("ai-sdk");
           expect(cfg.runtime.model).toBe("deepseek/deepseek-v4");
 
@@ -757,7 +757,7 @@ describe("initCommand", () => {
             io,
           );
           expect(r.kind).toBe("input-error");
-          expect(existsSync(join(cwd, "evolving.config.json"))).toBe(false);
+          expect(existsSync(join(cwd, ".evolving/config.json"))).toBe(false);
           expect(existsSync(join(cwd, ".env"))).toBe(false);
         } finally {
           if (prevKey !== undefined) process.env.DEEPSEEK_API_KEY = prevKey;
@@ -784,7 +784,7 @@ describe("initCommand", () => {
           io,
         );
         expect(r.kind).toBe("input-error");
-        expect(existsSync(join(cwd, "evolving.config.json"))).toBe(false);
+        expect(existsSync(join(cwd, ".evolving/config.json"))).toBe(false);
       });
     });
   });
@@ -869,7 +869,7 @@ describe("initCommand", () => {
         io,
       );
       expect(r.kind).toBe("input-error");
-      expect(existsSync(join(cwd, "evolving.config.json"))).toBe(false);
+      expect(existsSync(join(cwd, ".evolving/config.json"))).toBe(false);
     });
   });
 });

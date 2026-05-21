@@ -111,7 +111,7 @@ export async function retrospectCommand(
 
   let config: Awaited<ReturnType<typeof loadConfig>>;
   try {
-    config = await loadConfig(join(opts.cwd, "evolving.config.json"));
+    config = await loadConfig(join(opts.cwd, ".evolving/config.json"));
   } catch (err) {
     const reason = (err as Error).message;
     io.print(`retrospect aborted: ${reason}`);

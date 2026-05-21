@@ -51,7 +51,7 @@ export interface ClaudeCliRuntimeOptions {
   binary?: string;
   /**
    * Hosts the agent's bash sandbox can reach. Always includes the model
-   * API; per-project additions come from `evolving.config.json`
+   * API; per-project additions come from `.evolving/config.json`
    * `runtime.allowedDomains` (threaded through by `runtimeFromConfig`,
    * which also applies the `["api.anthropic.com"]` fallback when the
    * config field is absent).

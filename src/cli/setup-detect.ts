@@ -68,7 +68,7 @@ interface EcosystemDef {
 // `.git/config` or `.git/hooks/`, which the sandbox correctly denies)
 // and (b) compiling native modules. (a) is exactly what we want skipped;
 // (b) is rare enough that the right answer is "override `setup.command`
-// in evolving.config.json when you need it" rather than "let every
+// in .evolving/config.json when you need it" rather than "let every
 // husky-using repo fail at `evolving init` time."
 const ECOSYSTEMS: EcosystemDef[] = [
   {
