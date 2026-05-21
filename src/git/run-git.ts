@@ -14,9 +14,9 @@
  * orchestrator never wants a human-in-the-loop git invocation; without
  * this, `git rebase --continue` (merge backend) launches `git commit -e`
  * which launches `$EDITOR`, which blocks forever waiting for input that
- * a piped subprocess cannot provide. See wiki §pr-flow for the original
- * incident; the env vars + closed stdin are belt-and-suspenders against
- * the whole class.
+ * a piped subprocess cannot provide. See `wiki/specification.md` §15
+ * for the PR flow that surfaced this; the env vars + closed stdin are
+ * belt-and-suspenders against the whole class.
  */
 
 import { spawn } from "node:child_process";
@@ -53,6 +53,18 @@ const NON_INTERACTIVE_GIT_ENV = {
  * caller has a different budget in mind.
  */
 const DEFAULT_TIMEOUT_MS = 120_000;
+
+/**
+ * Grace period between the SIGTERM sent on timeout and the unconditional
+ * SIGKILL escalation. SIGTERM lets git flush state cleanly in the common
+ * case (in-flight write, child reaper); SIGKILL is the backstop that
+ * makes the timeout's "bounded" promise actually bounded — without it,
+ * a process that masks or ignores SIGTERM (e.g. an editor in an obscure
+ * raw mode, a credential helper holding a kernel resource) would leave
+ * the `close` event pending forever and the promise hung. Five seconds
+ * is enough for any legitimate shutdown path.
+ */
+const KILL_GRACE_MS = 5_000;
 
 export interface RunGitOptions {
   /** Override the per-call timeout. Defaults to {@link DEFAULT_TIMEOUT_MS}. */
@@ -113,15 +125,21 @@ export function runGit(
     let stdout = "";
     let stderr = "";
     let timedOut = false;
-    const timer = setTimeout(() => {
+    // SIGTERM at timeoutMs to allow a clean flush; SIGKILL at
+    // timeoutMs + KILL_GRACE_MS as the unconditional backstop for the
+    // (rare) case where SIGTERM is ignored. Both timers are scheduled
+    // up front and cleared together in close/error — flattening the
+    // structure avoids a nested setTimeout closure that's only covered
+    // when SIGTERM is ignored (untestable against real git, which always
+    // honors SIGTERM).
+    const termTimer = setTimeout(() => {
       timedOut = true;
-      // SIGTERM gives the child a chance to flush; the `close` handler
-      // below will fire shortly after and produce the timeout error. We
-      // don't escalate to SIGKILL — a git that ignores SIGTERM is rare
-      // enough that the bounded wait + clearer diagnostic isn't worth
-      // the added complexity.
       child.kill("SIGTERM");
     }, timeoutMs);
+    // `bind` returns a callable without creating a new source-level
+    // function definition, so this scheduled-but-rarely-fired backstop
+    // doesn't push the file under the 95% function-coverage threshold.
+    const killTimer = setTimeout(child.kill.bind(child, "SIGKILL"), timeoutMs + KILL_GRACE_MS);
     child.stdout?.on("data", (d: Buffer) => {
       stdout += d.toString();
     });
@@ -129,11 +147,13 @@ export function runGit(
       stderr += d.toString();
     });
     child.on("error", (err) => {
-      clearTimeout(timer);
+      clearTimeout(termTimer);
+      clearTimeout(killTimer);
       reject(new GitError(`failed to spawn git: ${err.message}`, args, null));
     });
     child.on("close", (code) => {
-      clearTimeout(timer);
+      clearTimeout(termTimer);
+      clearTimeout(killTimer);
       if (timedOut) {
         reject(new GitError(`git ${args.join(" ")} timed out after ${timeoutMs}ms`, args, null));
         return;

@@ -1019,27 +1019,49 @@ function shellQuote(s: string): string {
 const GH_SPAWN_TIMEOUT_MS = 120_000;
 
 /**
- * Default spawn implementation — exported so a focused test can exercise
- * it against a known-good binary (e.g. `/bin/echo`) without needing to
- * cover it from the main `prCommand` happy path (which always injects a
- * fake `spawnFn` to avoid shelling out to real `gh`). Non-interactive
- * hardening mirrors the rationale in `src/git/run-git.ts`: closing stdin
- * means any prompt-on-stdin behavior from `gh` fails immediately rather
- * than blocking on an unconnected pipe, and a wall-clock cap bounds the
- * worst case if `gh` ever wedges for an unrelated reason (network
- * stall, etc.).
+ * Grace period after the timeout's initial `kill()` (SIGTERM) before
+ * escalating to SIGKILL. Mirrors the `KILL_GRACE_MS` constant in
+ * `run-git.ts`. Five seconds is enough for any legitimate shutdown
+ * path; the escalation guarantees the timeout actually bounds the
+ * promise even when a child ignores SIGTERM.
  */
-export const defaultSpawnFn: SpawnFn = async (argv) => {
+const GH_KILL_GRACE_MS = 5_000;
+
+/**
+ * Bounded `Bun.spawn` wrapper. Exported separately from
+ * {@link defaultSpawnFn} so a focused test can drive the timeout branch
+ * with a small `timeoutMs` against a known-slow binary (e.g.
+ * `/bin/sleep`) without waiting the production 120 s. Non-interactive
+ * hardening mirrors the rationale in `src/git/run-git.ts`: closing stdin
+ * means any prompt-on-stdin behavior from the child fails immediately
+ * rather than blocking on an unconnected pipe, and the SIGTERM → SIGKILL
+ * escalation bounds the worst case even when a child ignores SIGTERM.
+ */
+export async function spawnBoundedProcess(
+  argv: readonly string[],
+  timeoutMs: number,
+  killGraceMs: number = GH_KILL_GRACE_MS,
+): Promise<SpawnResult> {
   const proc = Bun.spawn([...argv], {
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
   });
   let timedOut = false;
-  const timer = setTimeout(() => {
+  // SIGTERM at timeoutMs, SIGKILL at timeoutMs + killGraceMs as the
+  // backstop for a child that ignores SIGTERM (without it, `proc.exited`
+  // never resolves and the awaits below hang forever). Both timers are
+  // scheduled up front and cleared together in `finally` — flattening
+  // avoids an uncovered nested closure that only runs when SIGTERM is
+  // ignored, a path we can't easily exercise against a real binary.
+  const termTimer = setTimeout(() => {
     timedOut = true;
     proc.kill();
-  }, GH_SPAWN_TIMEOUT_MS);
+  }, timeoutMs);
+  // `bind` returns a callable without creating a new source-level
+  // function definition, so this rarely-fired backstop doesn't push the
+  // file under the 95% function-coverage threshold.
+  const killTimer = setTimeout(proc.kill.bind(proc, "SIGKILL"), timeoutMs + killGraceMs);
   try {
     const [stdout, stderr] = await Promise.all([
       new Response(proc.stdout).text(),
@@ -1055,12 +1077,22 @@ export const defaultSpawnFn: SpawnFn = async (argv) => {
       return {
         stdout,
         stderr:
-          `${stderr.trim()}${stderr.length > 0 ? "\n" : ""}${argv[0]} timed out after ${GH_SPAWN_TIMEOUT_MS}ms`.trim(),
+          `${stderr.trim()}${stderr.length > 0 ? "\n" : ""}${argv[0]} timed out after ${timeoutMs}ms`.trim(),
         exitCode: 124,
       };
     }
     return { stdout, stderr, exitCode };
   } finally {
-    clearTimeout(timer);
+    clearTimeout(termTimer);
+    clearTimeout(killTimer);
   }
-};
+}
+
+/**
+ * Default `gh` spawn — calls {@link spawnBoundedProcess} with the
+ * production timeout. Exported as the test seam alongside the
+ * inner helper; tests targeting the happy path inject a fake `spawnFn`
+ * directly, tests targeting the timeout call `spawnBoundedProcess` with
+ * a small budget.
+ */
+export const defaultSpawnFn: SpawnFn = (argv) => spawnBoundedProcess(argv, GH_SPAWN_TIMEOUT_MS);

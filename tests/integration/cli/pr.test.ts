@@ -27,6 +27,7 @@ import {
   prCommand,
   type SpawnFn,
   type SpawnResult,
+  spawnBoundedProcess,
   startHeartbeat,
 } from "../../../src/cli/pr.js";
 import { defaultInstallSignalHandlers, type SignalHandlers } from "../../../src/cli/run.js";
@@ -751,6 +752,22 @@ describe("prCommand", () => {
     expect(r.stdout).toContain("hello-from-default-spawn");
   });
 
+  test("spawnBoundedProcess kills a slow child and returns exit 124 with a timeout stderr", async () => {
+    // Drive the timeout branch with `/bin/sleep` and a small budget so we
+    // don't burn the production 120 s on a regression test. SIGTERM should
+    // close the process well before the 1 s grace period escalates to
+    // SIGKILL; we still pass a short grace so a degenerate sleep
+    // implementation cannot keep the test waiting.
+    const start = Date.now();
+    const r = await spawnBoundedProcess(["/bin/sleep", "5"], 50, 200);
+    const elapsed = Date.now() - start;
+    expect(r.exitCode).toBe(124);
+    expect(r.stderr).toContain("timed out after 50ms");
+    // Wall-clock proof the timeout actually fired — must finish well under
+    // the 5 s sleep would otherwise take.
+    expect(elapsed).toBeLessThan(2_000);
+  });
+
   test("defaultInstallSignalHandlers registers + removes listeners cleanly", () => {
     // Snapshot listener count, install, snapshot again, remove, ensure
     // we're back to the baseline. Proves the install+remove pair is
@@ -1058,7 +1075,13 @@ describe("prCommand", () => {
       const pushCall = calls.find((a) => a[0] === "push");
       expect(pushCall).toBeDefined();
       expect(pushCall?.includes("--force-with-lease")).toBe(true);
-      expect(lines.join("\n")).toContain("conflict-resolver (resolving 1 file(s))");
+      const joined = lines.join("\n");
+      expect(joined).toContain("conflict-resolver (resolving 1 file(s))");
+      // Phase markers for the rebase loop — the user must see which git
+      // command owns each silence window (the original incident hung in
+      // `rebase --continue` with no signal at all).
+      expect(joined).toContain("→ git rebase origin/main");
+      expect(joined).toContain("→ git rebase --continue");
     });
   });
 

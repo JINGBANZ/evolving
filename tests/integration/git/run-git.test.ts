@@ -87,22 +87,23 @@ describe("runGit", () => {
   });
 
   test("times out and rejects with GitError when command exceeds timeoutMs", async () => {
-    // 1ms is well below the time a real `git status` subprocess takes to
-    // spawn, run, and close (tens of ms minimum even on a fast host), so
-    // the timer fires before the child's `close` event — reliably driving
-    // the SIGTERM-then-timeout path without needing a slow git operation.
+    // `timeoutMs: 0` is the safest deterministic trigger: a zero-delay
+    // setTimeout fires on the next macrotask, which (in Node's event
+    // loop) always lands before the child's `close` event for a freshly
+    // spawned subprocess — even one that exits as fast as `git status`.
+    // A larger value like `1` is probabilistic on a ramfs or warm cache.
     await withTempGitRepo(
       async () => {},
       async (repo) => {
         let caught: GitError | null = null;
         try {
-          await runGit(repo, ["status"], { timeoutMs: 1 });
+          await runGit(repo, ["status"], { timeoutMs: 0 });
         } catch (err) {
           caught = err as GitError;
         }
         expect(caught).toBeInstanceOf(GitError);
         expect(caught?.exitCode).toBeNull();
-        expect(caught?.message).toContain("timed out after 1ms");
+        expect(caught?.message).toContain("timed out after 0ms");
         expect(caught?.args).toEqual(["status"]);
       },
     );
