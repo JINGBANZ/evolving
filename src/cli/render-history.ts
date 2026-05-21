@@ -243,16 +243,12 @@ function renderSparklines(entries: CycleEntry[]): string {
 
 function collectMetricNames(entries: CycleEntry[]): string[] {
   const seen = new Set<string>();
-  const order: string[] = [];
   for (const e of entries) {
     for (const name of Object.keys(e.metrics ?? {})) {
-      if (!seen.has(name)) {
-        seen.add(name);
-        order.push(name);
-      }
+      seen.add(name);
     }
   }
-  return order;
+  return [...seen];
 }
 
 function formatSparkline(label: string, series: Array<number | null>): string {
