@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -87,11 +87,10 @@ describe("runGit", () => {
   });
 
   test("times out and rejects with GitError when command exceeds timeoutMs", async () => {
-    // `timeoutMs: 0` is the safest deterministic trigger: a zero-delay
-    // setTimeout fires on the next macrotask, which (in Node's event
-    // loop) always lands before the child's `close` event for a freshly
-    // spawned subprocess — even one that exits as fast as `git status`.
-    // A larger value like `1` is probabilistic on a ramfs or warm cache.
+    // `timeoutMs: 0` short-circuits in runGit without spawning — the only
+    // deterministic way to exercise the timeout path. (A real time-based
+    // trigger would race a setTimeout, clamped to 1ms by Node, against the
+    // child's `close` event; on a fast runner the child can win.)
     await withTempGitRepo(
       async () => {},
       async (repo) => {
@@ -105,6 +104,35 @@ describe("runGit", () => {
         expect(caught?.exitCode).toBeNull();
         expect(caught?.message).toContain("timed out after 0ms");
         expect(caught?.args).toEqual(["status"]);
+      },
+    );
+  });
+
+  test("SIGTERM fires when a slow git child exceeds a real timeoutMs", async () => {
+    // Covers the timer→SIGTERM→close path that the timeoutMs<=0 fast-path
+    // skips. A pre-commit hook with `sleep 1` keeps git alive long enough for
+    // the 50ms timer to fire deterministically; once SIGTERM hits git, git
+    // exits, and the hook releases the pipes ~1s later so Node's `close` event
+    // can fire (SIGTERM doesn't propagate to hooks — git's children only let
+    // go when they finish). Bounded well under bun's 5s default test timeout.
+    await withTempGitRepo(
+      async (repo) => {
+        const hooksDir = join(repo, ".git", "hooks");
+        mkdirSync(hooksDir, { recursive: true });
+        const hook = join(hooksDir, "pre-commit");
+        writeFileSync(hook, "#!/bin/sh\nsleep 1\n");
+        chmodSync(hook, 0o755);
+      },
+      async (repo) => {
+        let caught: GitError | null = null;
+        try {
+          await runGit(repo, ["commit", "--allow-empty", "-m", "x"], { timeoutMs: 50 });
+        } catch (err) {
+          caught = err as GitError;
+        }
+        expect(caught).toBeInstanceOf(GitError);
+        expect(caught?.exitCode).toBeNull();
+        expect(caught?.message).toContain("timed out after 50ms");
       },
     );
   });
