@@ -91,16 +91,22 @@ function renderRecent(recent: readonly CycleEntry[]): string {
 
 function renderEntry(entry: CycleEntry): string {
   const head = `- cycle ${entry.cycle} [${entry.status}]`;
+  let middle: string;
   switch (entry.status) {
     case "keep":
-      return `${head} ${entry.task}\n  learnings: ${entry.learnings}`;
+      middle = ` ${entry.task}`;
+      break;
     case "discard":
-      return `${head} ${entry.task} — ${entry.reason}\n  learnings: ${entry.learnings}`;
+      middle = ` ${entry.task} — ${entry.reason}`;
+      break;
     case "crash":
-      return `${head} (${entry.phase}) ${entry.error}\n  learnings: ${entry.learnings}`;
+      middle = ` (${entry.phase}) ${entry.error}`;
+      break;
     case "idle":
-      return `${head}\n  learnings: ${entry.learnings}`;
+      middle = "";
+      break;
   }
+  return `${head}${middle}\n  learnings: ${entry.learnings}`;
 }
 
 function renderOlderSummary(older: readonly CycleEntry[]): string {

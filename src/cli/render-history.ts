@@ -64,10 +64,7 @@ function renderRow(entry: CycleEntry, showViolations: boolean): string {
   const cycle = String(entry.cycle).padStart(5, " ");
   const status = entry.status.padEnd(7, " ");
   const start = formatLocalTimestamp(entry.timestamp).padEnd(TIME_COL_WIDTH, " ");
-  const end = formatLocalEndTimestamp(entry.timestamp, entry.duration_s).padEnd(
-    TIME_COL_WIDTH,
-    " ",
-  );
+  const end = formatLocalTimestamp(entry.timestamp, entry.duration_s).padEnd(TIME_COL_WIDTH, " ");
   const duration = formatDuration(entry.duration_s).padEnd(8, " ");
   const tokens = formatTokens(totalTokens(entry)).padEnd(6, " ");
   const coverage = renderCoverage(entry).padEnd(8, " ");
@@ -78,16 +75,10 @@ function renderRow(entry: CycleEntry, showViolations: boolean): string {
   return `${cycle}  ${status}  ${start}  ${end}  ${duration}  ${tokens}  ${coverage}${violations}  ${task}`;
 }
 
-function formatLocalTimestamp(iso: string): string {
+function formatLocalTimestamp(iso: string, offsetSeconds = 0): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
-  return formatDate(d);
-}
-
-function formatLocalEndTimestamp(iso: string, durationSeconds: number): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "—";
-  return formatDate(new Date(d.getTime() + durationSeconds * 1000));
+  return formatDate(offsetSeconds === 0 ? d : new Date(d.getTime() + offsetSeconds * 1000));
 }
 
 function formatDate(d: Date): string {
@@ -138,7 +129,6 @@ function renderCoverage(e: CycleEntry): string {
       if (baseline === undefined || postWork === undefined) return "—";
       return `${fmtCov(baseline)} → ${fmtCov(postWork)}`;
     case "idle":
-      return baseline === undefined ? "—" : fmtCov(baseline);
     case "crash":
       return baseline === undefined ? "—" : fmtCov(baseline);
     default: {
@@ -205,7 +195,10 @@ function coverageTrend(entries: CycleEntry[]): string | null {
   let last: number | null = null;
   for (const e of entries) {
     const b = e.tests?.baseline?.coverage;
-    if (b !== undefined && first === null) first = b;
+    if (b !== undefined) {
+      first = b;
+      break;
+    }
   }
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i];
@@ -253,16 +246,12 @@ function renderSparklines(entries: CycleEntry[]): string {
 
 function collectMetricNames(entries: CycleEntry[]): string[] {
   const seen = new Set<string>();
-  const order: string[] = [];
   for (const e of entries) {
     for (const name of Object.keys(e.metrics ?? {})) {
-      if (!seen.has(name)) {
-        seen.add(name);
-        order.push(name);
-      }
+      seen.add(name);
     }
   }
-  return order;
+  return [...seen];
 }
 
 function formatSparkline(label: string, series: Array<number | null>): string {

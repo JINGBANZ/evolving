@@ -390,11 +390,9 @@ function phaseTimeoutMs(role: AgentRole, config: Config): number {
   const minute = 60_000;
   switch (role) {
     case "scout":
-      return config.runtime.timeBudget.scout * minute;
     case "worker":
-      return config.runtime.timeBudget.worker * minute;
     case "gatekeeper":
-      return config.runtime.timeBudget.gatekeeper * minute;
+      return config.runtime.timeBudget[role] * minute;
     case "retrospector":
     case "pr-writer":
       // Off-pipeline; budget ourselves the worker timeout as a generous upper bound.

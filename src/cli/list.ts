@@ -106,53 +106,20 @@ export function renderRunsList(records: readonly RunListRecord[]): string {
     violations: r.violations === undefined ? "—" : String(r.violations),
   }));
 
-  const widths = {
-    runId: maxWidth(
-      COLS.runId,
-      rows.map((r) => r.runId),
-    ),
-    label: maxWidth(
-      COLS.label,
-      rows.map((r) => r.label),
-    ),
-    lock: maxWidth(
-      COLS.lock,
-      rows.map((r) => r.lock),
-    ),
-    head: maxWidth(
-      COLS.head,
-      rows.map((r) => r.head),
-    ),
-    lastCycle: maxWidth(
-      COLS.lastCycle,
-      rows.map((r) => r.lastCycle),
-    ),
-    violations: maxWidth(
-      COLS.violations,
-      rows.map((r) => r.violations),
-    ),
-  };
+  const keys = Object.keys(COLS) as (keyof Row)[];
+  const widths = Object.fromEntries(
+    keys.map((k) => [
+      k,
+      maxWidth(
+        COLS[k],
+        rows.map((r) => r[k]),
+      ),
+    ]),
+  ) as Record<keyof Row, number>;
 
-  const header = formatRow(
-    {
-      runId: COLS.runId,
-      label: COLS.label,
-      lock: COLS.lock,
-      head: COLS.head,
-      lastCycle: COLS.lastCycle,
-      violations: COLS.violations,
-    },
-    widths,
-  );
+  const header = formatRow(COLS, widths);
   const sep = formatRow(
-    {
-      runId: "-".repeat(widths.runId),
-      label: "-".repeat(widths.label),
-      lock: "-".repeat(widths.lock),
-      head: "-".repeat(widths.head),
-      lastCycle: "-".repeat(widths.lastCycle),
-      violations: "-".repeat(widths.violations),
-    },
+    Object.fromEntries(keys.map((k) => [k, "-".repeat(widths[k])])) as unknown as Row,
     widths,
   );
   const body = rows.map((r) => formatRow(r, widths));
@@ -191,12 +158,5 @@ interface Row {
 }
 
 function formatRow(row: Row, widths: Record<keyof Row, number>): string {
-  return [
-    row.runId.padEnd(widths.runId, " "),
-    row.label.padEnd(widths.label, " "),
-    row.lock.padEnd(widths.lock, " "),
-    row.head.padEnd(widths.head, " "),
-    row.lastCycle.padEnd(widths.lastCycle, " "),
-    row.violations.padEnd(widths.violations, " "),
-  ].join("  ");
+  return (Object.keys(COLS) as (keyof Row)[]).map((k) => row[k].padEnd(widths[k], " ")).join("  ");
 }

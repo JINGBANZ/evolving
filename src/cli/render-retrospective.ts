@@ -72,21 +72,18 @@ function renderSuggestions(output: RetrospectorOutput): string {
   }
   // Group suggestions by prompt file so a file with multiple edits gets one
   // heading, not several. Iteration order is the order suggestions arrive in.
-  const order: string[] = [];
   const grouped = new Map<string, typeof output.suggestions>();
   for (const s of output.suggestions) {
     const existing = grouped.get(s.promptFile);
     if (existing) {
       existing.push(s);
     } else {
-      order.push(s.promptFile);
       grouped.set(s.promptFile, [s]);
     }
   }
-  for (const file of order) {
+  for (const [file, items] of grouped) {
     lines.push(`### ${file}.md`);
     lines.push("");
-    const items = grouped.get(file) ?? [];
     items.forEach((s, idx) => {
       if (idx > 0) lines.push("");
       lines.push(`**Rationale:** ${s.rationale}`);

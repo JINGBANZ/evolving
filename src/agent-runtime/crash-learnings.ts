@@ -54,32 +54,21 @@ export function synthesizeCrashLearnings(
   phase: CrashPhase,
   cause: CrashCause,
 ): CrashClassification {
+  return { reason: cause.kind, learnings: deriveLearnings(phase, cause) };
+}
+
+function deriveLearnings(phase: CrashPhase, cause: CrashCause): string {
   switch (cause.kind) {
     case "stalled":
-      return {
-        reason: "stalled",
-        learnings: stalledLearnings(phase),
-      };
+      return stalledLearnings(phase);
     case "timed_out":
-      return {
-        reason: "timed_out",
-        learnings: timedOutLearnings(phase),
-      };
+      return timedOutLearnings(phase);
     case "token_budget_exhausted":
-      return {
-        reason: "token_budget_exhausted",
-        learnings: tokenBudgetLearnings(phase),
-      };
+      return tokenBudgetLearnings(phase);
     case "schema_invalid":
-      return {
-        reason: "schema_invalid",
-        learnings: schemaInvalidLearnings(phase, cause.zodError),
-      };
+      return schemaInvalidLearnings(phase, cause.zodError);
     case "runtime_error":
-      return {
-        reason: "runtime_error",
-        learnings: runtimeErrorLearnings(phase, cause.message),
-      };
+      return runtimeErrorLearnings(phase, cause.message);
     default: {
       // Exhaustiveness check — if a future contributor adds a new
       // CrashCause kind without updating this switch, the `never`
