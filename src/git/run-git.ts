@@ -112,6 +112,15 @@ export function runGit(
   opts: RunGitOptions = {},
 ): Promise<string> {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  // A non-positive budget means "no time allowed at all" — reject before
+  // spawning. Otherwise we'd race a setTimeout (clamped to 1ms by Node) against
+  // the child's `close` event, and on a fast runner the child can win, silently
+  // honoring a budget the caller asked us not to give it.
+  if (timeoutMs <= 0) {
+    return Promise.reject(
+      new GitError(`git ${args.join(" ")} timed out after ${timeoutMs}ms`, args, null),
+    );
+  }
   return new Promise((resolve, reject) => {
     const child = spawn("git", [...LEADING_FLAGS, ...args], {
       cwd,
