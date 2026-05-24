@@ -17,8 +17,8 @@ describe("assertInsideTmpdir", () => {
   });
 
   test("rejects a path outside the tmpdir", () => {
-    // The host repo's path — exactly the case the guard exists to catch.
-    expect(() => assertInsideTmpdir("/Users/forrest/workplace/evolving")).toThrow(
+    // A repo-like path outside tmpdir — exactly the case the guard exists to catch.
+    expect(() => assertInsideTmpdir("/Users/example/some-repo")).toThrow(
       /refusing to run test git operations outside/,
     );
   });

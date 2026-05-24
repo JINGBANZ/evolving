@@ -9,7 +9,7 @@ const inputs = {
   sandboxTmp: "/u/repo/.evolving/runs/abc12345/sandbox-tmp",
   network: "allow" as const,
   envPassthrough: ["FOO_BAR"],
-  homePath: "/u/forrest",
+  homePath: "/u/example",
 };
 
 describe("buildSandboxProfile", () => {
@@ -59,12 +59,12 @@ describe("buildSandboxProfile", () => {
   test("credentials are read-denied", () => {
     const deny = buildSandboxProfile(inputs).fsRead.deny;
     for (const p of [
-      "/u/forrest/.ssh",
-      "/u/forrest/.aws",
-      "/u/forrest/.config/gh",
-      "/u/forrest/.netrc",
-      "/u/forrest/.gitconfig",
-      "/u/forrest/.npmrc",
+      "/u/example/.ssh",
+      "/u/example/.aws",
+      "/u/example/.config/gh",
+      "/u/example/.netrc",
+      "/u/example/.gitconfig",
+      "/u/example/.npmrc",
     ]) {
       expect(deny).toContain(p);
     }
