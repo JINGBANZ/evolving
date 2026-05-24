@@ -107,7 +107,7 @@ Sandbox-violation entries in the cycle log come from two channels under the `Vio
 
 ### In-process call to Vercel AI SDK
 
-Each phase calls `generateText({ model, system, prompt, tools, stopWhen, abortSignal })` from `ai@6` directly in-process. No subprocess, no IPC, no MCP server. The `tools` parameter is an empty `ToolSet` — per [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md), the orchestrator no longer assembles a `Tool<T>[]` palette, and the "drop ai-sdk entirely vs. resurface as the canonical BYOK path" decision is deferred. The adapter is hidden from the `evolving init` interactive picker via `HIDDEN_AT_INIT`; power users who opt in via `.evolving/config.json` get a Claude-Code-shaped session with no tool calls.
+Each phase calls `generateText({ model, system, prompt, tools, stopWhen, abortSignal })` from `ai@6` directly in-process. No subprocess, no IPC, no MCP server. The `tools` parameter is an empty `ToolSet` — the ai-sdk adapter ships without a tool palette per [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md), and the "drop ai-sdk entirely vs. resurface as the canonical BYOK path" decision is deferred. The adapter is hidden from the `evolving init` interactive picker via `HIDDEN_AT_INIT`; power users who opt in via `.evolving/config.json` get a Claude-Code-shaped session with no tool calls.
 
 ### Configuration shape
 
@@ -157,7 +157,7 @@ Token totals come from `result.totalUsage.inputTokens + outputTokens`. AI SDK's 
 
 ### Per-phase fresh subprocess via `codex exec`
 
-Each phase spawns a fresh `codex exec --json` subprocess. Codex brings its own tool palette (shell + file edit) and its own OS-level sandbox (Seatbelt on macOS, Landlock on Linux), so the orchestrator does not inject Evolving's `Tool<T>[]` palette and the per-cycle `SandboxManager` is unused for the agent's bash. ASRT continues to gate orchestrator-side spawns (`runTests`, `runMetrics`, `setup`). Per [ADR 018](./decisions/018-adapters-bring-their-own-tools.md).
+Each phase spawns a fresh `codex exec --json` subprocess. Codex brings its own tool palette (shell + file edit) and its own OS-level sandbox (Seatbelt on macOS, Landlock on Linux), so the orchestrator does not inject any tool palette and the per-cycle `SandboxManager` is unused for the agent's bash. ASRT continues to gate orchestrator-side spawns (`runTests`, `runMetrics`, `setup`). Per [ADR 018](./decisions/018-adapters-bring-their-own-tools.md).
 
 ### Invocation shape
 

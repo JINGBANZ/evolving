@@ -30,8 +30,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { PR_WRITER_PROMPT_DEFAULT, PROMPT_FILES } from "../agent-runtime/default-prompts.js";
 import { type AgentRuntime, runtimeFromConfig } from "../agent-runtime/runtime.js";
-import type { AgentRole } from "../agent-runtime/toolset.js";
-import type { AgentActivityEvent } from "../agent-runtime/types.js";
+import type { AgentActivityEvent, AgentRole } from "../agent-runtime/types.js";
 import { isCleanWorkingTree, verifyOnBranch } from "../git/branch.js";
 import { getCurrentCommitHash, resetToCommit } from "../git/checkpoint.js";
 import { runGit } from "../git/run-git.js";
@@ -136,7 +135,6 @@ interface Layout {
   violationsDir: string;
   sandboxHomeDir: string;
   sandboxTmpDir: string;
-  retrospectorReadGlobs: readonly string[];
 }
 
 async function resolveLayout(
@@ -174,9 +172,6 @@ function runLayout(cwd: string, runId: string): Layout {
     violationsDir: paths.violationsDir,
     sandboxHomeDir: paths.sandboxHomeDir,
     sandboxTmpDir: paths.sandboxTmpDir,
-    // Retrospector reads from the shared `.evolving/prompts/` dir under
-    // the run-path layout — prompts are run-independent (spec §11).
-    retrospectorReadGlobs: [".evolving/prompts/*.md"],
   };
 }
 
@@ -312,10 +307,6 @@ export async function runCommand(
   // Role prompts — read each from disk; fall back to default if missing.
   const rolePrompts = await loadRolePrompts(layout.promptsDir);
   const runtime = io.runtimeFactory ? io.runtimeFactory() : runtimeFromConfig(config);
-  const toolsetPaths = {
-    logPath: layout.logPath,
-    retrospectorReadGlobs: layout.retrospectorReadGlobs,
-  };
 
   // Per-run sandbox: build once, reuse across cycles. The sandbox-private
   // $HOME / $TMPDIR live under `.evolving/runs/<runId>/` (init pre-creates
@@ -410,7 +401,7 @@ export async function runCommand(
         history,
         runtime,
         rolePrompts,
-        toolsetPaths,
+        logPath: layout.logPath,
         sandbox,
         runId: layout.runId,
         worktreeRoot: layout.worktreeRoot,

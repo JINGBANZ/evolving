@@ -20,7 +20,7 @@
  */
 
 import type { ChildProcess } from "node:child_process";
-import { errorMessage } from "../../tool/error-message.js";
+import { errorMessage } from "../../util/error-message.js";
 import type {
   AgentActivityEvent,
   AgentResult,

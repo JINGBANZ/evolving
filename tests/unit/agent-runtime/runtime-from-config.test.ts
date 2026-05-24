@@ -139,7 +139,6 @@ describe("runtimeFromConfig — claude-cli allowedDomains threading", () => {
       role: "scout",
       systemPrompt: "sp",
       input: "in",
-      tools: [],
       timeoutMs: 1_000,
       workingDir: "/tmp/x",
     });
@@ -178,7 +177,6 @@ describe("runtimeFromConfig — claude-cli allowedDomains threading", () => {
       role: "scout",
       systemPrompt: "sp",
       input: "in",
-      tools: [],
       timeoutMs: 1_000,
       workingDir: "/tmp/x",
     });

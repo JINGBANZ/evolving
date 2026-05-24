@@ -21,7 +21,7 @@ import type {
   ToolSet,
 } from "ai";
 import { generateText, stepCountIs } from "ai";
-import { errorMessage } from "../../tool/error-message.js";
+import { errorMessage } from "../../util/error-message.js";
 import type { AgentResult, AgentRunOptions, AgentRuntime } from "../types.js";
 
 /**

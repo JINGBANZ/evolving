@@ -43,8 +43,7 @@ import {
   runWorker,
 } from "../agent-runtime/run-agent.js";
 import type { AgentRuntime } from "../agent-runtime/runtime.js";
-import type { AgentRole, ToolsetPaths } from "../agent-runtime/toolset.js";
-import type { AgentActivityEvent } from "../agent-runtime/types.js";
+import type { AgentActivityEvent, AgentRole } from "../agent-runtime/types.js";
 import { classifyDiff } from "../diff-classifier/index.js";
 import { getCurrentCommitHash, getDirtyPathsAtHead, resetToCommit } from "../git/checkpoint.js";
 import { getGitDiffSummary } from "../git/diff-summary.js";
@@ -66,7 +65,7 @@ import type {
   ViolationSummary,
 } from "../schema/log-entry.js";
 import type { TestResult } from "../schema/test-result.js";
-import { errorMessage } from "../tool/error-message.js";
+import { errorMessage } from "../util/error-message.js";
 import { runBuiltinLoc } from "./builtin-metrics.js";
 import {
   type MetricResultEvent,
@@ -84,7 +83,12 @@ export interface CycleDeps {
   history: readonly CycleEntry[];
   runtime: AgentRuntime;
   rolePrompts: Record<AgentRole, string>;
-  toolsetPaths: ToolsetPaths;
+  /**
+   * Absolute path to the per-run `evolving.log.jsonl`. Forwarded to
+   * {@link RunAgentBase.logPath} so the claude-cli adapter can widen
+   * `sandbox.filesystem.allowRead` for the Retrospector.
+   */
+  logPath: string;
   /**
    * Run identifier passed to {@link scrubBareRepoPlants}. Required when
    * `worktreeRoot` is supplied — the scrub validates that the worktree's
@@ -865,7 +869,7 @@ function baseRunDeps(
     runtime: deps.runtime,
     config: deps.config,
     rolePrompts: deps.rolePrompts,
-    toolsetPaths: deps.toolsetPaths,
+    logPath: deps.logPath,
     workingDir: deps.cwd,
     preamble: {
       cycleNumber: deps.cycleNumber,

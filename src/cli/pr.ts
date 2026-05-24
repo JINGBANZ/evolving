@@ -59,8 +59,7 @@ import {
 } from "../agent-runtime/default-prompts.js";
 import { runPrWriter } from "../agent-runtime/run-agent.js";
 import { type AgentRuntime, runtimeFromConfig } from "../agent-runtime/runtime.js";
-import type { AgentRole } from "../agent-runtime/toolset.js";
-import type { AgentActivityEvent } from "../agent-runtime/types.js";
+import type { AgentActivityEvent, AgentRole } from "../agent-runtime/types.js";
 import { runGit as defaultRunGit, GitError } from "../git/run-git.js";
 import { loadConfig } from "../persistence/config-loader.js";
 import { loadHistory } from "../persistence/load-history.js";
@@ -373,12 +372,7 @@ export async function prCommand(opts: PrCommandOptions, io: PrCommandIO): Promis
           runtime,
           config,
           rolePrompts,
-          toolsetPaths: {
-            logPath: layout.logPath,
-            // PR-writer doesn't read prompts; pass an empty list rather than
-            // widening the sandbox unnecessarily.
-            retrospectorReadGlobs: [],
-          },
+          logPath: layout.logPath,
           workingDir: layout.worktreeRoot,
           // Off-pipeline; cycleNumber 0 is an inert placeholder per the
           // pattern established by `retrospectCommand`.

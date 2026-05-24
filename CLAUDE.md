@@ -6,7 +6,7 @@ Guide for any Claude session working in this repo. Read this first.
 
 A CLI tool that runs a fixed **Scout → Worker → Gatekeeper** pipeline in a loop to autonomously iterate on a codebase toward a user-defined goal. Every cycle ends in `keep`, `discard`, `crash`, or `idle` — a kept cycle is one git commit; everything else leaves no trace. Humans evolve the agent prompts; agents evolve the project.
 
-**Status:** draft specification. Implementation has started (`src/`) but is early — currently a CLI entry point, a loop detector primitive, and two tool helpers.
+**Status:** draft specification. Implementation has started (`src/`) but is early — currently a CLI entry point, a loop detector primitive, and the surrounding cycle scaffolding.
 
 ## Repo layout
 
@@ -16,8 +16,7 @@ README.md         Public-facing project description.
 LICENSE           Apache-2.0.
 src/              Implementation.
   cli.ts          CLI entry point.
-  agent-runtime/  Agent runtime primitives (prompts, toolset, history, loop detector, crash learnings).
-  tool/           Tool-layer utilities (e.g., command output truncation).
+  agent-runtime/  Agent runtime primitives (prompts, history, loop detector, crash learnings).
 wiki/             Living project documentation. See wiki/index.md for the page list.
 ```
 

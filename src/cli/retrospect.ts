@@ -54,8 +54,6 @@ interface ResolvedLayout {
   logPath: string;
   promptsDir: string;
   retrospectivesDir: string;
-  /** Globs the Retrospector's read tools may match. */
-  retrospectorReadGlobs: readonly string[];
 }
 
 async function resolveLayout(
@@ -80,8 +78,6 @@ async function resolveLayout(
         logPath: paths.logFile,
         promptsDir: paths.promptsDir,
         retrospectivesDir: paths.retrospectivesDir,
-        // Prompts are run-independent under the run-path layout.
-        retrospectorReadGlobs: [".evolving/prompts/*.md"],
       },
     };
   }
@@ -142,10 +138,7 @@ export async function retrospectCommand(
       runtime,
       config,
       rolePrompts: promptBlobs.allRoles,
-      toolsetPaths: {
-        logPath: layout.logPath,
-        retrospectorReadGlobs: layout.retrospectorReadGlobs,
-      },
+      logPath: layout.logPath,
       workingDir: opts.cwd,
       // Off-pipeline; spec §14 says the Retrospector reads prompt files, not
       // the preamble. cycleNumber 0 + empty history are inert placeholders.

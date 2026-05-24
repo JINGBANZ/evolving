@@ -12,7 +12,7 @@ import type {
   AgentRunOptions,
   AgentRuntime,
 } from "../../../src/agent-runtime/runtime.js";
-import type { AgentRole, ToolsetPaths } from "../../../src/agent-runtime/toolset.js";
+import type { AgentRole } from "../../../src/agent-runtime/types.js";
 import type { SandboxedSpawnResult, SandboxManager } from "../../../src/sandbox/manager.js";
 import { scoutOutput, scoutOutputJsonSchema } from "../../../src/schema/agent-output.js";
 import type { Config } from "../../../src/schema/config.js";
@@ -42,10 +42,7 @@ const rolePrompts: Record<AgentRole, string> = {
   "pr-writer": "# PR Writer\nYou draft PRs.",
 };
 
-const toolsetPaths: ToolsetPaths = {
-  logPath: "/tmp/evolving.log.jsonl",
-  retrospectorReadGlobs: [".evolving/prompts/*.md"],
-};
+const logPath = "/tmp/evolving.log.jsonl";
 
 interface RecordedCall {
   systemPrompt: string;
@@ -111,7 +108,7 @@ const baseDeps = (runtime: AgentRuntime) => ({
   runtime,
   config: makeConfig(),
   rolePrompts,
-  toolsetPaths,
+  logPath,
   workingDir: "/tmp/work",
   preamble: { cycleNumber: 7, historySummary: "no prior cycles" },
   sandbox: noopSandbox(),
@@ -258,7 +255,7 @@ describe("runAgent — assembled prompt has no undefined / unresolved placeholde
         runtime,
         config: makeConfig({ goal: c.goal }),
         rolePrompts,
-        toolsetPaths,
+        logPath,
         workingDir: "/tmp/work",
         preamble: { cycleNumber: c.cycleNumber, historySummary: c.historySummary },
         sandbox: noopSandbox(),
@@ -444,7 +441,7 @@ describe("runAgent — runtime failure passthrough", () => {
 });
 
 describe("runAgent — logPath role gating", () => {
-  test("retrospector role populates AgentRunOptions.logPath from toolsetPaths.logPath", async () => {
+  test("retrospector role populates AgentRunOptions.logPath from RunAgentBase.logPath", async () => {
     const validRetro = JSON.stringify({ windowSize: 20, patterns: [], suggestions: [] });
     const { runtime, calls } = fakeRuntime({
       responses: [{ output: validRetro, tokensUsed: 0, durationMs: 0, status: "ok" }],

@@ -11,8 +11,6 @@
  * job, not the runtime's — `output` is returned as a plain string.
  */
 
-import type { Tool } from "../tool/types.js";
-
 export type AgentRole = "scout" | "worker" | "gatekeeper" | "retrospector" | "pr-writer";
 
 /**
@@ -61,14 +59,6 @@ export interface AgentResult {
 export interface AgentRunOptions {
   systemPrompt: string;
   input: string;
-  /**
-   * @deprecated Soft-retired by ADR 019. The claude-cli and codex adapters
-   * ignore this field; ai-sdk constructs an empty ToolSet locally. Survives
-   * here as a revert-path field until a future cleanup chunk deletes the
-   * orchestrator-owned palette modules and drops `@anthropic-ai/claude-agent-sdk`.
-   */
-  // biome-ignore lint/suspicious/noExplicitAny: heterogeneous tool palette per role.
-  tools?: Tool<any>[];
   timeoutMs: number;
   workingDir: string;
   /**
