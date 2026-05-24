@@ -1,6 +1,6 @@
 {
   "name": "evolving",
-  "version": "0.0.2",
+  "version": "0.1.0",
   "description": "An autonomous CLI that iterates on a codebase toward a user-defined goal.",
   "type": "module",
   "bin": {
