@@ -203,7 +203,7 @@ interface RunAgentBase {
   runtime: AgentRuntime
   config: Config
   rolePrompts: Record<AgentRole, string>
-  toolsetPaths: ToolsetPaths
+  logPath: string
   workingDir: string
   preamble: PreambleContext
   /**

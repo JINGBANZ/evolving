@@ -125,11 +125,11 @@ The summary attaches to the cycle's `CycleEntry.violations` field. Two consumers
 1. **`evolving history`** renders an extra column when any cycle in the window has violations: `<total>: <top denied path>` per row.
 2. **`evolving sandbox-violations [--run <runId> | --label <name>] [--cycle <n>] [--since <cycle>]`** pretty-prints the per-cycle raw event log so a user whose Makefile or build script tries to read a sandboxed path can diagnose the failure without parsing JSON.
 
-## Backend independence
+## Scope of ASRT enforcement
 
-The sandbox wraps `runCommand` invocations regardless of which runtime backend produced the tool call. Both `claude-cli` and `ai-sdk` flow through [`src/agent-runtime/run-agent.ts`](../src/agent-runtime/run-agent.ts), which dispatches tool calls to our tool implementations ([`src/tool/run-command.ts`](../src/tool/run-command.ts) etc.), which in turn spawn through ASRT. The LLM-side SDK has no path to bypass this — it can only emit tool-call structured output that our orchestrator then executes.
+ASRT wraps every **orchestrator-side** spawn — the test runner, metric runners, the setup command at init — via the per-run `SandboxManager`. These are processes Evolving itself launches; the sandbox config (worktree as the sole writable region; credential roots, `<userRepo>/.git/`, and out-of-tree paths denied; network gated by `runtime.network`) applies uniformly.
 
-Orchestrator-owned spawns (the test runner, metric runners, the setup command at init) use the same sandbox config — defense in depth, plus surfaces ASRT violations consistently in the log.
+The **agent's own subprocess** is sandboxed by its host adapter rather than by ASRT. The `claude-cli` adapter scopes Claude Code's host sandbox (Seatbelt on macOS, bubblewrap on Linux) via inline `sandbox.{enabled, failIfUnavailable, filesystem, network}` JSON passed to `claude --settings` per [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md); the `codex` adapter relies on Codex's own sandbox flag (`--sandbox=read-only|workspace-write`) per [ADR 018](./decisions/018-adapters-bring-their-own-tools.md). Both layers express the same intent (worktree-writable, credential-denied, network-gated) through the host's enforcement primitive, so the violation surface is consistent across backends even though the in-kernel mechanism differs from ASRT.
 
 ## Risks the model accepts
 
