@@ -38,7 +38,7 @@
     "orchestrator"
   ],
   "license": "Apache-2.0",
-  "author": "Forrest",
+  "author": "Forrest <rockstar.zhong@gmail.com>",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/JINGBANZ/evolving.git"
