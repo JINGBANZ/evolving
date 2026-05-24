@@ -17,7 +17,7 @@
  *
  * Tool palette selection is no longer an orchestrator concern: per ADR 019
  * the adapter chooses tools from its host based on the run's `role`. The
- * orchestrator still threads `toolsetPaths` through `RunAgentBase` because
+ * orchestrator still threads `logPath` through `RunAgentBase` because
  * the Retrospector's `logPath` is consumed by the claude-cli adapter to
  * widen `sandbox.filesystem.allowRead`.
  *
@@ -47,7 +47,6 @@ import {
 } from "../schema/agent-output.js";
 import type { Config } from "../schema/config.js";
 import type { AgentRuntime, AgentResult as RuntimeResult } from "./runtime.js";
-import type { ToolsetPaths } from "./toolset.js";
 import type { AgentActivityEvent, AgentRole } from "./types.js";
 
 export interface PreambleContext {
@@ -70,7 +69,12 @@ export interface RunAgentBase {
   config: Config;
   /** Contents of `.evolving/prompts/<role>.md`, keyed by role. */
   rolePrompts: Record<AgentRole, string>;
-  toolsetPaths: ToolsetPaths;
+  /**
+   * Absolute path to the per-run `evolving.log.jsonl`. The claude-cli adapter
+   * widens `sandbox.filesystem.allowRead` to include this path when the role
+   * is `retrospector`; other roles ignore it (see `runAgent` for the gating).
+   */
+  logPath: string;
   workingDir: string;
   preamble: PreambleContext;
   /**
@@ -241,7 +245,7 @@ export async function runAgent<TOutput>(
   // a path they have no business touching. The claude-cli adapter
   // widens `sandbox.filesystem.allowRead` to include this path; other
   // adapters ignore the field. ADR 019.
-  const logPath = params.role === "retrospector" ? params.toolsetPaths.logPath : undefined;
+  const logPath = params.role === "retrospector" ? params.logPath : undefined;
 
   // Pre-flight check: if the caller already aborted before we even tried,
   // skip the runtime entirely. The adapter would otherwise spawn a child

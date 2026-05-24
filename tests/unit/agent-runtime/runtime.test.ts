@@ -91,7 +91,6 @@ const baseOpts = (overrides: Partial<AgentRunOptions> = {}): AgentRunOptions => 
   role: "worker",
   systemPrompt: "you are an agent",
   input: "do the thing",
-  tools: [],
   timeoutMs: 5_000,
   workingDir: "/tmp/x",
   ...overrides,

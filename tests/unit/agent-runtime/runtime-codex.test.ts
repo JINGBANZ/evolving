@@ -43,7 +43,6 @@ function makeFakeChild(): FakeChild {
 const baseOpts = (overrides: Partial<AgentRunOptions> = {}): AgentRunOptions => ({
   systemPrompt: "you are an agent",
   input: "do the thing",
-  tools: [],
   timeoutMs: 5_000,
   workingDir: "/tmp/work",
   ...overrides,

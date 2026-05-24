@@ -8,11 +8,10 @@
  * with `EVOLVING_E2E=1 bun test tests/e2e/runtime/`.
  *
  * What it catches:
- *   - SDK-version drift in `@anthropic-ai/claude-agent-sdk`'s `query()`
- *     option shape or `SDKResultMessage` shape.
- *   - The MCP server registration / tool-allow plumbing actually
- *     reaching the subprocess.
- *   - The token-summation fields existing on `usage`.
+ *   - CLI-version drift in the stream-json event shape on stdout.
+ *   - The per-role `--settings` payload actually reaching the subprocess.
+ *   - The model-reported `usage` token-summation fields existing on the
+ *     terminal `result` event.
  *   - Real-model behavior remaining schema-conformant for a plain
  *     "emit this JSON" prompt.
  *
@@ -25,9 +24,6 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createClaudeCliRuntime } from "../../../src/agent-runtime/runtime.js";
-import { listFiles } from "../../../src/tool/list-files.js";
-import { readFile } from "../../../src/tool/read-file.js";
-import { searchFiles } from "../../../src/tool/search-files.js";
 
 const enabled = process.env.EVOLVING_E2E === "1";
 
@@ -48,7 +44,6 @@ describe("claude-cli runtime — real subprocess smoke", () => {
             '{"kind":"idle","learnings":"smoke ok"}',
           ].join("\n"),
           input: "Emit the literal JSON described in your system prompt. No prose, no code fences.",
-          tools: [readFile, listFiles, searchFiles],
           timeoutMs: 5 * 60_000, // 5 minutes
           workingDir: cwd,
         });

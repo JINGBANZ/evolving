@@ -16,7 +16,7 @@ import type {
   AgentRunOptions,
   AgentRuntime,
 } from "../../../src/agent-runtime/runtime.js";
-import type { AgentRole, ToolsetPaths } from "../../../src/agent-runtime/toolset.js";
+import type { AgentRole } from "../../../src/agent-runtime/types.js";
 import { addWorktree } from "../../../src/git/worktree.js";
 import { runCycle } from "../../../src/orchestrator/run-cycle.js";
 import type {
@@ -247,10 +247,7 @@ exit 0
   }
 }
 
-const toolsetPaths: ToolsetPaths = {
-  logPath: "/tmp/x.jsonl",
-  retrospectorReadGlobs: [".evolving/prompts/*.md"],
-};
+const logPath = "/tmp/x.jsonl";
 
 function baseDeps(cwd: string, runtime: AgentRuntime, overrides: Partial<Config> = {}) {
   return {
@@ -260,7 +257,7 @@ function baseDeps(cwd: string, runtime: AgentRuntime, overrides: Partial<Config>
     history: [] as CycleEntry[],
     runtime,
     rolePrompts,
-    toolsetPaths,
+    logPath,
   };
 }
 
