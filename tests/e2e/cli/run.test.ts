@@ -434,7 +434,7 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCommand — selector resolution", 
         expect(captured.args.sandboxTmp.startsWith(worktreeRoot)).toBe(false);
       }
       // The cycle wrote its log to the run-dir, confirming run.ts threaded
-      // the run-keyed logFile (toolsetPaths.logPath = paths.logFile).
+      // the run-keyed logFile (logPath = paths.logFile).
       expect(existsSync(paths.logFile)).toBe(true);
     });
   });
