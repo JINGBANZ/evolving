@@ -188,7 +188,7 @@ export function createCodexCliRuntime(opts: CodexRuntimeOpts): AgentRuntime {
 
 ### Verdict for Evolving: **straightforward.**
 
-Every Evolving primitive has a first-class match: `--cd` for working directory, `--sandbox` for ADR 006-style write-disable, `--output-schema` for Gatekeeper's typed verdict, JSONL `turn.completed` for token accounting, MCP stdio for the existing `src/tool/*` palette. The sharp edges are the model-gate footgun on `--output-schema` (pin the model, watch [#4181](https://github.com/openai/codex/issues/4181)) and the lack of a per-call "disable all built-ins" toggle (mitigated by sandbox + MCP-only allowlist).
+Every Evolving primitive has a first-class match: `--cd` for working directory, `--sandbox` for ADR 006-style write-disable, `--output-schema` for Gatekeeper's typed verdict, JSONL `turn.completed` for token accounting, MCP stdio for any orchestrator-injected palette an adapter chose to wire up. The sharp edges are the model-gate footgun on `--output-schema` (pin the model, watch [#4181](https://github.com/openai/codex/issues/4181)) and the lack of a per-call "disable all built-ins" toggle (mitigated by sandbox + MCP-only allowlist).
 
 ---
 
@@ -222,7 +222,7 @@ Every Evolving primitive has a first-class match: `--cd` for working directory, 
 
 ### Tool injection
 
-- **Extensions over MCP.** Goose's "extension" system is an MCP layer — both stdio and HTTP MCP servers are supported. Evolving can serve its existing `src/tool/*` palette via the same in-process MCP server pattern used by `claude-cli`.
+- **Extensions over MCP.** Goose's "extension" system is an MCP layer — both stdio and HTTP MCP servers are supported. A Goose adapter that wanted to inject orchestrator-owned tools could expose them via an in-process MCP server (no current adapter does this; see [ADR 018](./decisions/018-adapters-bring-their-own-tools.md)).
 - **Per-session extension list.** ACP's `session/new` accepts the extensions to enable for that session, so Worker can have read+write tools while Gatekeeper has read-only — without rewriting global config between phases.
 - **Built-in extensions** ship enabled by default (developer extension: shell/file-edit/text-editor). To honor [ADR 006](./decisions/006-runtime-adapter.md), the adapter creates each session with `extensions: ["evolving-mcp"]` and explicitly excludes built-ins.
 - **Per-call validation hook:** yes, via ACP `requestPermission` — the client (Evolving) can intercept any tool call before execution and approve/deny. Stronger than Codex's approval mode, which gates only sandbox violations.
