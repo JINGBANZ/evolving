@@ -28,6 +28,7 @@
 
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { errnoCode } from "../util/errno-code.js";
 
 export interface LockData {
   pid: number;
@@ -61,7 +62,7 @@ export async function acquireLock(lockPath: string, data: LockData): Promise<Acq
     await writeFile(lockPath, payload, { flag: "wx", encoding: "utf8" });
     return { warningOnStale: null };
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    if (errnoCode(err) !== "EEXIST") throw err;
   }
 
   // Lock exists — examine it.
@@ -86,7 +87,7 @@ export async function releaseLock(lockPath: string): Promise<void> {
   try {
     await unlink(lockPath);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+    if (errnoCode(err) === "ENOENT") return;
     throw err;
   }
 }
@@ -96,7 +97,7 @@ export async function readLock(lockPath: string): Promise<LockData | null> {
   try {
     raw = await readFile(lockPath, "utf8");
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    if (errnoCode(err) === "ENOENT") return null;
     throw err;
   }
   try {
@@ -123,7 +124,7 @@ export function isPidAlive(pid: number): boolean {
   } catch (err) {
     // ESRCH: no such process. EPERM: process exists but we lack permission
     // to signal it (still alive — be conservative and treat as held).
-    if ((err as NodeJS.ErrnoException).code === "EPERM") return true;
+    if (errnoCode(err) === "EPERM") return true;
     return false;
   }
 }

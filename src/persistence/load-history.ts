@@ -15,6 +15,7 @@
 
 import { readFile } from "node:fs/promises";
 import { type CycleEntry, cycleEntry } from "../schema/log-entry.js";
+import { errnoCode } from "../util/errno-code.js";
 
 export interface LoadHistoryResult {
   entries: CycleEntry[];
@@ -26,7 +27,7 @@ export async function loadHistory(logPath: string): Promise<LoadHistoryResult> {
   try {
     raw = await readFile(logPath, "utf8");
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+    if (errnoCode(err) === "ENOENT") {
       return { entries: [], malformedSkipped: 0 };
     }
     throw err;

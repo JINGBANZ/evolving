@@ -15,6 +15,7 @@
 import type { Dirent } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { errnoCode } from "../util/errno-code.js";
 
 export interface RunRecord {
   runId: string;
@@ -39,7 +40,7 @@ async function readLabel(runDir: string): Promise<string | undefined> {
     const trimmed = raw.trim();
     return trimmed === "" ? undefined : trimmed;
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    if (errnoCode(err) === "ENOENT") return undefined;
     throw err;
   }
 }
@@ -50,7 +51,7 @@ export async function listRuns(userRepoRoot: string): Promise<RunRecord[]> {
   try {
     entries = await readdir(root, { withFileTypes: true });
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    if (errnoCode(err) === "ENOENT") return [];
     throw err;
   }
 

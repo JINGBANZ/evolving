@@ -17,6 +17,7 @@
 import { readFile } from "node:fs/promises";
 import type { ZodError } from "zod";
 import { type Config, config } from "../schema/config.js";
+import { errnoCode } from "../util/errno-code.js";
 
 export class ConfigError extends Error {
   constructor(
@@ -33,7 +34,7 @@ export async function loadConfig(path: string): Promise<Config> {
   try {
     raw = await readFile(path, "utf8");
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+    if (errnoCode(err) === "ENOENT") {
       throw new ConfigError(
         `config file not found at ${path} — run \`evolving init\` to create one`,
         path,
