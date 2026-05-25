@@ -1897,7 +1897,7 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCycle — carriedBaseline reuse", 
       const { runtime } = fakeRuntime([ok("scout", idleScout)]);
       const result = await runCycle({ ...baseDeps(cwd, runtime), carriedBaseline: carried });
       // Stale commit → the live suite runs; the default test script reports 5.
-      expect(result.tests?.baseline?.passed).not.toBe(123);
+      expect(result.tests?.baseline?.passed).toBe(5);
     });
   });
 });

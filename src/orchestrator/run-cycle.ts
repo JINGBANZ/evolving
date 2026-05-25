@@ -382,9 +382,11 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     const carried = deps.carriedBaseline;
     const canReuseBaseline =
       carried !== undefined && carried.commit === checkpoint && !reinstalledThisCycle;
+    const reusable = canReuseBaseline ? carried : undefined;
 
-    const baseline: TestResult & { aborted: boolean } = canReuseBaseline
-      ? { ...carried.tests, aborted: false }
+    const baseline: TestResult & { aborted: boolean } = reusable
+      ? // reusable.tests is a TestResult (no `aborted` field); add it explicitly.
+        { ...reusable.tests, aborted: false }
       : await runTests({
           cwd: deps.cwd,
           command: deps.config.testing.command,
@@ -424,11 +426,12 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       metrics: deps.config.metrics,
       sandbox,
       signal: deps.signal,
-      reuse: canReuseBaseline && carried ? { snapshot: carried.metrics, valid: true } : undefined,
+      reuse: reusable ? { snapshot: reusable.metrics, valid: true } : undefined,
       onResult: (event) => deps.onMetricResult?.("baseline", event),
     });
-    const baselineLocValue =
-      canReuseBaseline && carried ? carried.loc : (await runBuiltinLoc({ cwd: deps.cwd })).value;
+    const baselineLocValue = reusable
+      ? reusable.loc
+      : (await runBuiltinLoc({ cwd: deps.cwd })).value;
 
     // ----- Scout -------------------------------------------------------
     phase = "scout";
