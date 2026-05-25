@@ -35,6 +35,9 @@ import { isCleanWorkingTree, verifyOnBranch } from "../git/branch.js";
 import { getCurrentCommitHash, resetToCommit } from "../git/checkpoint.js";
 import { runGit } from "../git/run-git.js";
 import { scrubBareRepoPlants } from "../git/worktree.js";
+import { runBuiltinLoc } from "../orchestrator/builtin-metrics.js";
+import type { CarriedBaseline } from "../orchestrator/carried-baseline.js";
+import { runMetrics } from "../orchestrator/metrics-runner.js";
 import { runCycle } from "../orchestrator/run-cycle.js";
 import { loadConfig } from "../persistence/config-loader.js";
 import { loadHistory } from "../persistence/load-history.js";
@@ -44,6 +47,8 @@ import { resolveRunPaths } from "../persistence/run-paths.js";
 import { type RunRecord, resolveRun } from "../persistence/run-registry.js";
 import { createSandboxManager, type SandboxManager } from "../sandbox/manager.js";
 import { buildSandboxProfile } from "../sandbox/profile.js";
+import type { Config } from "../schema/config.js";
+import type { TestResult } from "../schema/test-result.js";
 import { runBaselinePreflight } from "./baseline-preflight.js";
 
 export interface RunCommandOptions {
@@ -371,6 +376,16 @@ export async function runCommand(
     };
   }
 
+  // Seed cycle 1's baseline from the preflight so it doesn't re-run the
+  // identical suite against the identical tree.
+  let carriedBaseline: CarriedBaseline | undefined = await buildSeedBaseline(
+    cycleCwd,
+    config,
+    sandbox,
+    runAbort.signal,
+    preflight.result,
+  );
+
   // Loop.
   let cyclesRan = 0;
   let consecutiveNonKeep = 0;
@@ -408,6 +423,10 @@ export async function runCommand(
         lastInstallStamp: layout.lastInstall,
         violationsDir: layout.violationsDir,
         signal: runAbort.signal,
+        carriedBaseline,
+        onBaselineCaptured: (next) => {
+          carriedBaseline = next;
+        },
         onMetricResult: (phase, event) => {
           // Skip the success and the skipped-by-sampling cases — both are
           // expected. Surface anything that signals a misconfigured metric so
@@ -523,6 +542,37 @@ export async function runCommand(
   }
 
   return exit;
+}
+
+/**
+ * Assemble cycle 1's seed baseline from the preflight's test result. The
+ * preflight only ran tests; we run metrics + LOC once here (cycleNumber 1,
+ * matching cycle 1's own sampling decision) so cycle 1 can reuse the
+ * preflight's TestResult as a full bundle instead of re-running the identical
+ * suite against the identical tree. The caller passes the preflight's
+ * `TestResult` in rather than recomputing it.
+ *
+ * Metrics+LOC run unconditionally here; if cycle 1 reinstalls, runCycle's
+ * guard re-measures and discards this seed. Running them unconditionally is
+ * accepted (cheap; whether an install is needed isn't statically known here).
+ */
+async function buildSeedBaseline(
+  cwd: string,
+  config: Config,
+  sandbox: SandboxManager,
+  signal: AbortSignal | undefined,
+  tests: TestResult,
+): Promise<CarriedBaseline> {
+  const commit = await getCurrentCommitHash(cwd);
+  const metrics = await runMetrics({
+    cwd,
+    cycleNumber: 1,
+    metrics: config.metrics,
+    sandbox,
+    signal,
+  });
+  const loc = await runBuiltinLoc({ cwd });
+  return { commit, tests, metrics, loc: loc.value };
 }
 
 const defaultSandboxFactory = (args: SandboxFactoryArgs): SandboxManager => {

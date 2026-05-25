@@ -36,9 +36,33 @@ describe("runBaselinePreflight", () => {
     });
     expect(r.ok).toBe(true);
     if (r.ok) {
-      expect(r.passed).toBe(12);
-      expect(r.failed).toBe(0);
-      expect(r.coverage).toBe(99);
+      expect(r.result.passed).toBe(12);
+      expect(r.result.failed).toBe(0);
+      expect(r.result.coverage).toBe(99);
+    }
+  });
+
+  test("ok result exposes the full TestResult", async () => {
+    const sandbox = makeSandbox({
+      exitCode: 0,
+      stdout: "12 pass\n0 fail\nAll files | 99 |\n",
+    });
+    const r = await runBaselinePreflight({
+      cwd: "/work",
+      command: "bun test",
+      sandbox,
+    });
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.result).toBeDefined();
+      expect(r.result.success).toBe(true);
+      expect(typeof r.result.skipped).toBe("number");
+      expect(typeof r.result.raw).toBe("string");
+      // The carried TestResult reflects what the fake runner emitted.
+      expect(r.result.passed).toBe(12);
+      expect(r.result.failed).toBe(0);
+      expect(r.result.coverage).toBe(99);
+      expect(r.result.raw).toContain("12 pass");
     }
   });
 
