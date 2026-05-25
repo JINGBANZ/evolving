@@ -2015,4 +2015,34 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCycle — onBaselineCaptured", () 
       expect(captured?.commit).toBe(checkpoint);
     });
   });
+
+  test("fires nothing when the cycle crashes before a successful baseline", async () => {
+    // Baseline-failure crash: the test command exits non-zero, so
+    // `baseline.success === false` and the cycle returns at the "baseline"
+    // phase before `nextCarry` is ever assigned. The callback must stay
+    // silent — there is no measurement to seed the next cycle with.
+    await withCycleRepo(
+      {
+        testScript: `#!/bin/sh
+echo "test runner exploded"
+exit 2
+`,
+      },
+      async (cwd) => {
+        const { runtime } = fakeRuntime([]);
+        let captured: CarriedBaseline | undefined;
+        let fired = false;
+        const result = await runCycle({
+          ...baseDeps(cwd, runtime),
+          onBaselineCaptured: (n) => {
+            fired = true;
+            captured = n;
+          },
+        });
+        expect(result.status).toBe("crash");
+        expect(fired).toBe(false);
+        expect(captured).toBeUndefined();
+      },
+    );
+  });
 });

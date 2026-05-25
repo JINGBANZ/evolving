@@ -474,8 +474,13 @@ async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     // Sampled-out or carried-`null` metrics still fall back to a fresh run, so
     // a stale value never reaches the Gatekeeper. See [decisions/027](./decisions/027-baseline-carry-forward.md).
     // `signal` is threaded so SIGINT cancels a slow test run immediately.
-    const baseline = await runTests(config.testing.command, { signal: deps.signal })
-    const baselineMetrics = await runMetrics(config.metrics, cycleNumber, { signal: deps.signal })
+    const reuse = carriedBaseline?.commit === checkpoint && !reinstalledThisCycle
+    const baseline = reuse
+      ? carriedBaseline.tests
+      : await runTests(config.testing.command, { signal: deps.signal })
+    const baselineMetrics = reuse
+      ? carriedBaseline.metrics
+      : await runMetrics(config.metrics, cycleNumber, { signal: deps.signal })
 
     // Check coverage — if below threshold, inject constraint into Scout prompt
     const coverageMet = baseline.coverage >= config.testing.coverageThreshold
