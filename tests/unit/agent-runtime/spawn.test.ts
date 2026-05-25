@@ -19,6 +19,9 @@ describe("makeDefaultSpawn", () => {
     spawnFn("claude", ["-p"], { cwd: "/tmp/x", signal: ac.signal });
 
     expect(calls).toHaveLength(1);
+    // Command + args pass through unchanged (args are spread into a fresh array).
+    expect(calls[0]?.command).toBe("claude");
+    expect(calls[0]?.args).toEqual(["-p"]);
     // The whole point of Option A: a new process group, so the terminal's
     // Ctrl+C (delivered to evolving's foreground group) never reaches the agent.
     expect(calls[0]?.options.detached).toBe(true);

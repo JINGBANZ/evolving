@@ -913,7 +913,7 @@ The orchestrator prepends a shared preamble to every agent's system prompt at ru
 - **Project goal.** From `.evolving/config.json`. Every agent needs this for framing — Scout to pick the task, Worker to resolve ambiguity in the task, Gatekeeper to weigh "worth it for this project."
 - **Cycle orientation.** Current cycle number; relevant history summary per agent (Scout gets the full summarization from §8, Gatekeeper gets the current cycle's baseline + post-work test results, etc.).
 - **Autonomy framing.** "You are operating inside evolving's cycle loop. The orchestrator runs you, validates your output against a schema, and moves on. You are fully autonomous; no human will answer questions during your turn."
-- **Output schema.** The JSON Schema exported from the role's Zod schema (see §1). Agents follow schemas better when given the grammar directly than when given prose.
+- **Output schema.** The JSON Schema exported from the role's Zod schema (see §1). Agents follow schemas better when given the grammar directly than when given prose. The preamble also instructs the agent to respond with **only** the JSON object — no prose, commentary, or code fences around it — since narrating before the JSON is a common cause of wasted cycles. This applies to every schema-validated role, so it lives here once rather than in each role's prompt file.
 
 The per-agent subsections below describe only what each prompt *file* must contain — role-specific rules that don't belong in the shared preamble. The Retrospector reads the prompt files, not the preamble; the shared preamble is orchestrator-enforced behavior, not human-evolvable DNA.
 

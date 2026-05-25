@@ -46,6 +46,7 @@ import {
   workerOutputJsonSchema,
 } from "../schema/agent-output.js";
 import type { Config } from "../schema/config.js";
+import { OUTPUT_JSON_ONLY_INSTRUCTION } from "./default-prompts.js";
 import type { AgentRuntime, AgentResult as RuntimeResult } from "./runtime.js";
 import type { AgentActivityEvent, AgentRole } from "./types.js";
 
@@ -385,6 +386,8 @@ function assembleSystemPrompt<TOutput>(params: RunAgentParams<TOutput>): string 
     "```json",
     JSON.stringify(params.jsonSchema, null, 2),
     "```",
+    "",
+    OUTPUT_JSON_ONLY_INSTRUCTION,
   ].join("\n");
   const rolePrompt = params.rolePrompts[params.role];
   return [goalSection, cycleSection, autonomySection, schemaSection, rolePrompt].join("\n\n");
@@ -413,44 +416,57 @@ interface ParseFail {
   error: string;
 }
 
+type CandidateResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; kind: "parse" | "schema"; error: string };
+
+function tryParseCandidate<T>(candidate: string, schema: z.ZodType<T>): CandidateResult<T> {
+  let json: unknown;
+  try {
+    json = JSON.parse(candidate);
+  } catch (err) {
+    return {
+      ok: false,
+      kind: "parse",
+      error: `output was not valid JSON: ${(err as Error).message}`,
+    };
+  }
+  const parsed = schema.safeParse(json);
+  if (parsed.success) return { ok: true, value: parsed.data };
+  return { ok: false, kind: "schema", error: zodErrorToString(parsed.error) };
+}
+
 function parseOutput<T>(raw: string, schema: z.ZodType<T>): ParseOk<T> | ParseFail {
   // Agents are asked to emit JSON, but they routinely narrate around it
   // ("The work is committed. Re-emitting as valid JSON: ...") — especially
   // on the schema-retry turn. Try the whole (fence-stripped) output first,
   // then fall back to extracting balanced `{...}` objects embedded in prose,
   // last one first since agents put the final/corrected object last. The
-  // schema check below is the safety net: a wrongly-extracted candidate just
-  // fails validation and we move to the next, never to a wrong `ok`.
+  // schema check is the safety net: a wrongly-extracted candidate just fails
+  // validation and we move to the next, never to a wrong `ok`.
   const trimmed = raw.trim();
-  const candidates = jsonCandidates(trimmed);
+  const [primary, ...rest] = jsonCandidates(trimmed);
+  const primaryResult = tryParseCandidate(primary, schema);
+  if (primaryResult.ok) return { ok: true, value: primaryResult.value };
+
   // Prefer a schema error over a JSON-parse error in the failure message: if
   // any candidate parsed as JSON, the agent's real problem is the schema, and
-  // that error is the actionable one to feed back on the single retry.
-  let schemaError: string | undefined;
-  let parseError: string | undefined;
-  for (const candidate of candidates) {
-    let json: unknown;
-    try {
-      json = JSON.parse(candidate);
-    } catch (err) {
-      parseError ??= `output was not valid JSON: ${(err as Error).message}`;
-      continue;
-    }
-    const parsed = schema.safeParse(json);
-    if (parsed.success) return { ok: true, value: parsed.data };
-    schemaError ??= zodErrorToString(parsed.error);
+  // that error is the actionable one to feed back on the single retry. The
+  // primary candidate always exists, so its error is the guaranteed fallback.
+  let schemaError = primaryResult.kind === "schema" ? primaryResult.error : undefined;
+  for (const candidate of rest) {
+    const result = tryParseCandidate(candidate, schema);
+    if (result.ok) return { ok: true, value: result.value };
+    if (result.kind === "schema") schemaError ??= result.error;
   }
-  return {
-    ok: false,
-    error: schemaError ?? parseError ?? "output was not valid JSON: no JSON object found",
-  };
+  return { ok: false, error: schemaError ?? primaryResult.error };
 }
 
 // Candidate JSON strings to try, in priority order: the whole fence-stripped
 // output first (the well-behaved case), then any embedded balanced objects
-// from last to first.
-function jsonCandidates(trimmed: string): string[] {
-  const candidates = [stripCodeFences(trimmed)];
+// from last to first. Always returns at least the fence-stripped output.
+function jsonCandidates(trimmed: string): [string, ...string[]] {
+  const candidates: [string, ...string[]] = [stripCodeFences(trimmed)];
   const objects = balancedJsonObjects(trimmed);
   for (let i = objects.length - 1; i >= 0; i--) {
     const obj = objects[i];
@@ -519,8 +535,7 @@ function composeRetryInput(originalInput: string, badOutput: string, error: stri
     "```",
     "",
     "Please re-emit a corrected response that validates against the schema in your system",
-    "prompt. Respond with **only** the JSON object — no prose or commentary before or",
-    "after it. The original task was:",
+    "prompt. The original task was:",
     "",
     originalInput,
   ].join("\n");
