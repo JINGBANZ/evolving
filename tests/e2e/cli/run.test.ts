@@ -650,6 +650,14 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)(
     });
 
     test("baseline carry-forward: across two idle cycles the test command runs only once (preflight), not per cycle", async () => {
+      // CAUTION (cross-platform): to observe a sandboxed command's filesystem
+      // side effects from the host, write under a path the sandbox maps 1:1 —
+      // the worktree root (an fsWrite.allow entry, bind-mounted at the same
+      // absolute path on macOS sandbox-exec AND Linux bwrap). Do NOT use
+      // `$TMPDIR`: bwrap remaps it, so the host reads a different path than the
+      // command wrote and the probe ENOENTs in CI while passing locally on
+      // macOS. (This test failed exactly that way once — keep it worktree-based.)
+      //
       // Without carry-forward, the preflight + each cycle's baseline phase
       // would all re-run the identical suite against the identical tree:
       // 1 preflight + 2 baselines = 3 executions for two idle cycles. With
