@@ -67,6 +67,7 @@ import type {
 import type { TestResult } from "../schema/test-result.js";
 import { errorMessage } from "../util/error-message.js";
 import { runBuiltinLoc } from "./builtin-metrics.js";
+import type { CarriedBaseline } from "./carried-baseline.js";
 import {
   type MetricResultEvent,
   type MetricSnapshot,
@@ -166,6 +167,19 @@ export interface CycleDeps {
    * cleans them up.
    */
   signal?: AbortSignal;
+  /**
+   * Measurement carried from the previous cycle. When its `commit` equals
+   * this cycle's checkpoint and no reinstall ran this cycle, the baseline
+   * phase reuses it (tests + LOC + per-metric) instead of re-running the
+   * suite. Absent on the first cycle unless the caller seeds it from the
+   * run-start preflight.
+   */
+  carriedBaseline?: CarriedBaseline;
+  /**
+   * Fired at most once per cycle with the measurement that should seed the
+   * NEXT cycle. Wired in Task 5.
+   */
+  onBaselineCaptured?: (next: CarriedBaseline) => void;
 }
 
 /** Wall-clock cap on `setup.command`. Generous because cold installs can be slow. */
@@ -267,6 +281,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
   let task: string | null = null;
   let baselineSnap: TestSnapshot | undefined;
   let postWorkSnap: TestSnapshot | undefined;
+  let reinstalledThisCycle = false;
   // One sandbox per cycle — shared by `runTests` (baseline + post-work) and
   // by the Worker's `runCommand` via `baseRunDeps`. ASRT initializes lazily
   // on first `spawn`, so constructing it up-front is free.
@@ -354,17 +369,28 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
         );
       }
       await updateLastInstallStamp(deps);
+      reinstalledThisCycle = true;
     }
 
     // ----- Baseline tests + metrics ------------------------------------
     phase = "baseline";
     deps.onPhase?.(phase);
-    const baseline = await runTests({
-      cwd: deps.cwd,
-      command: deps.config.testing.command,
-      sandbox,
-      signal: deps.signal,
-    });
+    // Reuse the carried measurement when the tree is provably unchanged:
+    // same checkpoint commit, and no reinstall ran this cycle (a reinstall
+    // can change LOC / metric outputs without a commit). When reusable, we
+    // skip the suite entirely and adopt the carried tests/metrics/LOC.
+    const carried = deps.carriedBaseline;
+    const canReuseBaseline =
+      carried !== undefined && carried.commit === checkpoint && !reinstalledThisCycle;
+
+    const baseline: TestResult & { aborted: boolean } = canReuseBaseline
+      ? { ...carried.tests, aborted: false }
+      : await runTests({
+          cwd: deps.cwd,
+          command: deps.config.testing.command,
+          sandbox,
+          signal: deps.signal,
+        });
     // Treat a sandbox-aborted baseline as user-cancellation, not a runtime
     // crash. Otherwise a Ctrl+C during baseline tests would surface as
     // `phase: "baseline"` + a misleading "timed out" error string.
@@ -398,9 +424,11 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       metrics: deps.config.metrics,
       sandbox,
       signal: deps.signal,
+      reuse: canReuseBaseline && carried ? { snapshot: carried.metrics, valid: true } : undefined,
       onResult: (event) => deps.onMetricResult?.("baseline", event),
     });
-    const baselineLoc = await runBuiltinLoc({ cwd: deps.cwd });
+    const baselineLocValue =
+      canReuseBaseline && carried ? carried.loc : (await runBuiltinLoc({ cwd: deps.cwd })).value;
 
     // ----- Scout -------------------------------------------------------
     phase = "scout";
@@ -604,7 +632,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     const scalarStats = composeScalarStats(
       baselineMetrics,
       postWorkMetrics,
-      baselineLoc.value,
+      baselineLocValue,
       postWorkLoc.value,
       deps.config,
     );

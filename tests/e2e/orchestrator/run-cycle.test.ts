@@ -17,6 +17,7 @@ import type {
   AgentRuntime,
 } from "../../../src/agent-runtime/runtime.js";
 import type { AgentRole } from "../../../src/agent-runtime/types.js";
+import { getCurrentCommitHash } from "../../../src/git/checkpoint.js";
 import { addWorktree } from "../../../src/git/worktree.js";
 import { runCycle } from "../../../src/orchestrator/run-cycle.js";
 import type {
@@ -1863,6 +1864,40 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCycle — abort short-circuit", ()
       if (result.status === "idle") {
         expect(result.learnings).toContain("interrupted");
       }
+    });
+  });
+});
+
+describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCycle — carriedBaseline reuse", () => {
+  test("reuses carried tests when commit matches and no reinstall", async () => {
+    await withCycleRepo({}, async (cwd) => {
+      const checkpoint = await getCurrentCommitHash(cwd);
+      const carried = {
+        commit: checkpoint,
+        tests: { passed: 123, failed: 0, skipped: 0, coverage: 100, raw: "carried", success: true },
+        metrics: {},
+        loc: 7,
+      };
+      // Scout idles so the cycle stops right after the baseline phase, where
+      // the carried tests surface verbatim on `tests.baseline`.
+      const { runtime } = fakeRuntime([ok("scout", idleScout)]);
+      const result = await runCycle({ ...baseDeps(cwd, runtime), carriedBaseline: carried });
+      expect(result.tests?.baseline?.passed).toBe(123);
+    });
+  });
+
+  test("re-measures when the carried commit does not match", async () => {
+    await withCycleRepo({}, async (cwd) => {
+      const carried = {
+        commit: "0000000000000000000000000000000000000000",
+        tests: { passed: 123, failed: 0, skipped: 0, coverage: 100, raw: "carried", success: true },
+        metrics: {},
+        loc: 7,
+      };
+      const { runtime } = fakeRuntime([ok("scout", idleScout)]);
+      const result = await runCycle({ ...baseDeps(cwd, runtime), carriedBaseline: carried });
+      // Stale commit → the live suite runs; the default test script reports 5.
+      expect(result.tests?.baseline?.passed).not.toBe(123);
     });
   });
 });
