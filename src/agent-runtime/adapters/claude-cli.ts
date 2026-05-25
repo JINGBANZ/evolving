@@ -22,6 +22,7 @@
 import type { ChildProcess } from "node:child_process";
 import { errorMessage } from "../../util/error-message.js";
 import type { AgentActivityEvent, AgentResult, AgentRunOptions, AgentRuntime } from "../types.js";
+import { makeResult } from "./agent-result.js";
 import { buildClaudeSettings } from "./claude-settings.js";
 import {
   type ClaudeStreamEvent,
@@ -112,12 +113,7 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     // is missing. Surface that as a clean `status: "error"` instead of
     // letting it bubble out as an unhandled rejection — the orchestrator
     // already maps `error` to a crash phase.
-    return {
-      output: errorMessage(err),
-      tokensUsed: 0,
-      durationMs: Date.now() - startedAt,
-      status: "error",
-    };
+    return makeResult(startedAt, errorMessage(err), 0, "error");
   }
 
   const args = [
@@ -163,12 +159,7 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     // the success / fail / abort paths do — and short-circuit before
     // launching a child only to immediately kill it.
     run.signal.removeEventListener("abort", onExternalAbort);
-    return {
-      output: "",
-      tokensUsed: 0,
-      durationMs: Date.now() - startedAt,
-      status: "aborted",
-    };
+    return makeResult(startedAt, "", 0, "aborted");
   }
   const timer = setTimeout(() => {
     if (completed) return;
@@ -200,12 +191,7 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     clearTimeout(timer);
     clearInterval(stallChecker);
     run.signal?.removeEventListener("abort", onExternalAbort);
-    return {
-      output: errorMessage(err),
-      tokensUsed: 0,
-      durationMs: Date.now() - startedAt,
-      status: "error",
-    };
+    return makeResult(startedAt, errorMessage(err), 0, "error");
   }
 
   const events: ClaudeStreamEvent[] = [];
@@ -272,36 +258,16 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
   // specific. In real cycles the wall-clock budget is always larger than
   // `stallTimeoutMs * 1.5`, so these races only surface in tests.
   if (aborted) {
-    return {
-      output: "",
-      tokensUsed: final.tokensUsed,
-      durationMs: Date.now() - startedAt,
-      status: "aborted",
-    };
+    return makeResult(startedAt, "", final.tokensUsed, "aborted");
   }
   if (stalled) {
-    return {
-      output: "",
-      tokensUsed: final.tokensUsed,
-      durationMs: Date.now() - startedAt,
-      status: "stalled",
-    };
+    return makeResult(startedAt, "", final.tokensUsed, "stalled");
   }
   if (timedOut) {
-    return {
-      output: "",
-      tokensUsed: final.tokensUsed,
-      durationMs: Date.now() - startedAt,
-      status: "timeout",
-    };
+    return makeResult(startedAt, "", final.tokensUsed, "timeout");
   }
   if (final.subtype === "success" && exitCode === 0) {
-    return {
-      output: final.output,
-      tokensUsed: final.tokensUsed,
-      durationMs: Date.now() - startedAt,
-      status: "ok",
-    };
+    return makeResult(startedAt, final.output, final.tokensUsed, "ok");
   }
   // Surface a diagnostic combining sandbox-violation events and the tail
   // of stderr so the orchestrator's crash-learnings synthesizer has
@@ -310,12 +276,12 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     final.sandboxViolations.length > 0
       ? final.sandboxViolations.map((v) => `${v.tool}: ${v.message}`).join("; ")
       : final.subtype;
-  return {
-    output: `claude exited ${exitCode}: ${reasons}${formatStderrTail(stderrBuf)}`,
-    tokensUsed: final.tokensUsed,
-    durationMs: Date.now() - startedAt,
-    status: "error",
-  };
+  return makeResult(
+    startedAt,
+    `claude exited ${exitCode}: ${reasons}${formatStderrTail(stderrBuf)}`,
+    final.tokensUsed,
+    "error",
+  );
 }
 
 /**
