@@ -14,7 +14,9 @@ Re-running the suite against an unchanged tree adds a second flaky execution of 
 
 ## Decision
 
-Reuse the prior step's measurement as the next cycle's baseline whenever the cycle's checkpoint tree is provably unchanged, rather than re-running. The reuse is guarded by commit-equality (`carried.commit === checkpoint`), no-reinstall this cycle, and — for metrics — per-metric sampling alignment, so a sampled-out or carried-`null` metric always falls back to a fresh run rather than resurrecting a stale value. `runCycle` consumes an externalized `carriedBaseline` and emits the next carry via `onBaselineCaptured`; the run loop shuttles it between iterations; the preflight seeds cycle 1.
+Reuse the prior step's measurement as the next cycle's baseline whenever the cycle's checkpoint tree is provably unchanged, rather than re-running. The reuse is guarded by commit-equality (`carried.commit === checkpoint`), no-reinstall this cycle, and — for metrics — per-metric sampling alignment, so a sampled-out or carried-`null` metric always falls back to a fresh run rather than resurrecting a stale value.
+
+`runCycle` consumes an externalized `carriedBaseline` and emits the next carry via `onBaselineCaptured`. The run loop shuttles it between iterations, and the preflight seeds cycle 1.
 
 See [specification.md §6](../specification.md#6-orchestrator-pseudocode) for where the reuse sits in the cycle.
 
