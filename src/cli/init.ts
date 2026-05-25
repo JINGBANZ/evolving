@@ -558,8 +558,8 @@ export async function initCommand(
   io.print("ensured .gitignore entries");
 
   try {
-    await commitScaffold(opts.cwd, result.promptsDir);
-    io.print("committed scaffold");
+    const didCommit = await commitScaffold(opts.cwd, result.promptsDir);
+    if (didCommit) io.print("committed scaffold");
   } catch (err) {
     const reason = (err as Error).message;
     await runRollback(rollback);
@@ -607,14 +607,15 @@ const defaultRunSetup: RunSetupFn = async (args) => {
   return { exitCode: r.exitCode, stderr: r.stderr };
 };
 
-async function commitScaffold(cwd: string, promptsDir: string): Promise<void> {
+async function commitScaffold(cwd: string, promptsDir: string): Promise<boolean> {
   const relPrompts = promptsDir.startsWith(cwd)
     ? promptsDir.slice(cwd.length).replace(/^\/+/, "")
     : promptsDir;
   await runGit(cwd, ["add", ".evolving/config.json", ".gitignore", relPrompts]);
   const status = await runGit(cwd, ["status", "--porcelain", "--untracked-files=no"]);
-  if (status.trim().length === 0) return;
+  if (status.trim().length === 0) return false;
   await runGit(cwd, ["commit", "-q", "-m", "evolving: scaffold"]);
+  return true;
 }
 
 async function collectAnswers(prompts: InitPrompts): Promise<{

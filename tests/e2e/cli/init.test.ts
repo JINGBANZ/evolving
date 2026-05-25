@@ -551,6 +551,38 @@ describe("initCommand", () => {
     });
   });
 
+  test("re-run with no scaffold changes prints no commit line", async () => {
+    await withRepo(async (cwd) => {
+      const { io } = captureIO();
+      const r1 = await initCommand(
+        {
+          cwd,
+          prompts: fixedPrompts(),
+          ...defaultSeams(),
+          randomRunId: fixedRunIds(["first000"]),
+        },
+        io,
+      );
+      expect(r1.kind).toBe("ok");
+
+      // Second run leaves config, prompts, and .gitignore untouched, so the
+      // scaffold `git add` stages nothing and no commit is made. The output
+      // must not falsely print "committed scaffold".
+      const { io: io2, lines } = captureIO();
+      const r2 = await initCommand(
+        {
+          cwd,
+          prompts: fixedPrompts(),
+          ...defaultSeams(),
+          randomRunId: fixedRunIds(["second00"]),
+        },
+        io2,
+      );
+      expect(r2.kind).toBe("ok");
+      expect(lines.some((l) => l === "committed scaffold")).toBe(false);
+    });
+  });
+
   test("does not duplicate .gitignore entries on second run", async () => {
     await withRepo(async (cwd) => {
       const { io } = captureIO();
