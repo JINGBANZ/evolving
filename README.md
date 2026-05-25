@@ -8,6 +8,8 @@
 
 > **Status: 0.1.0 — first public release.** Expect rough edges and API changes before 1.0. Feedback and contributions welcome.
 
+Born from the spark of [karpathy/autoresearch](https://github.com/karpathy/autoresearch), `evolving` takes that same thrilling idea, an autonomous agent loop relentlessly chasing a goal, and unleashes it on your codebase. Imagine a tireless collaborator that wakes up every cycle, proposes a smart change, proves it works, and keeps only what makes your project better. That's `evolving`.
+
 ## What it does
 
 You point `evolving` at a git repository and a goal — `"improve test coverage"`, `"reduce duplication"`, `"clean up TODOs"` — and it iterates. Each cycle runs a fixed pipeline:
