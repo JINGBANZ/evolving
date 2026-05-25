@@ -17,6 +17,7 @@
 
 import { isRecord } from "./is-record.js";
 import { numberOr } from "./number-or.js";
+import { stringOr } from "./string-or.js";
 
 export type ClaudeStreamEvent =
   | { kind: "system-init"; sessionId: string; cwd: string }
@@ -67,7 +68,7 @@ export function parseClaudeStreamLine(line: string): readonly ClaudeStreamEvent[
       numberOr(u.output_tokens, 0) +
       numberOr(u.cache_creation_input_tokens, 0) +
       numberOr(u.cache_read_input_tokens, 0);
-    const output = typeof raw.result === "string" ? raw.result : "";
+    const output = stringOr(raw.result);
     return [{ kind: "result", output, tokensUsed: tokens, subtype: raw.subtype }];
   }
   return [];

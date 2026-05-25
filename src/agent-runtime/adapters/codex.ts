@@ -32,6 +32,7 @@ import { isRecord } from "./is-record.js";
 import { numberOr } from "./number-or.js";
 import { defaultSpawn, type SpawnFn } from "./spawn.js";
 import { formatStderrTail } from "./stderr-tail.js";
+import { stringOr } from "./string-or.js";
 
 export type { SpawnFn };
 
@@ -265,7 +266,7 @@ function consumeJsonlLine(
  * for MCP) without per-tool plumbing here.
  */
 function itemStartedToActivity(item: Record<string, unknown>): AgentActivityEvent | null {
-  const itemType = typeof item.type === "string" ? item.type : "";
+  const itemType = stringOr(item.type);
   if (itemType.length === 0) return null;
   if (itemType === "agent_message" || itemType === "reasoning") return null;
   const input: Record<string, unknown> = {};
