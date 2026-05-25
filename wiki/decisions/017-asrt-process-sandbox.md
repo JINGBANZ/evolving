@@ -4,7 +4,7 @@
 
 ## Context
 
-The worktree-sandbox redesign ([ADR 015](./015-worktree-sandbox-architecture.md)) makes OS-level process isolation a hard requirement: every spawned subprocess (the Worker's `runCommand`, the authoritative test run, scalar metric commands, the setup command at `init`) must run inside a sandbox that enforces filesystem and network policy at the kernel level — no path-level access outside the worktree, no read access to credential files, no exfiltration of secret env vars.
+The worktree-sandbox redesign ([ADR 015](./015-worktree-sandbox-architecture.md)) makes OS-level process isolation a hard requirement. The threat model is not an untrusted user repo — the user owns it — but the fact that the Worker rewrites that repo every cycle, unattended, and the orchestrator executes the freshly-written code before any review: the authoritative test run, scalar metric commands, and the setup command at `init` all execute agent-edited Makefiles, tests, and source. Those orchestrator-side spawns therefore need the same kernel-level confinement as the Worker's own `runCommand` — otherwise agent-authored code runs unconfined simply by being executed by the orchestrator rather than the agent. The confinement that's strictly load-bearing is the write side: no path-level access outside the worktree, no writes to the user's `.git/` config or hooks, no reach into sibling repositories. Read-denying credential files (`~/.ssh`, `~/.aws`) and scrubbing secret env vars are defense-in-depth on the same enforcement layer — cheap to apply, and the only thing standing between an exfiltration attempt by agent-authored code (or a compromised dependency) and the secret, in a loop where no human watches each run.
 
 Three classes of solution were on the table:
 
