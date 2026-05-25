@@ -466,7 +466,13 @@ async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     }
 
     phase = "baseline"
-    // Run baseline tests at cycle start — shared by Scout and Gatekeeper.
+    // Baseline tests + metrics at cycle start — shared by Scout and Gatekeeper.
+    // When this cycle's checkpoint tree is provably unchanged (the carried
+    // baseline's commit equals `checkpoint` and no reinstall ran this cycle),
+    // the orchestrator reuses the previous cycle's measurement instead of
+    // re-running it; the Scout and Gatekeeper see identical values either way.
+    // Sampled-out or carried-`null` metrics still fall back to a fresh run, so
+    // a stale value never reaches the Gatekeeper. See [decisions/027](./decisions/027-baseline-carry-forward.md).
     // `signal` is threaded so SIGINT cancels a slow test run immediately.
     const baseline = await runTests(config.testing.command, { signal: deps.signal })
     const baselineMetrics = await runMetrics(config.metrics, cycleNumber, { signal: deps.signal })
