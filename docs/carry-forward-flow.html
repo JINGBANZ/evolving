@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Baseline carry-forward — flow</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --panel2: #1c2330; --ink: #e6edf3;
+    --muted: #9aa7b4; --line: #30363d; --accent: #58a6ff; --green: #3fb950;
+    --amber: #d29922; --red: #f85149; --purple: #bc8cff; --mono: ui-monospace,SFMono-Regular,Menlo,monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
+  .wrap { max-width: 1100px; margin: 0 auto; padding: 32px 24px 80px; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  h2 { font-size: 18px; margin: 40px 0 14px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+  .sub { color: var(--muted); margin: 0 0 8px; }
+  code, .mono { font-family: var(--mono); font-size: .92em; }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; margin: 16px 0 8px; font-size: 13px; color: var(--muted); }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .dot { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
+
+  /* flow rows */
+  .flow { display: flex; flex-direction: column; gap: 0; }
+  .row { display: flex; align-items: stretch; gap: 14px; }
+  .node { flex: 1; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; padding: 12px 14px; position: relative; }
+  .node h3 { margin: 0 0 4px; font-size: 14px; }
+  .node p { margin: 0; color: var(--muted); font-size: 13px; }
+  .node.measure { border-color: var(--accent); }
+  .node.measure h3 { color: var(--accent); }
+  .node.reuse { border-color: var(--green); }
+  .node.reuse h3 { color: var(--green); }
+  .node.guard { border-color: var(--amber); background: var(--panel2); }
+  .node.guard h3 { color: var(--amber); }
+  .node.term { border-color: var(--purple); }
+  .arrow { text-align: center; color: var(--muted); font-size: 20px; padding: 4px 0; }
+  .tag { font-family: var(--mono); font-size: 11px; padding: 1px 7px; border-radius: 20px;
+    border: 1px solid var(--line); color: var(--muted); margin-left: 6px; vertical-align: middle; }
+
+  table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; font-size: 13.5px; }
+  th { color: var(--muted); font-weight: 600; }
+  td.k { color: var(--green); font-weight: 600; }
+  td.x { color: var(--red); font-weight: 600; }
+  .pill { font-family: var(--mono); font-size: 12px; background: var(--panel2);
+    border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; }
+
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 760px){ .cols { grid-template-columns: 1fr; } .row { flex-direction: column; } }
+
+  .branch { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 8px; }
+  .branch .node { flex: none; }
+  .small { font-size: 12.5px; color: var(--muted); }
+  .ok { color: var(--green); } .no { color: var(--red); } .warn { color: var(--amber); }
+  ul.tight { margin: 6px 0 0; padding-left: 18px; } ul.tight li { margin: 3px 0; color: var(--muted); font-size: 13px; }
+  .note { background: var(--panel2); border-left: 3px solid var(--accent); border-radius: 0 8px 8px 0;
+    padding: 10px 14px; margin: 14px 0; font-size: 13.5px; color: var(--muted); }
+  .note b { color: var(--ink); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Baseline carry-forward optimization</h1>
+  <p class="sub">Approach A — outer loop owns the carry; <code>runCycle</code> reuses it via deps + a callback. No signature change.</p>
+
+  <div class="legend">
+    <span><i class="dot" style="background:var(--accent)"></i> fresh measurement (runs the suite)</span>
+    <span><i class="dot" style="background:var(--green)"></i> reuse (skips the suite)</span>
+    <span><i class="dot" style="background:var(--amber)"></i> guard / decision</span>
+    <span><i class="dot" style="background:var(--purple)"></i> cycle outcome</span>
+  </div>
+
+  <!-- ============================================ -->
+  <h2>1 · Run start — preflight seeds cycle 1</h2>
+  <div class="card">
+    <div class="flow">
+      <div class="row">
+        <div class="node measure">
+          <h3>Preflight test run <span class="tag">runBaselinePreflight</span></h3>
+          <p>Fail-fast check the test command passes. <b>Widened</b> to return the full <code>TestResult</code> it already computes (today it throws away <code>skipped</code>/<code>raw</code>).</p>
+        </div>
+      </div>
+      <div class="arrow">▼ green</div>
+      <div class="row">
+        <div class="node measure">
+          <h3>run.ts assembles the seed</h3>
+          <p>Runs <code>runMetrics(cycleNumber: 1)</code> + <code>runBuiltinLoc</code> once, then builds the cycle-1 <code>CarriedBaseline</code> at <span class="pill">commit = HEAD</span>. Metric/LOC orchestration stays in <code>run.ts</code>, not in preflight.</p>
+        </div>
+      </div>
+      <div class="arrow">▼ seeds <code>carriedBaseline</code></div>
+      <div class="row">
+        <div class="node term"><h3>Cycle loop begins →</h3><p>Cycle 1 receives the seed and (absent a reinstall) reuses it — eliminating today's duplicate run-start + cycle-1 test runs.</p></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================ -->
+  <h2>2 · Inside a cycle — the baseline phase decision</h2>
+  <div class="card">
+    <div class="flow">
+      <div class="row">
+        <div class="node guard">
+          <h3>Reuse guard</h3>
+          <p class="mono">canReuse = carriedBaseline<br>&nbsp;&nbsp;&amp;&amp; carriedBaseline.commit === checkpoint<br>&nbsp;&nbsp;&amp;&amp; !reinstalledThisCycle</p>
+          <p class="small" style="margin-top:8px">All three must hold. The commit check is the safety net; the reinstall check covers deps changing under an identical tracked tree.</p>
+        </div>
+      </div>
+      <div class="arrow">▼</div>
+      <div class="branch">
+        <div class="node reuse">
+          <h3>canReuse = true</h3>
+          <ul class="tight">
+            <li><b>tests</b> → use <code>carried.tests</code> (skip <code>runTests</code>)</li>
+            <li><b>LOC</b> → use <code>carried.loc</code></li>
+            <li><b>metrics</b> → per-metric reuse (see §4)</li>
+          </ul>
+        </div>
+        <div class="node measure">
+          <h3>canReuse = false</h3>
+          <ul class="tight">
+            <li><b>tests</b> → <code>runTests</code> fresh</li>
+            <li><b>LOC</b> → <code>runBuiltinLoc</code> fresh</li>
+            <li><b>metrics</b> → <code>runMetrics</code> fresh</li>
+          </ul>
+        </div>
+      </div>
+      <div class="arrow">▼ baseline available — identical values either way →</div>
+      <div class="row">
+        <div class="node"><h3>Scout → Worker → post-work tests → Gatekeeper</h3><p>Unchanged. The Scout input and Gatekeeper baseline-vs-post-work comparison see byte-identical numbers regardless of reuse.</p></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================ -->
+  <h2>3 · Cycle end — what gets forwarded to the next cycle</h2>
+  <p class="sub">The invariant: next cycle's baseline tree always equals something this cycle already measured. The discriminator is <b>"was a successful baseline captured?"</b> — not the outcome label.</p>
+  <div class="card">
+    <table>
+      <thead><tr><th>Outcome</th><th>Tree at next checkpoint</th><th>Forwarded measurement</th></tr></thead>
+      <tbody>
+        <tr><td class="k">keep</td><td>the new commit</td><td><b>post-work</b> tests/metrics/LOC, <span class="pill">commit = finalCommit</span></td></tr>
+        <tr><td class="k">discard</td><td>reset to checkpoint</td><td><b>baseline</b> tests/metrics/LOC, <span class="pill">commit = checkpoint</span></td></tr>
+        <tr><td class="k">idle (scout)</td><td>unchanged (no commit)</td><td><b>baseline</b>, <span class="pill">commit = checkpoint</span></td></tr>
+        <tr><td class="k">crash — after baseline</td><td>reset to checkpoint</td><td><b>baseline</b>, <span class="pill">commit = checkpoint</span> &nbsp;<i>(same as discard)</i></td></tr>
+        <tr><td class="x">crash — before/at baseline</td><td>at checkpoint (unchanged)</td><td>— none: no successful baseline exists → next cycle re-measures</td></tr>
+        <tr><td class="warn">abort</td><td>SIGINT handler resets</td><td>baseline if captured — moot, the run is ending</td></tr>
+      </tbody>
+    </table>
+    <div class="note" style="margin-top:14px">
+      <b>One fire point, not three.</b> A single local <code>nextCarry</code> is set to the baseline carry the moment baseline succeeds, overridden to the post-work carry right before the keep return, and fired once in a <code>finally</code>:
+      <p class="mono" style="margin:8px 0 0; color:var(--ink)">finally { if (nextCarry) deps.onBaselineCaptured?.(nextCarry); }</p>
+      <p style="margin:8px 0 0">The <code>finally</code> runs on <i>every</i> return path — including the <code>catch</code> that builds the crash entry — so <b>crash-after-baseline forwards the baseline for free</b>. "Crash before/at baseline" forwards nothing simply because <code>nextCarry</code> was never set. The outer loop holds <code>let carriedBaseline</code> across iterations and updates it from the callback.</p>
+    </div>
+  </div>
+
+  <!-- ============================================ -->
+  <h2>4 · The metrics sampling wrinkle</h2>
+  <div class="note">
+    <b>Why metrics need per-metric logic:</b> <code>runMetrics</code> skips a metric when
+    <code>cycleNumber % sampleEveryNCycles !== 0</code> — keyed on the <i>cycle number</i>, not the tree.
+    So a carried value is only a valid substitute when <b>this cycle would actually sample it</b>.
+  </div>
+  <div class="card">
+    <table>
+      <thead><tr><th>Per-metric rule (after the normal sampling check)</th><th>Action</th></tr></thead>
+      <tbody>
+        <tr><td>this cycle <b>skips</b> the metric (sampling)</td><td>→ <code>null</code> (as today)</td></tr>
+        <tr><td>this cycle <b>samples</b> &amp; <code>canReuse</code> &amp; <code>carried[name] != null</code></td><td class="k">→ reuse carried value</td></tr>
+        <tr><td>this cycle <b>samples</b> but no valid carried value</td><td>→ spawn fresh</td></tr>
+      </tbody>
+    </table>
+    <div class="cols" style="margin-top:14px">
+      <div class="node" style="flex:none">
+        <h3 class="ok">sampleEveryNCycles = 1 (default)</h3>
+        <p class="small">Both cycles always sample → carried value always present → <b>always reused</b>. Full savings.</p>
+      </div>
+      <div class="node" style="flex:none">
+        <h3 class="warn">sampleEveryNCycles &gt; 1</h3>
+        <p class="small">Two consecutive cycles can't both be sample-cycles, so when this cycle wants a value the carried one is <code>null</code> → falls back to fresh. <b>No stale value ever leaks</b> — preserves the spec's "never a stale value" guarantee.</p>
+      </div>
+    </div>
+    <p class="small" style="margin-top:10px">Implemented as an optional <code>reuse?: {snapshot; valid}</code> param on <code>runMetrics</code>.</p>
+  </div>
+
+  <!-- ============================================ -->
+  <h2>5 · Correctness &amp; why this is allowed</h2>
+  <div class="card">
+    <ul class="tight">
+      <li><b>Contract-invariant:</b> Scout inputs, Gatekeeper baseline-vs-post-work, and log entries are byte-identical to today — so it's an <i>internal</i> optimization.</li>
+      <li><b>Arguably more correct:</b> reusing the prior exact-tree measurement removes a second flaky execution of the same suite against the same tree.</li>
+      <li><b>Three guards keep it honest:</b> commit-equality (tree match), no-reinstall (deps match), and per-metric sampling alignment.</li>
+      <li><b>Docs:</b> an <b>ADR</b> for the "baseline sometimes doesn't run" decision + determinism rationale, and a one-line note in spec §6 so the wiki doesn't read as if baseline always executes.</li>
+    </ul>
+  </div>
+
+  <p class="small" style="margin-top:30px; text-align:center">Scratch artifact — <code>docs/carry-forward-flow.html</code>, not committed (per CLAUDE.md intermediate-docs rule).</p>
+</div>
+</body>
+</html>

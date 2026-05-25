@@ -70,7 +70,8 @@ export interface RunMetricsOptions {
    * Optional carried snapshot from a prior cycle. For each metric that this
    * cycle would sample, if `valid` and the snapshot holds a non-null value,
    * reuse it instead of spawning. Skipped (by sampling) metrics stay null
-   * regardless — preserving "never a stale value". See `CarriedBaseline`.
+   * regardless — preserving "never a stale value". See `CarriedBaseline` in
+   * `./carried-baseline.ts`.
    */
   reuse?: { snapshot: MetricSnapshot; valid: boolean };
   /**
@@ -105,6 +106,7 @@ export async function runMetrics(opts: RunMetricsOptions): Promise<MetricSnapsho
     // reached when this cycle would sample (the skip check above already
     // continued otherwise), so reuse never resurrects a sampled-out metric.
     const reused = reuse?.valid ? reuse.snapshot[name] : undefined;
+    // != (not !==): catches both null and an absent key (undefined)
     if (reused != null) {
       out[name] = reused;
       emit(onResult, { name, value: reused, reason: null });

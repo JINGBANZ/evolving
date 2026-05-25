@@ -55,6 +55,18 @@ describe("runMetrics — reuse", () => {
     expect(calls()).toBe(1);
   });
 
+  test("spawns normally when reuse is omitted entirely", async () => {
+    const { sandbox, calls } = countingSandbox("7");
+    const out = await runMetrics({
+      cwd: "/x",
+      cycleNumber: 1,
+      metrics,
+      sandbox,
+    });
+    expect(out.loc).toBe(7);
+    expect(calls()).toBe(1);
+  });
+
   test("respects sampling: a skipped metric stays null even with a valid carried value", async () => {
     const { sandbox, calls } = countingSandbox("7");
     const sampled = { loc: { command: "echo 1", sampleEveryNCycles: 3 } };
