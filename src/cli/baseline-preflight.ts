@@ -36,13 +36,7 @@ export interface BaselinePreflightOptions {
 }
 
 export type BaselinePreflightResult =
-  | {
-      ok: true;
-      passed: number;
-      failed: number;
-      coverage: number;
-      result: TestResult;
-    }
+  | { ok: true; result: TestResult }
   | { ok: false; aborted: true }
   | {
       ok: false;
@@ -73,13 +67,7 @@ export async function runBaselinePreflight(
   }
   if (result.success) {
     const { aborted: _aborted, ...testResult } = result;
-    return {
-      ok: true,
-      passed: result.passed,
-      failed: result.failed,
-      coverage: result.coverage,
-      result: testResult,
-    };
+    return { ok: true, result: testResult };
   }
   return {
     ok: false,

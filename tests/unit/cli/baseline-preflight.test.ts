@@ -36,9 +36,9 @@ describe("runBaselinePreflight", () => {
     });
     expect(r.ok).toBe(true);
     if (r.ok) {
-      expect(r.passed).toBe(12);
-      expect(r.failed).toBe(0);
-      expect(r.coverage).toBe(99);
+      expect(r.result.passed).toBe(12);
+      expect(r.result.failed).toBe(0);
+      expect(r.result.coverage).toBe(99);
     }
   });
 
@@ -58,6 +58,11 @@ describe("runBaselinePreflight", () => {
       expect(r.result.success).toBe(true);
       expect(typeof r.result.skipped).toBe("number");
       expect(typeof r.result.raw).toBe("string");
+      // The carried TestResult reflects what the fake runner emitted.
+      expect(r.result.passed).toBe(12);
+      expect(r.result.failed).toBe(0);
+      expect(r.result.coverage).toBe(99);
+      expect(r.result.raw).toContain("12 pass");
     }
   });
 
