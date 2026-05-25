@@ -615,7 +615,7 @@ Sentence shape per `(phase, cause.kind)`:
 | Phase            | Budget     | Rationale                                 |
 |------------------|------------|-------------------------------------------|
 | Baseline test    | not capped | Depends on test suite — measured, not budgeted |
-| Scout            | 3 min      | Reading + reasoning + scope decision, no writing |
+| Scout            | 5 min      | Reading + reasoning + scope decision, no writing |
 | Worker           | 9 min      | Bulk of the work — writing code           |
 | Post-work test   | not capped | Same test suite as baseline               |
 | Diff classifier  | not capped | Deterministic, runs in milliseconds       |
@@ -695,7 +695,7 @@ Only one evolving process can run **per run** at a time. Different runs can run 
     "backend": "claude-cli",
     "timeoutMinutes": 15,
     "timeBudget": {
-      "scout": 3,
+      "scout": 5,
       "worker": 9,
       "gatekeeper": 3
     },

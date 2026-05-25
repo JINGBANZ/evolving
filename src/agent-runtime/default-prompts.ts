@@ -67,7 +67,7 @@ Return one of:
 
 \`confusions\` is optional; omit the field when nothing was confusing.
 
-The orchestrator validates against the schema before passing to the Worker. Malformed output costs a retry; a second malformed output crashes the cycle.
+Respond with **only** the JSON object — no prose or commentary before or after it. The orchestrator validates against the schema before passing to the Worker. Malformed output costs a retry; a second malformed output crashes the cycle.
 `;
 
 export const WORKER_PROMPT_DEFAULT = `# Worker
@@ -119,6 +119,8 @@ If something in the task description, codebase, or history was genuinely ambiguo
 \`\`\`
 
 \`confusions\` is optional; omit the field when nothing was confusing. \`notes\` is a short factual record of what you did — the Gatekeeper reads it when the diff classifier flags something. Include the choice you made if there were multiple paths; include the justification if you edited tests; otherwise keep it tight.
+
+Respond with **only** the JSON object — no prose or commentary before or after it. Even after you commit, your final message must be the bare JSON and nothing else; narrating the commit first is the most common cause of a discarded cycle.
 `;
 
 export const GATEKEEPER_PROMPT_DEFAULT = `# Gatekeeper
@@ -170,6 +172,8 @@ If the task, diff, worker notes, or scalar/test signals were genuinely ambiguous
 \`\`\`
 
 \`confusions\` is optional; omit the field when nothing was confusing.
+
+Respond with **only** the JSON object — no prose or commentary before or after it.
 `;
 
 export const RETROSPECTOR_PROMPT_DEFAULT = `# Retrospector

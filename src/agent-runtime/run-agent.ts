@@ -414,17 +414,81 @@ interface ParseFail {
 }
 
 function parseOutput<T>(raw: string, schema: z.ZodType<T>): ParseOk<T> | ParseFail {
-  // Agents are asked to emit JSON. Strip Markdown code fences if present.
-  const cleaned = stripCodeFences(raw.trim());
-  let json: unknown;
-  try {
-    json = JSON.parse(cleaned);
-  } catch (err) {
-    return { ok: false, error: `output was not valid JSON: ${(err as Error).message}` };
+  // Agents are asked to emit JSON, but they routinely narrate around it
+  // ("The work is committed. Re-emitting as valid JSON: ...") — especially
+  // on the schema-retry turn. Try the whole (fence-stripped) output first,
+  // then fall back to extracting balanced `{...}` objects embedded in prose,
+  // last one first since agents put the final/corrected object last. The
+  // schema check below is the safety net: a wrongly-extracted candidate just
+  // fails validation and we move to the next, never to a wrong `ok`.
+  const trimmed = raw.trim();
+  const candidates = jsonCandidates(trimmed);
+  // Prefer a schema error over a JSON-parse error in the failure message: if
+  // any candidate parsed as JSON, the agent's real problem is the schema, and
+  // that error is the actionable one to feed back on the single retry.
+  let schemaError: string | undefined;
+  let parseError: string | undefined;
+  for (const candidate of candidates) {
+    let json: unknown;
+    try {
+      json = JSON.parse(candidate);
+    } catch (err) {
+      parseError ??= `output was not valid JSON: ${(err as Error).message}`;
+      continue;
+    }
+    const parsed = schema.safeParse(json);
+    if (parsed.success) return { ok: true, value: parsed.data };
+    schemaError ??= zodErrorToString(parsed.error);
   }
-  const parsed = schema.safeParse(json);
-  if (parsed.success) return { ok: true, value: parsed.data };
-  return { ok: false, error: zodErrorToString(parsed.error) };
+  return {
+    ok: false,
+    error: schemaError ?? parseError ?? "output was not valid JSON: no JSON object found",
+  };
+}
+
+// Candidate JSON strings to try, in priority order: the whole fence-stripped
+// output first (the well-behaved case), then any embedded balanced objects
+// from last to first.
+function jsonCandidates(trimmed: string): string[] {
+  const candidates = [stripCodeFences(trimmed)];
+  const objects = balancedJsonObjects(trimmed);
+  for (let i = objects.length - 1; i >= 0; i--) {
+    const obj = objects[i];
+    if (obj !== undefined) candidates.push(obj);
+  }
+  return candidates;
+}
+
+// Extract every top-level brace-balanced `{...}` substring, respecting string
+// literals so braces inside quoted text don't throw off the depth count.
+function balancedJsonObjects(s: string): string[] {
+  const results: string[] = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{") {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (ch === "}" && depth > 0) {
+      depth--;
+      if (depth === 0 && start >= 0) {
+        results.push(s.slice(start, i + 1));
+        start = -1;
+      }
+    }
+  }
+  return results;
 }
 
 function stripCodeFences(s: string): string {
@@ -455,7 +519,8 @@ function composeRetryInput(originalInput: string, badOutput: string, error: stri
     "```",
     "",
     "Please re-emit a corrected response that validates against the schema in your system",
-    "prompt. The original task was:",
+    "prompt. Respond with **only** the JSON object — no prose or commentary before or",
+    "after it. The original task was:",
     "",
     originalInput,
   ].join("\n");

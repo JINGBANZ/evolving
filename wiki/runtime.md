@@ -117,7 +117,7 @@ Each phase calls `generateText({ model, system, prompt, tools, stopWhen, abortSi
   "model": "deepseek/deepseek-v4",          // <provider>/<model>; provider must be wired
   "maxSteps": 50,                            // optional; default 50
   "timeoutMinutes": 15,
-  "timeBudget": { "scout": 3, "worker": 9, "gatekeeper": 3 }
+  "timeBudget": { "scout": 5, "worker": 9, "gatekeeper": 3 }
 }
 ```
 

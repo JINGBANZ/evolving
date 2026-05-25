@@ -242,7 +242,7 @@ Every command that operates on an existing run accepts either `--run <runId>` (t
 
 ### What a run looks like
 
-Per-phase time budgets ([specification.md §7](./specification.md#7-time-budget-allocation-defaults), Scout 3m / Worker 9m / Gatekeeper 3m) are ceilings, not averages. In practice, typical cycles complete well inside those caps plus the project's own test-suite duration. Rough calibration:
+Per-phase time budgets ([specification.md §7](./specification.md#7-time-budget-allocation-defaults), Scout 5m / Worker 9m / Gatekeeper 3m) are ceilings, not averages. In practice, typical cycles complete well inside those caps plus the project's own test-suite duration. Rough calibration:
 
 - **~4–8 minutes per cycle** on a project with a fast test suite; 15–25 minutes on a slow one.
 - **~3–8 cycles per hour**, depending almost entirely on test-suite speed.
