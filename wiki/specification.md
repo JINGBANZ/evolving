@@ -652,7 +652,7 @@ Only one evolving process can run **per run** at a time. Different runs can run 
 **First SIGINT (graceful):**
 
 - Prints: `"received SIGINT — finishing current cycle then exiting (press Ctrl+C again to abort now)"`
-- Sets an `interrupted` flag. The in-flight cycle runs to completion on its own (keep / discard / idle / crash).
+- Sets an `interrupted` flag. The in-flight cycle runs to completion on its own (keep / discard / idle / crash). This is only possible because the agent CLI is spawned in its own process group (`detached`), so the terminal's SIGINT — delivered by the OS to evolving's whole foreground group — does not reach the agent directly; see [ADR 023](./decisions/023-idle-status-for-interrupted-cycles.md).
 - The loop boundary check exits naturally after the cycle finishes.
 - The worktree is **not** reset — the cycle completed legitimately.
 - The lock is released in the natural `finally` path.

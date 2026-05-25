@@ -1,0 +1,29 @@
+import { describe, expect, test } from "bun:test";
+import type { ChildProcess, spawn } from "node:child_process";
+import { makeDefaultSpawn } from "../../../src/agent-runtime/adapters/spawn.js";
+
+describe("makeDefaultSpawn", () => {
+  test("spawns the child detached so a terminal SIGINT to evolving's group does not reach it", () => {
+    const calls: Array<{
+      command: string;
+      args: readonly string[];
+      options: Record<string, unknown>;
+    }> = [];
+    const fakeSpawn = ((command: string, args: readonly string[], options: object) => {
+      calls.push({ command, args, options: options as Record<string, unknown> });
+      return {} as ChildProcess;
+    }) as unknown as typeof spawn;
+
+    const spawnFn = makeDefaultSpawn(fakeSpawn);
+    const ac = new AbortController();
+    spawnFn("claude", ["-p"], { cwd: "/tmp/x", signal: ac.signal });
+
+    expect(calls).toHaveLength(1);
+    // The whole point of Option A: a new process group, so the terminal's
+    // Ctrl+C (delivered to evolving's foreground group) never reaches the agent.
+    expect(calls[0]?.options.detached).toBe(true);
+    // cwd and the abort signal must still be forwarded so teardown works.
+    expect(calls[0]?.options.cwd).toBe("/tmp/x");
+    expect(calls[0]?.options.signal).toBe(ac.signal);
+  });
+});
