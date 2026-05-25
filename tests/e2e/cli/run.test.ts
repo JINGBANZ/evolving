@@ -649,6 +649,60 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)(
       });
     });
 
+    test("baseline carry-forward: across two idle cycles the test command runs only once (preflight), not per cycle", async () => {
+      // Without carry-forward, the preflight + each cycle's baseline phase
+      // would all re-run the identical suite against the identical tree:
+      // 1 preflight + 2 baselines = 3 executions for two idle cycles. With
+      // carry-forward, the preflight seeds cycle 1's baseline and cycle 1's
+      // capture seeds cycle 2's — neither idle cycle (same commit, no
+      // reinstall) re-runs the suite, so the command executes exactly once.
+      //
+      // We count executions by having the test command append a byte to a
+      // counter file under $TMPDIR (= the per-run sandboxTmp, which is
+      // writable, reused across cycles, and lives OUTSIDE the worktree so it
+      // never dirties `git status`).
+      await withInitedRepo(
+        async ({ cwd, paths }) => {
+          const { io } = captureIO();
+          // Two idle cycles: maxCyclesWithoutProgress defaults high enough,
+          // so cap the loop at exactly 2 via the safety knob.
+          const cfgPath = join(cwd, ".evolving/config.json");
+          const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
+          cfg.safety.maxCyclesWithoutProgress = 2;
+          writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
+          runSync(cwd, "git", ["add", ".evolving/config.json"]);
+          runSync(cwd, "git", ["commit", "-q", "-m", "cap loop at 2"]);
+
+          const r = await runCommand(
+            { cwd },
+            {
+              print: io.print,
+              runtimeFactory: fakeIdleRuntime,
+              installSignalHandlers: noopSignals,
+            },
+          );
+
+          // Two idle cycles tripped maxCyclesWithoutProgress=2.
+          expect(r.kind).toBe("stopped");
+          if (r.kind === "stopped") expect(r.cyclesRan).toBe(2);
+
+          // The counter file lives under the run's sandboxTmp. The command
+          // appended exactly one line — proof the suite ran once (preflight)
+          // and both idle cycles reused the carried baseline.
+          const counterPath = join(paths.sandboxTmpDir, "runcount");
+          const runs = readFileSync(counterPath, "utf8").trim().split("\n").length;
+          expect(runs).toBe(1);
+        },
+        // $TMPDIR is the sandbox-private tmp dir; appending there is allowed
+        // and survives across cycles. Emit the pass/coverage markers the
+        // parser expects so the suite is "green".
+        {
+          testCommand:
+            'sh -c \'echo x >> "$TMPDIR/runcount"; echo "5 pass"; echo "All files | 95 |"\'',
+        },
+      );
+    });
+
     test("makeProcessSignalHandler runs cleanup, arms the grace-period fallback, then exits 130 — even when cleanup throws", async () => {
       // The closure body of the production signal handler:
       //   1. await handlers.onSignal(signal)

@@ -35,6 +35,9 @@ import { isCleanWorkingTree, verifyOnBranch } from "../git/branch.js";
 import { getCurrentCommitHash, resetToCommit } from "../git/checkpoint.js";
 import { runGit } from "../git/run-git.js";
 import { scrubBareRepoPlants } from "../git/worktree.js";
+import { runBuiltinLoc } from "../orchestrator/builtin-metrics.js";
+import type { CarriedBaseline } from "../orchestrator/carried-baseline.js";
+import { runMetrics } from "../orchestrator/metrics-runner.js";
 import { runCycle } from "../orchestrator/run-cycle.js";
 import { loadConfig } from "../persistence/config-loader.js";
 import { loadHistory } from "../persistence/load-history.js";
@@ -371,6 +374,30 @@ export async function runCommand(
     };
   }
 
+  // Seed cycle 1's baseline from the preflight so it doesn't re-run the
+  // identical suite against the identical tree. The preflight only ran tests;
+  // compute metrics + LOC once here (cycleNumber 1, matching cycle 1's own
+  // sampling decision) to assemble a full bundle. If cycle 1 reinstalls, its
+  // guard re-measures and this seed is simply ignored.
+  let carriedBaseline: CarriedBaseline | undefined;
+  {
+    const seedCommit = await getCurrentCommitHash(cycleCwd);
+    const seedMetrics = await runMetrics({
+      cwd: cycleCwd,
+      cycleNumber: 1,
+      metrics: config.metrics,
+      sandbox,
+      signal: runAbort.signal,
+    });
+    const seedLoc = await runBuiltinLoc({ cwd: cycleCwd });
+    carriedBaseline = {
+      commit: seedCommit,
+      tests: preflight.result,
+      metrics: seedMetrics,
+      loc: seedLoc.value,
+    };
+  }
+
   // Loop.
   let cyclesRan = 0;
   let consecutiveNonKeep = 0;
@@ -408,6 +435,10 @@ export async function runCommand(
         lastInstallStamp: layout.lastInstall,
         violationsDir: layout.violationsDir,
         signal: runAbort.signal,
+        carriedBaseline,
+        onBaselineCaptured: (next) => {
+          carriedBaseline = next;
+        },
         onMetricResult: (phase, event) => {
           // Skip the success and the skipped-by-sampling cases — both are
           // expected. Surface anything that signals a misconfigured metric so
