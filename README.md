@@ -24,7 +24,7 @@ A separate **Retrospector** runs off-pipeline over the run log and proposes edit
 Safety is part of the design, not a layer on top:
 
 - **Worktree isolation.** Each run executes in a dedicated git worktree on a throwaway branch. The agents cannot see or modify your working copy.
-- **Process sandboxing.** Every agent subprocess runs through a kernel-level sandbox (bubblewrap on Linux, `sandbox-exec` on macOS) with per-role filesystem and network policies. Orchestrator credentials are never passed into the sandbox env.
+- **Process sandboxing.** Every spawned subprocess runs through a kernel-level sandbox (bubblewrap on Linux, `sandbox-exec` on macOS) with per-role filesystem and network policies — agents and the orchestrator's own test/setup/metric commands alike, since those run agent-written code. Orchestrator credentials are never passed into the sandbox env.
 - **Schema-validated outputs.** Every agent response must satisfy a Zod schema; the runtime gets one retry, then fails the cycle as a crash.
 - **Atomic commits.** A kept cycle is exactly one commit. Discarded cycles touch no history.
 
@@ -99,12 +99,12 @@ Pick the backend at `evolving init`. To switch later, edit `.evolving/config.jso
 
 ## Safety model
 
-Two independent layers of isolation:
+The point isn't that your repo is untrusted — it's yours. It's that the Worker rewrites it every cycle, unattended, and the orchestrator runs that freshly-written code before you've reviewed it. Two independent layers confine that:
 
-1. **Worktree partition.** Every run gets its own `git worktree` on a fresh `evolving/<runId>` branch with `gc.auto = 0`. Your main worktree is never touched.
-2. **Per-role process sandbox.** Each agent subprocess runs through a kernel-level sandbox. Scout / Gatekeeper / Retrospector get read-only filesystem + denied network; Worker gets write access to the run's worktree only. The orchestrator's API keys (the contents of your `.env`) are never forwarded into the sandbox env.
+1. **Worktree partition.** Every run gets its own `git worktree` on a fresh `evolving/<runId>` branch with `gc.auto = 0`. Your main worktree is never touched, and a discarded cycle leaves no trace.
+2. **Per-role process sandbox.** Every spawned subprocess runs through a kernel-level sandbox — agents and the orchestrator's own test / setup / metric commands alike, so agent-authored code stays worktree-confined no matter which process runs it. Your `.env` is never forwarded into the sandbox env.
 
-Full details and platform-specific deny/allow rules live in [`wiki/sandbox.md`](./wiki/sandbox.md).
+Sandboxing is defense-in-depth, not a guarantee — bypasses exist. The threat model, the full deny/allow rules, and per-platform enforcement live in [`wiki/sandbox.md`](./wiki/sandbox.md).
 
 ## Documentation
 
