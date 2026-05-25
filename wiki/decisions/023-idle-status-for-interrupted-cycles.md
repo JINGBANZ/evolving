@@ -34,6 +34,8 @@ An interrupted cycle produces no commit (the Worker may not have finished). Cand
 - **Third+ SIGINT:** re-entrancy guard — swallowed silently.
 - **SIGTERM:** always hard — service managers have no "polite" gesture.
 
+**Agent child runs in its own process group.** The first-stage "let the cycle finish" behavior is only physically possible because the agent CLI is spawned **`detached`** (a new process group — see `src/agent-runtime/adapters/spawn.ts`). A terminal Ctrl+C is delivered by the OS to evolving's *entire foreground process group*; if the agent shared that group it would receive SIGINT directly and exit on the **first** Ctrl+C — and since the agent CLI traps SIGINT and exits 0 without emitting a result event, the adapter would misread that clean exit as a `runtime_error` crash rather than a graceful finish. Detaching the child means the agent is torn down only by the explicit `runAbort` signal (second SIGINT / SIGTERM), which the adapter chains to the child and which the agent CLI forwards to its own subprocesses — the same teardown path the SIGTERM hard-abort already relies on.
+
 **Log entry: reuse `idle`.**
 
 An interrupted cycle records an `IdleEntry` with a `learnings` string that identifies the phase: `"cycle interrupted by caller during worker phase; no commit produced."` This widens `idle`'s prior meaning (previously only: "Scout returned no task") without adding a new top-level status. The `learnings` string is the distinguishing signal; the Retrospector can filter on it when needed.

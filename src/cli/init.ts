@@ -161,7 +161,7 @@ type BackendInitMap = {
   };
 };
 
-const DEFAULT_TIME_BUDGET = { scout: 3, worker: 9, gatekeeper: 3 } as const;
+const DEFAULT_TIME_BUDGET = { scout: 5, worker: 9, gatekeeper: 3 } as const;
 const DEFAULT_TIMEOUT_MINUTES = 15;
 const SETUP_TIMEOUT_MS = 15 * 60_000;
 

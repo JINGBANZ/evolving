@@ -14,6 +14,16 @@
  * role-specific guidance.
  */
 
+/**
+ * Output-format directive injected into the **shared preamble** (see spec
+ * §14) by the orchestrator's `assembleSystemPrompt`, so it applies to every
+ * schema-validated role at once rather than being copied into each role's
+ * prompt file. Orchestrator-enforced, not human-evolvable DNA — which is why
+ * it lives alongside the role prompts here but is not one of them.
+ */
+export const OUTPUT_JSON_ONLY_INSTRUCTION =
+  "Respond with **only** the JSON object that validates against this schema — no prose, commentary, or Markdown code fences before or after it, not even to explain what you did. Narrating before the JSON is the most common cause of a wasted cycle.";
+
 export const SCOUT_PROMPT_DEFAULT = `# Scout
 
 You are the Scout. Your job is to assess the codebase through the lens of the project goal and pick **one** task for this cycle. The Worker that follows you will execute exactly what you propose; the Gatekeeper will judge the result against your success criterion. Choose well — fuzzy proposals produce fuzzy outcomes.

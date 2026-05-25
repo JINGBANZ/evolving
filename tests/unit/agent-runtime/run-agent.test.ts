@@ -319,6 +319,36 @@ describe("runAgent — schema validation + retry", () => {
     expect(result.kind).toBe("ok");
   });
 
+  test("extracts JSON when prose precedes a fenced block (no retry)", async () => {
+    const prosey = `The work is committed. Re-emitting as valid JSON:\n\`\`\`json\n${validScoutTaskJson}\n\`\`\``;
+    const { runtime, calls } = fakeRuntime({
+      responses: [{ output: prosey, tokensUsed: 0, durationMs: 0, status: "ok" }],
+    });
+    const result = await runScout(baseDeps(runtime), "x");
+    expect(result.kind).toBe("ok");
+    expect(calls).toHaveLength(1); // recovered without a retry
+  });
+
+  test("extracts JSON when prose precedes a bare object (no retry)", async () => {
+    const prosey = `The commit exists. Re-emitting as valid JSON. ${validScoutTaskJson}`;
+    const { runtime, calls } = fakeRuntime({
+      responses: [{ output: prosey, tokensUsed: 0, durationMs: 0, status: "ok" }],
+    });
+    const result = await runScout(baseDeps(runtime), "x");
+    expect(result.kind).toBe("ok");
+    expect(calls).toHaveLength(1);
+  });
+
+  test("prefers the last balanced object when earlier braces appear in prose", async () => {
+    const prosey = `I considered {kind: idle} but chose a task. ${validScoutTaskJson}`;
+    const { runtime } = fakeRuntime({
+      responses: [{ output: prosey, tokensUsed: 0, durationMs: 0, status: "ok" }],
+    });
+    const result = await runScout(baseDeps(runtime), "x");
+    if (result.kind !== "ok") throw new Error(`expected ok, got ${result.kind}`);
+    expect(result.output.kind).toBe("task");
+  });
+
   test("retries once with the Zod error in the follow-up input", async () => {
     const { runtime, calls } = fakeRuntime({
       responses: [
@@ -341,6 +371,22 @@ describe("runAgent — schema validation + retry", () => {
     const retryInput = calls[1]?.input ?? "";
     expect(retryInput).toContain("did not parse");
     expect(retryInput).toContain("find a task"); // original task preserved
+  });
+
+  test("reports the schema error (not 'not valid JSON') for prose-wrapped valid JSON that fails the schema", async () => {
+    const proseyBadSchema = `Re-emitting as valid JSON. ${JSON.stringify({ what: "x", why: "y" })}`;
+    const { runtime } = fakeRuntime({
+      responses: [
+        { output: proseyBadSchema, tokensUsed: 10, durationMs: 5, status: "ok" },
+        { output: proseyBadSchema, tokensUsed: 10, durationMs: 5, status: "ok" },
+      ],
+    });
+    const result = await runScout(baseDeps(runtime), "x");
+    expect(result.kind).toBe("schema-failed");
+    if (result.kind === "schema-failed") {
+      expect(result.zodError).not.toContain("not valid JSON");
+      expect(result.zodError).toContain("kind"); // the missing required field
+    }
   });
 
   test("returns kind: schema-failed when the second attempt also fails", async () => {

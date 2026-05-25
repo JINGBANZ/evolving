@@ -626,7 +626,7 @@ Sentence shape per `(phase, cause.kind)`:
 | Phase            | Budget     | Rationale                                 |
 |------------------|------------|-------------------------------------------|
 | Baseline test    | not capped | Depends on test suite — measured, not budgeted |
-| Scout            | 3 min      | Reading + reasoning + scope decision, no writing |
+| Scout            | 5 min      | Reading + reasoning + scope decision, no writing |
 | Worker           | 9 min      | Bulk of the work — writing code           |
 | Post-work test   | not capped | Same test suite as baseline               |
 | Diff classifier  | not capped | Deterministic, runs in milliseconds       |
@@ -663,7 +663,7 @@ Only one evolving process can run **per run** at a time. Different runs can run 
 **First SIGINT (graceful):**
 
 - Prints: `"received SIGINT — finishing current cycle then exiting (press Ctrl+C again to abort now)"`
-- Sets an `interrupted` flag. The in-flight cycle runs to completion on its own (keep / discard / idle / crash).
+- Sets an `interrupted` flag. The in-flight cycle runs to completion on its own (keep / discard / idle / crash). This is only possible because the agent CLI is spawned in its own process group (`detached`), so the terminal's SIGINT — delivered by the OS to evolving's whole foreground group — does not reach the agent directly; see [ADR 023](./decisions/023-idle-status-for-interrupted-cycles.md).
 - The loop boundary check exits naturally after the cycle finishes.
 - The worktree is **not** reset — the cycle completed legitimately.
 - The lock is released in the natural `finally` path.
@@ -706,7 +706,7 @@ Only one evolving process can run **per run** at a time. Different runs can run 
     "backend": "claude-cli",
     "timeoutMinutes": 15,
     "timeBudget": {
-      "scout": 3,
+      "scout": 5,
       "worker": 9,
       "gatekeeper": 3
     },
@@ -924,7 +924,7 @@ The orchestrator prepends a shared preamble to every agent's system prompt at ru
 - **Project goal.** From `.evolving/config.json`. Every agent needs this for framing — Scout to pick the task, Worker to resolve ambiguity in the task, Gatekeeper to weigh "worth it for this project."
 - **Cycle orientation.** Current cycle number; relevant history summary per agent (Scout gets the full summarization from §8, Gatekeeper gets the current cycle's baseline + post-work test results, etc.).
 - **Autonomy framing.** "You are operating inside evolving's cycle loop. The orchestrator runs you, validates your output against a schema, and moves on. You are fully autonomous; no human will answer questions during your turn."
-- **Output schema.** The JSON Schema exported from the role's Zod schema (see §1). Agents follow schemas better when given the grammar directly than when given prose.
+- **Output schema.** The JSON Schema exported from the role's Zod schema (see §1). Agents follow schemas better when given the grammar directly than when given prose. The preamble also instructs the agent to respond with **only** the JSON object — no prose, commentary, or code fences around it — since narrating before the JSON is a common cause of wasted cycles. This applies to every schema-validated role, so it lives here once rather than in each role's prompt file.
 
 The per-agent subsections below describe only what each prompt *file* must contain — role-specific rules that don't belong in the shared preamble. The Retrospector reads the prompt files, not the preamble; the shared preamble is orchestrator-enforced behavior, not human-evolvable DNA.
 

@@ -83,7 +83,7 @@ Four mechanisms can terminate a phase:
 
 - **Per-phase wall-clock budget** — `runtime.timeBudget.<phase>` from config (see [specification.md §7](./specification.md#7-time-budget-allocation-defaults)). The runtime owns this — a `setTimeout` aborts the `AbortController` passed to `spawn`, the child is torn down, and the runtime returns `status: "timeout"`. The orchestrator translates that into a `crash` cycle with `phase: <name>` and `crashReason: timed_out`.
 - **Event-stream stall detection** — the adapter tracks the timestamp of the most recent non-empty stdout line (parsed or not) and aborts when the gap exceeds an inactivity threshold (120s, defined as `STALL_TIMEOUT_MS` in [`src/agent-runtime/adapters/claude-cli.ts`](../src/agent-runtime/adapters/claude-cli.ts); no config knob exposed). Distinct from the wall-clock budget: stall fires when the agent stops emitting *any* output (a hung inference, a stuck tool call, a gateway-side hang); wall-clock fires when the budget elapses regardless of activity. Treating unparsed lines as proof of life prevents false stalls during pure tool-use loops, whose `tool_use` / `tool_result` JSON the parser drops from the typed event stream. Returns `status: "stalled"`, surfaced as `crashReason: stalled`. A constructor-time `stallTimeoutMs` override exists for tests only.
-- **Caller-supplied `AgentRunOptions.signal`** — the adapter chains this into its race-guarded `AbortController` alongside the per-phase timer. When the signal fires (e.g., second SIGINT hard-abort from the CLI — see [specification.md §9](./specification.md#9-concurrency--locking)), the child is torn down and the adapter returns `status: "aborted"`. Pre-aborted signals short-circuit before spawning. Distinct from `timeout` / `stalled`, which are owned by the adapter's internal timers.
+- **Caller-supplied `AgentRunOptions.signal`** — the adapter chains this into its race-guarded `AbortController` alongside the per-phase timer. When the signal fires (e.g., second SIGINT hard-abort from the CLI — see [specification.md §9](./specification.md#9-concurrency--locking)), the child is torn down and the adapter returns `status: "aborted"`. Pre-aborted signals short-circuit before spawning. Distinct from `timeout` / `stalled`, which are owned by the adapter's internal timers. The agent child is spawned **`detached`** (its own process group, via `src/agent-runtime/adapters/spawn.ts`) so a terminal Ctrl+C does not reach it directly — only this explicit abort signal tears it down, which is what makes the CLI's two-stage first-SIGINT "let the cycle finish" path work ([ADR 023](./decisions/023-idle-status-for-interrupted-cycles.md)).
 - **Cumulative token cap** — `safety.maxTokensPerCycle`. Evaluated after each phase returns. If the running total exceeds the cap, the cycle resolves as `crash` with `crashReason: token_budget_exhausted`.
 - **Whole-cycle timeout** — `runtime.timeoutMinutes`. The outer cap; kills anything still running when the cycle exceeds it.
 
@@ -117,7 +117,7 @@ Each phase calls `generateText({ model, system, prompt, tools, stopWhen, abortSi
   "model": "deepseek/deepseek-v4",          // <provider>/<model>; provider must be wired
   "maxSteps": 50,                            // optional; default 50
   "timeoutMinutes": 15,
-  "timeBudget": { "scout": 3, "worker": 9, "gatekeeper": 3 }
+  "timeBudget": { "scout": 5, "worker": 9, "gatekeeper": 3 }
 }
 ```
 
@@ -191,7 +191,7 @@ Other event types (`thread.started`, `turn.started`, `item.started` for text-sty
 - Exit `0` → `status: "ok"`, `output: <final agent_message text>`.
 - Non-zero exit → `status: "error"`, `output: codex exec exited <code>: <error events; or "no error event"> [stderr: <last 3 lines>]`.
 - Timeout (`AbortController` fires) → `status: "timeout"`.
-- Caller-supplied `AgentRunOptions.signal` fired → `status: "aborted"` (chain into the adapter's internal controller; pre-aborted signals short-circuit before spawn).
+- Caller-supplied `AgentRunOptions.signal` fired → `status: "aborted"` (chain into the adapter's internal controller; pre-aborted signals short-circuit before spawn). Like claude-cli, the codex child is spawned `detached` via the shared `defaultSpawn` seam, so a terminal Ctrl+C doesn't reach it directly and the two-stage first-SIGINT path applies here too — see the [claude-cli signal tripwire](#backend-claude-cli) above and [ADR 023](./decisions/023-idle-status-for-interrupted-cycles.md).
 - Synchronous spawn throw or child `'error'` event → `status: "error"`.
 
 ### Authentication
