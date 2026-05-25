@@ -32,7 +32,8 @@ import {
   statSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { GitError, runGit } from "./run-git.js";
+import { assertGitError } from "./assert-git-error.js";
+import { runGit } from "./run-git.js";
 
 export class BareRepoPlantError extends Error {
   constructor(
@@ -164,7 +165,7 @@ export async function removeWorktree(opts: { repoRoot: string; runId: string }):
   try {
     await runGit(repoRoot, ["worktree", "remove", "--force", worktreeRoot]);
   } catch (err) {
-    if (!(err instanceof GitError)) throw err;
+    assertGitError(err);
     // git's "is not a working tree" / "does not exist" failures are
     // expected when the worktree is already gone.
   }
@@ -173,7 +174,7 @@ export async function removeWorktree(opts: { repoRoot: string; runId: string }):
   try {
     await runGit(repoRoot, ["branch", "-D", `evolving/${runId}`]);
   } catch (err) {
-    if (!(err instanceof GitError)) throw err;
+    assertGitError(err);
   }
 
   // 3. Defense in depth: if step 1 left files behind (e.g. the directory

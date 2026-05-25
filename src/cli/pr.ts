@@ -60,6 +60,7 @@ import {
 import { runPrWriter } from "../agent-runtime/run-agent.js";
 import { type AgentRuntime, runtimeFromConfig } from "../agent-runtime/runtime.js";
 import type { AgentActivityEvent, AgentRole } from "../agent-runtime/types.js";
+import { assertGitError } from "../git/assert-git-error.js";
 import { runGit as defaultRunGit, GitError } from "../git/run-git.js";
 import { loadConfig } from "../persistence/config-loader.js";
 import { loadHistory } from "../persistence/load-history.js";
@@ -319,7 +320,7 @@ export async function prCommand(opts: PrCommandOptions, io: PrCommandIO): Promis
     try {
       diffStat = await runGit(layout.worktreeRoot, ["diff", "--stat", `${base}..${layout.branch}`]);
     } catch (err) {
-      if (!(err instanceof GitError)) throw err;
+      assertGitError(err);
     }
 
     // Load history and build the keep-entry map. Rebase rewrote the commit
@@ -675,7 +676,7 @@ async function rebaseWithConflictResolution(opts: RebaseLoopOpts): Promise<Rebas
         await opts.runGit(opts.worktreeRoot, args);
         return { kind: "ok" };
       } catch (err) {
-        if (!(err instanceof GitError)) throw err;
+        assertGitError(err);
         lastGitErr = err;
       }
       firstAttempt = false;
