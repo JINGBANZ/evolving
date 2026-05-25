@@ -49,6 +49,7 @@ import { createSandboxManager, type SandboxManager } from "../sandbox/manager.js
 import { buildSandboxProfile } from "../sandbox/profile.js";
 import type { Config } from "../schema/config.js";
 import type { TestResult } from "../schema/test-result.js";
+import { errnoCode } from "../util/errno-code.js";
 import { runBaselinePreflight } from "./baseline-preflight.js";
 
 export interface RunCommandOptions {
@@ -613,7 +614,7 @@ async function loadRolePrompts(promptsDir: string): Promise<Record<AgentRole, st
     try {
       result[role] = await readFile(join(promptsDir, filename), "utf8");
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      if (errnoCode(err) !== "ENOENT") throw err;
       // Missing file → fall back to the bundled default. `evolving init`
       // scaffolds these on first run; this fallback covers a half-init'd
       // setup or a deleted file.

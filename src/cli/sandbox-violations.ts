@@ -18,6 +18,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { resolveRunPaths } from "../persistence/run-paths.js";
 import { type RunRecord, resolveRun } from "../persistence/run-registry.js";
+import { errnoCode } from "../util/errno-code.js";
 
 export interface SandboxViolationsOptions {
   cwd: string;
@@ -85,7 +86,7 @@ async function loadViolations(
   try {
     entries = await readdir(violationsDir);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+    if (errnoCode(err) === "ENOENT") {
       return { records: [], malformedSkipped: 0 };
     }
     throw err;

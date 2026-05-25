@@ -66,6 +66,7 @@ import { loadHistory } from "../persistence/load-history.js";
 import { resolveRunPaths } from "../persistence/run-paths.js";
 import { type RunRecord, resolveRun } from "../persistence/run-registry.js";
 import type { KeepEntry } from "../schema/log-entry.js";
+import { errnoCode } from "../util/errno-code.js";
 import { defaultInstallSignalHandlers, formatActivityLine, type SignalHandlers } from "./run.js";
 
 /**
@@ -779,7 +780,7 @@ async function findResidualMarkers(
     } catch (err) {
       // The agent may have deleted the file as part of resolving the conflict
       // (e.g. accepted upstream's removal). Missing file → no markers to flag.
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
+      if (errnoCode(err) === "ENOENT") continue;
       throw err;
     }
     if (hasConflictMarker(content)) bad.push(file);
@@ -950,7 +951,7 @@ async function loadRolePrompts(promptsDir: string): Promise<Record<AgentRole, st
     try {
       result[role] = await readFile(join(promptsDir, filename), "utf8");
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      if (errnoCode(err) !== "ENOENT") throw err;
       if (role === "pr-writer") {
         result[role] = PR_WRITER_PROMPT_DEFAULT;
       } else {
@@ -970,7 +971,7 @@ async function loadConflictResolverPrompt(promptsDir: string): Promise<string> {
   try {
     return await readFile(join(promptsDir, "conflict-resolver.md"), "utf8");
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    if (errnoCode(err) !== "ENOENT") throw err;
     return CONFLICT_RESOLVER_PROMPT_DEFAULT;
   }
 }

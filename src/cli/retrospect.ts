@@ -23,6 +23,7 @@ import { loadHistory } from "../persistence/load-history.js";
 import { resolveRunPaths } from "../persistence/run-paths.js";
 import { type RunRecord, resolveRun } from "../persistence/run-registry.js";
 import type { CycleEntry } from "../schema/log-entry.js";
+import { errnoCode } from "../util/errno-code.js";
 import { type RetrospectiveMeta, renderRetrospective } from "./render-retrospective.js";
 import { formatActivityLine } from "./run.js";
 
@@ -222,7 +223,7 @@ async function readPromptFile(path: string, fallback = ""): Promise<string> {
   try {
     return await readFile(path, "utf8");
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return fallback;
+    if (errnoCode(err) === "ENOENT") return fallback;
     throw err;
   }
 }
