@@ -19,6 +19,7 @@ import type {
 import type { AgentRole } from "../../../src/agent-runtime/types.js";
 import { getCurrentCommitHash } from "../../../src/git/checkpoint.js";
 import { addWorktree } from "../../../src/git/worktree.js";
+import type { CarriedBaseline } from "../../../src/orchestrator/carried-baseline.js";
 import { runCycle } from "../../../src/orchestrator/run-cycle.js";
 import type {
   SandboxedSpawnOpts,
@@ -1898,6 +1899,120 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCycle — carriedBaseline reuse", 
       const result = await runCycle({ ...baseDeps(cwd, runtime), carriedBaseline: carried });
       // Stale commit → the live suite runs; the default test script reports 5.
       expect(result.tests?.baseline?.passed).toBe(5);
+    });
+  });
+});
+
+describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCycle — onBaselineCaptured", () => {
+  test("forwards post-work measurement on a keep", async () => {
+    await withCycleRepo({}, async (cwd) => {
+      // Keep-path runtime: Worker commits, Gatekeeper keeps.
+      const runtime: AgentRuntime = {
+        async run(opts: AgentRunOptions) {
+          const role = rolePromptForTool(opts);
+          if (role === "scout") {
+            return {
+              output: JSON.stringify(validScout()),
+              tokensUsed: 100,
+              durationMs: 50,
+              status: "ok",
+            };
+          }
+          if (role === "worker") {
+            writeFileSync(join(cwd, "feat.ts"), "export const x = 1;\n");
+            runSync(cwd, "git", ["add", "feat.ts"]);
+            runSync(cwd, "git", ["commit", "-q", "-m", "feat: add x"]);
+            return {
+              output: JSON.stringify(validWorker),
+              tokensUsed: 200,
+              durationMs: 50,
+              status: "ok",
+            };
+          }
+          if (role === "gatekeeper") {
+            return {
+              output: JSON.stringify(validKeepGate),
+              tokensUsed: 80,
+              durationMs: 50,
+              status: "ok",
+            };
+          }
+          throw new Error(`unexpected role ${role}`);
+        },
+      };
+      let captured: CarriedBaseline | undefined;
+      const result = await runCycle({
+        ...baseDeps(cwd, runtime),
+        onBaselineCaptured: (n) => {
+          captured = n;
+        },
+      });
+      expect(result.status).toBe("keep");
+      const finalCommit = await getCurrentCommitHash(cwd);
+      expect(captured?.commit).toBe(finalCommit);
+    });
+  });
+
+  test("forwards baseline (checkpoint) on a discard", async () => {
+    await withCycleRepo({}, async (cwd) => {
+      const runtime: AgentRuntime = {
+        async run(opts: AgentRunOptions) {
+          const role = rolePromptForTool(opts);
+          if (role === "scout") {
+            return {
+              output: JSON.stringify(validScout()),
+              tokensUsed: 100,
+              durationMs: 50,
+              status: "ok",
+            };
+          }
+          if (role === "worker") {
+            writeFileSync(join(cwd, "feat.ts"), "export const x = 1;\n");
+            runSync(cwd, "git", ["add", "feat.ts"]);
+            runSync(cwd, "git", ["commit", "-q", "-m", "feat: add x"]);
+            return {
+              output: JSON.stringify(validWorker),
+              tokensUsed: 200,
+              durationMs: 50,
+              status: "ok",
+            };
+          }
+          if (role === "gatekeeper") {
+            return {
+              output: JSON.stringify(validDiscardGate),
+              tokensUsed: 80,
+              durationMs: 50,
+              status: "ok",
+            };
+          }
+          throw new Error(`unexpected role ${role}`);
+        },
+      };
+      const checkpoint = await getCurrentCommitHash(cwd);
+      let captured: CarriedBaseline | undefined;
+      const result = await runCycle({
+        ...baseDeps(cwd, runtime),
+        onBaselineCaptured: (n) => {
+          captured = n;
+        },
+      });
+      expect(result.status).toBe("discard");
+      expect(captured?.commit).toBe(checkpoint);
+    });
+  });
+
+  test("forwards baseline on a scout idle", async () => {
+    await withCycleRepo({}, async (cwd) => {
+      const { runtime } = fakeRuntime([ok("scout", idleScout)]);
+      const checkpoint = await getCurrentCommitHash(cwd);
+      let captured: CarriedBaseline | undefined;
+      await runCycle({
+        ...baseDeps(cwd, runtime),
+        onBaselineCaptured: (n) => {
+          captured = n;
+        },
+      });
+      expect(captured?.commit).toBe(checkpoint);
     });
   });
 });

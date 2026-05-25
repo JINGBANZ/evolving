@@ -282,6 +282,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
   let baselineSnap: TestSnapshot | undefined;
   let postWorkSnap: TestSnapshot | undefined;
   let reinstalledThisCycle = false;
+  let nextCarry: CarriedBaseline | undefined;
   // One sandbox per cycle — shared by `runTests` (baseline + post-work) and
   // by the Worker's `runCommand` via `baseRunDeps`. ASRT initializes lazily
   // on first `spawn`, so constructing it up-front is free.
@@ -432,6 +433,17 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     const baselineLocValue = reusable
       ? reusable.loc
       : (await runBuiltinLoc({ cwd: deps.cwd })).value;
+
+    // Default forward: this cycle's baseline describes the checkpoint tree,
+    // which survives every non-keep outcome (discard / idle / crash-after-
+    // baseline). The keep path overrides this below.
+    const { aborted: _baselineAborted, ...baselineTestResult } = baseline;
+    nextCarry = {
+      commit: checkpoint,
+      tests: baselineTestResult,
+      metrics: baselineMetrics,
+      loc: baselineLocValue,
+    };
 
     // ----- Scout -------------------------------------------------------
     phase = "scout";
@@ -723,6 +735,13 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     if (gateResult.output.status === "keep") {
       await scrubIfWorktree(deps);
       const finalCommit = await getCurrentCommitHash(deps.cwd);
+      const { aborted: _postAborted, ...postWorkTestResult } = postWork;
+      nextCarry = {
+        commit: finalCommit,
+        tests: postWorkTestResult,
+        metrics: postWorkMetrics,
+        loc: postWorkLoc.value,
+      };
       return keepEntryOf(deps, {
         startedAt,
         tokenTotals,
@@ -781,6 +800,12 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       postWorkSnap,
       finalizeViolations(),
     );
+  } finally {
+    // Fired on every return path — including the catch that builds a crash
+    // entry, so crash-after-baseline forwards the baseline for free. When no
+    // successful baseline was captured (crash before/at baseline, pre-abort),
+    // nextCarry is undefined and nothing is forwarded.
+    if (nextCarry) deps.onBaselineCaptured?.(nextCarry);
   }
 }
 
