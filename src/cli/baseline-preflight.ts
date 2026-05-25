@@ -18,6 +18,7 @@
 
 import { runTests } from "../orchestrator/test-runner.js";
 import type { SandboxManager } from "../sandbox/manager.js";
+import type { TestResult } from "../schema/test-result.js";
 
 export interface BaselinePreflightOptions {
   cwd: string;
@@ -35,7 +36,13 @@ export interface BaselinePreflightOptions {
 }
 
 export type BaselinePreflightResult =
-  | { ok: true; passed: number; failed: number; coverage: number }
+  | {
+      ok: true;
+      passed: number;
+      failed: number;
+      coverage: number;
+      result: TestResult;
+    }
   | { ok: false; aborted: true }
   | {
       ok: false;
@@ -65,11 +72,13 @@ export async function runBaselinePreflight(
     return { ok: false, aborted: true };
   }
   if (result.success) {
+    const { aborted: _aborted, ...testResult } = result;
     return {
       ok: true,
       passed: result.passed,
       failed: result.failed,
       coverage: result.coverage,
+      result: testResult,
     };
   }
   return {

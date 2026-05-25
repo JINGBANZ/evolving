@@ -42,6 +42,25 @@ describe("runBaselinePreflight", () => {
     }
   });
 
+  test("ok result exposes the full TestResult", async () => {
+    const sandbox = makeSandbox({
+      exitCode: 0,
+      stdout: "12 pass\n0 fail\nAll files | 99 |\n",
+    });
+    const r = await runBaselinePreflight({
+      cwd: "/work",
+      command: "bun test",
+      sandbox,
+    });
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.result).toBeDefined();
+      expect(r.result.success).toBe(true);
+      expect(typeof r.result.skipped).toBe("number");
+      expect(typeof r.result.raw).toBe("string");
+    }
+  });
+
   test("ok=false carries counts + a summary slice when the test command exits non-zero", async () => {
     const sandbox = makeSandbox({
       exitCode: 1,
