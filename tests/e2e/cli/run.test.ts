@@ -658,11 +658,15 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)(
       // reinstall) re-runs the suite, so the command executes exactly once.
       //
       // We count executions by having the test command append a byte to a
-      // counter file under $TMPDIR (= the per-run sandboxTmp, which is
-      // writable, reused across cycles, and lives OUTSIDE the worktree so it
-      // never dirties `git status`).
+      // counter file in the worktree root (the command's cwd is the run's
+      // worktree). The worktree is bind-mounted at the same absolute path
+      // inside and outside the sandbox on every platform (macOS sandbox-exec
+      // and Linux bwrap alike), so the host can read back what the sandboxed
+      // command wrote — unlike $TMPDIR, which bwrap remaps. The untracked
+      // counter file is harmless: idle cycles run no Worker, and the per-cycle
+      // `git reset --hard` preserves untracked files.
       await withInitedRepo(
-        async ({ cwd, paths }) => {
+        async ({ cwd, worktreeRoot }) => {
           const { io } = captureIO();
           // Two idle cycles: maxCyclesWithoutProgress defaults high enough,
           // so cap the loop at exactly 2 via the safety knob.
@@ -686,19 +690,18 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)(
           expect(r.kind).toBe("stopped");
           if (r.kind === "stopped") expect(r.cyclesRan).toBe(2);
 
-          // The counter file lives under the run's sandboxTmp. The command
-          // appended exactly one line — proof the suite ran once (preflight)
-          // and both idle cycles reused the carried baseline.
-          const counterPath = join(paths.sandboxTmpDir, "runcount");
+          // The command appended exactly one line — proof the suite ran once
+          // (preflight) and both idle cycles reused the carried baseline.
+          const counterPath = join(worktreeRoot, "runcount");
           const runs = readFileSync(counterPath, "utf8").trim().split("\n").filter(Boolean).length;
           expect(runs).toBe(1);
         },
-        // $TMPDIR is the sandbox-private tmp dir; appending there is allowed
-        // and survives across cycles. Emit the pass/coverage markers the
-        // parser expects so the suite is "green".
+        // The command runs with cwd = worktree root (writable in the sandbox),
+        // so `runcount` lands at <worktreeRoot>/runcount on every platform.
+        // Emit the pass/coverage markers the parser expects so the suite is
+        // "green".
         {
-          testCommand:
-            'sh -c \'echo x >> "$TMPDIR/runcount"; echo "5 pass"; echo "All files | 95 |"\'',
+          testCommand: 'sh -c \'echo x >> runcount; echo "5 pass"; echo "All files | 95 |"\'',
         },
       );
     });
