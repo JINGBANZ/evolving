@@ -690,7 +690,7 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)(
           // appended exactly one line — proof the suite ran once (preflight)
           // and both idle cycles reused the carried baseline.
           const counterPath = join(paths.sandboxTmpDir, "runcount");
-          const runs = readFileSync(counterPath, "utf8").trim().split("\n").length;
+          const runs = readFileSync(counterPath, "utf8").trim().split("\n").filter(Boolean).length;
           expect(runs).toBe(1);
         },
         // $TMPDIR is the sandbox-private tmp dir; appending there is allowed
