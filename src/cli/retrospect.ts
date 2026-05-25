@@ -24,6 +24,7 @@ import { resolveRunPaths } from "../persistence/run-paths.js";
 import { type RunRecord, resolveRun } from "../persistence/run-registry.js";
 import type { CycleEntry } from "../schema/log-entry.js";
 import { errnoCode } from "../util/errno-code.js";
+import { errorMessage } from "../util/error-message.js";
 import { type RetrospectiveMeta, renderRetrospective } from "./render-retrospective.js";
 import { formatActivityLine } from "./run.js";
 
@@ -110,7 +111,7 @@ export async function retrospectCommand(
   try {
     config = await loadConfig(join(opts.cwd, ".evolving/config.json"));
   } catch (err) {
-    const reason = (err as Error).message;
+    const reason = errorMessage(err);
     io.print(`retrospect aborted: ${reason}`);
     return { kind: "config-error", reason };
   }

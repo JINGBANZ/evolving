@@ -46,6 +46,7 @@ import {
   workerOutputJsonSchema,
 } from "../schema/agent-output.js";
 import type { Config } from "../schema/config.js";
+import { errorMessage } from "../util/error-message.js";
 import { OUTPUT_JSON_ONLY_INSTRUCTION } from "./default-prompts.js";
 import type { AgentRuntime, AgentResult as RuntimeResult } from "./runtime.js";
 import type { AgentActivityEvent, AgentRole } from "./types.js";
@@ -428,7 +429,7 @@ function tryParseCandidate<T>(candidate: string, schema: z.ZodType<T>): Candidat
     return {
       ok: false,
       kind: "parse",
-      error: `output was not valid JSON: ${(err as Error).message}`,
+      error: `output was not valid JSON: ${errorMessage(err)}`,
     };
   }
   const parsed = schema.safeParse(json);

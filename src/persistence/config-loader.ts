@@ -18,6 +18,7 @@ import { readFile } from "node:fs/promises";
 import type { ZodError } from "zod";
 import { type Config, config } from "../schema/config.js";
 import { errnoCode } from "../util/errno-code.js";
+import { errorMessage } from "../util/error-message.js";
 
 export class ConfigError extends Error {
   constructor(
@@ -40,14 +41,14 @@ export async function loadConfig(path: string): Promise<Config> {
         path,
       );
     }
-    throw new ConfigError(`could not read config at ${path}: ${(err as Error).message}`, path);
+    throw new ConfigError(`could not read config at ${path}: ${errorMessage(err)}`, path);
   }
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch (err) {
-    throw new ConfigError(`config at ${path} is not valid JSON: ${(err as Error).message}`, path);
+    throw new ConfigError(`config at ${path} is not valid JSON: ${errorMessage(err)}`, path);
   }
 
   const result = config.safeParse(parsed);

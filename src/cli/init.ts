@@ -44,6 +44,7 @@ import { type PreflightDeps, sandboxPreflight } from "../sandbox/preflight.js";
 import { buildSandboxProfile } from "../sandbox/profile.js";
 import { BACKEND_NAMES, type BackendName, type Config } from "../schema/config.js";
 import { errnoCode } from "../util/errno-code.js";
+import { errorMessage } from "../util/error-message.js";
 import { detectSetup, type Setup } from "./setup-detect.js";
 
 /**
@@ -350,8 +351,8 @@ export async function initCommand(
     // `git config --get` exits 1 when the key is unset — that's the common
     // case (ref-files backend) and means we proceed.
     if (!(err instanceof GitError && err.exitCode === 1)) {
-      io.print(`init aborted: ${(err as Error).message}`);
-      return { kind: "git-error", reason: (err as Error).message };
+      io.print(`init aborted: ${errorMessage(err)}`);
+      return { kind: "git-error", reason: errorMessage(err) };
     }
   }
   if (refStorage === "reftable") {
@@ -395,14 +396,14 @@ export async function initCommand(
           break;
         } catch (err2) {
           if (errnoCode(err2) !== "EEXIST") {
-            io.print(`init aborted: ${(err2 as Error).message}`);
-            return { kind: "git-error", reason: (err2 as Error).message };
+            io.print(`init aborted: ${errorMessage(err2)}`);
+            return { kind: "git-error", reason: errorMessage(err2) };
           }
           // EEXIST — fall through to next attempt.
         }
       } else if (code !== "EEXIST") {
-        io.print(`init aborted: ${(err as Error).message}`);
-        return { kind: "git-error", reason: (err as Error).message };
+        io.print(`init aborted: ${errorMessage(err)}`);
+        return { kind: "git-error", reason: errorMessage(err) };
       }
       paths = null;
     }
@@ -428,7 +429,7 @@ export async function initCommand(
     });
   } catch (err) {
     await runRollback(rollback);
-    const reason = (err as Error).message;
+    const reason = errorMessage(err);
     io.print(`init aborted: ${reason}`);
     return { kind: "git-error", reason };
   }
@@ -446,7 +447,7 @@ export async function initCommand(
     worktreeRoot = r.worktreeRoot;
   } catch (err) {
     await runRollback(rollback);
-    const reason = (err as Error).message;
+    const reason = errorMessage(err);
     io.print(`init aborted: ${reason}`);
     return { kind: "git-error", reason };
   }
@@ -501,7 +502,7 @@ export async function initCommand(
       }
       io.print("setup complete");
     } catch (err) {
-      const reason = (err as Error).message;
+      const reason = errorMessage(err);
       io.print(`init aborted: setup command failed: ${reason}`);
       await runRollback(rollback);
       return { kind: "setup-failed", reason };
@@ -526,7 +527,7 @@ export async function initCommand(
     try {
       answers = await collectAnswers(prompts);
     } catch (err) {
-      const reason = (err as Error).message;
+      const reason = errorMessage(err);
       io.print(`init aborted: ${reason}`);
       await runRollback(rollback);
       return { kind: "input-error", reason };
@@ -562,7 +563,7 @@ export async function initCommand(
     const didCommit = await commitScaffold(opts.cwd, result.promptsDir);
     if (didCommit) io.print("committed scaffold");
   } catch (err) {
-    const reason = (err as Error).message;
+    const reason = errorMessage(err);
     await runRollback(rollback);
     return { kind: "git-error", reason };
   }

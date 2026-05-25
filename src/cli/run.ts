@@ -50,6 +50,7 @@ import { buildSandboxProfile } from "../sandbox/profile.js";
 import type { Config } from "../schema/config.js";
 import type { TestResult } from "../schema/test-result.js";
 import { errnoCode } from "../util/errno-code.js";
+import { errorMessage } from "../util/error-message.js";
 import { runBaselinePreflight } from "./baseline-preflight.js";
 
 export interface RunCommandOptions {
@@ -212,12 +213,12 @@ export async function runCommand(
   try {
     await scrubBareRepoPlants(layout.worktreeRoot, layout.runId);
   } catch (err) {
-    return { kind: "branch-error", reason: (err as Error).message };
+    return { kind: "branch-error", reason: errorMessage(err) };
   }
   try {
     await verifyOnBranch(cycleCwd, layout.branch);
   } catch (err) {
-    return { kind: "branch-error", reason: (err as Error).message };
+    return { kind: "branch-error", reason: errorMessage(err) };
   }
   if (!(await isCleanWorkingTree(cycleCwd))) {
     return {
@@ -231,7 +232,7 @@ export async function runCommand(
   try {
     config = await loadConfig(configPath);
   } catch (err) {
-    return { kind: "config-error", reason: (err as Error).message };
+    return { kind: "config-error", reason: errorMessage(err) };
   }
 
   // Lockfile acquisition.
@@ -535,7 +536,7 @@ export async function runCommand(
           await runGit(cycleCwd, ["reset", "--hard", "HEAD"]);
         }
       } catch (err) {
-        io.print(`reset failed: ${(err as Error).message}`);
+        io.print(`reset failed: ${errorMessage(err)}`);
       }
     }
     await releaseLock(layout.lockPath);

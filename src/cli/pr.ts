@@ -67,6 +67,7 @@ import { resolveRunPaths } from "../persistence/run-paths.js";
 import { type RunRecord, resolveRun } from "../persistence/run-registry.js";
 import type { KeepEntry } from "../schema/log-entry.js";
 import { errnoCode } from "../util/errno-code.js";
+import { errorMessage } from "../util/error-message.js";
 import { defaultInstallSignalHandlers, formatActivityLine, type SignalHandlers } from "./run.js";
 
 /**
@@ -187,7 +188,7 @@ export async function prCommand(opts: PrCommandOptions, io: PrCommandIO): Promis
   try {
     config = await loadConfig(join(opts.cwd, ".evolving/config.json"));
   } catch (err) {
-    const reason = (err as Error).message;
+    const reason = errorMessage(err);
     io.print(`pr aborted: ${reason}`);
     return { kind: "config-error", reason };
   }
