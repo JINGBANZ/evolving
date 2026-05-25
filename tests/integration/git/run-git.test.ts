@@ -115,9 +115,19 @@ describe("runGit", () => {
     // exits, and the hook releases the pipes ~1s later so Node's `close` event
     // can fire (SIGTERM doesn't propagate to hooks — git's children only let
     // go when they finish). Bounded well under bun's 5s default test timeout.
+    //
+    // The hook lives OUTSIDE `.git/` (in a sibling dir, reached via
+    // `core.hooksPath`) rather than the conventional `.git/hooks/`: ASRT's
+    // macOS sandbox enforces a mandatory `**\/.git/hooks/**` write deny on
+    // every confined process, with no per-profile opt-out (unlike the
+    // `.git/config` deny). Writing `.git/hooks/pre-commit` therefore fails
+    // with EPERM whenever this suite runs as the baseline command under
+    // `evolving run` — i.e. evolving evolving itself. `core.hooksPath` keeps
+    // the hook in `sandboxTmp` (an allowed write root) while still exercising
+    // the same git-hook-keeps-the-child-alive behavior.
     await withTempGitRepo(
       async (repo) => {
-        const hooksDir = join(repo, ".git", "hooks");
+        const hooksDir = join(repo, "git-hooks");
         mkdirSync(hooksDir, { recursive: true });
         const hook = join(hooksDir, "pre-commit");
         writeFileSync(hook, "#!/bin/sh\nsleep 1\n");
@@ -126,7 +136,18 @@ describe("runGit", () => {
       async (repo) => {
         let caught: GitError | null = null;
         try {
-          await runGit(repo, ["commit", "--allow-empty", "-m", "x"], { timeoutMs: 50 });
+          await runGit(
+            repo,
+            [
+              "-c",
+              `core.hooksPath=${join(repo, "git-hooks")}`,
+              "commit",
+              "--allow-empty",
+              "-m",
+              "x",
+            ],
+            { timeoutMs: 50 },
+          );
         } catch (err) {
           caught = err as GitError;
         }
