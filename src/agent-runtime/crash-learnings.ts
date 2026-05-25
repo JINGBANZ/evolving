@@ -18,6 +18,7 @@
  */
 
 import type { CrashEntry, CrashReason } from "../schema/log-entry.js";
+import { summarize } from "../util/string-summarize.js";
 
 type CrashPhase = CrashEntry["phase"];
 
@@ -103,7 +104,7 @@ function tokenBudgetLearnings(phase: CrashPhase): string {
 }
 
 function schemaInvalidLearnings(phase: CrashPhase, zodError: string): string {
-  const summary = summarize(zodError);
+  const summary = summarize(zodError, 120);
   switch (phase) {
     case "scout":
       return `Scout produced malformed output (${summary}) — prompt may need a schema-reminder clause.`;
@@ -117,31 +118,26 @@ function schemaInvalidLearnings(phase: CrashPhase, zodError: string): string {
 function runtimeErrorLearnings(phase: CrashPhase, message: string): string {
   switch (phase) {
     case "preflight":
-      return `Cycle preflight rejected the worktree state: ${summarize(message)} — the previous cycle may have left a tampered symlink or planted git file; investigate or run \`evolving uninstall --run <random>\`.`;
+      return `Cycle preflight rejected the worktree state: ${summarize(message, 120)} — the previous cycle may have left a tampered symlink or planted git file; investigate or run \`evolving uninstall --run <random>\`.`;
     case "setup":
-      return `Setup command failed: ${summarize(message)} — the next cycle's Scout should avoid changes to package metadata until the install path is healthy.`;
+      return `Setup command failed: ${summarize(message, 120)} — the next cycle's Scout should avoid changes to package metadata until the install path is healthy.`;
     case "baseline":
     case "test":
-      return `Test runner crashed with ${summarize(message)} — the project's own test setup is broken; a human should fix before further cycles can be judged.`;
+      return `Test runner crashed with ${summarize(message, 120)} — the project's own test setup is broken; a human should fix before further cycles can be judged.`;
     case "scout":
-      return `Scout phase failed at runtime (${summarize(message)}) — likely a transient runtime/SDK issue; expect retry on next cycle.`;
+      return `Scout phase failed at runtime (${summarize(message, 120)}) — likely a transient runtime/SDK issue; expect retry on next cycle.`;
     case "worker":
       // Tool rejections never reach this branch — they surface to the agent
       // as `{ isError: true }` tool results, not runtime exceptions, so the
       // agent decides how to react. If that contract changes (a tool
       // rejection becoming a hard crash), extend `CrashCause` with a typed
       // `tool_violation` kind rather than re-introducing string sniffing.
-      return `Worker phase crashed (${summarize(message)}) — next Scout should narrow scope or try a different approach.`;
+      return `Worker phase crashed (${summarize(message, 120)}) — next Scout should narrow scope or try a different approach.`;
     case "diff-classifier":
-      return `Diff classifier failed to parse the unified diff (${summarize(message)}) — likely a novel file-type; testFilePatterns or the parser needs an update.`;
+      return `Diff classifier failed to parse the unified diff (${summarize(message, 120)}) — likely a novel file-type; testFilePatterns or the parser needs an update.`;
     case "gatekeeper":
-      return `Gatekeeper phase failed at runtime (${summarize(message)}) — likely a transient runtime/SDK issue; expect retry on next cycle.`;
+      return `Gatekeeper phase failed at runtime (${summarize(message, 120)}) — likely a transient runtime/SDK issue; expect retry on next cycle.`;
   }
-}
-
-function summarize(message: string, max = 120): string {
-  const cleaned = message.trim().replace(/\s+/g, " ");
-  return cleaned.length <= max ? cleaned : `${cleaned.slice(0, max - 1)}…`;
 }
 
 function capitalize(s: string): string {
