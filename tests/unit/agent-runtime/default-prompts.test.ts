@@ -35,6 +35,8 @@ describe("default prompts", () => {
     expect(p).toContain("Refactor auth module for cleaner structure");
     // Idle path.
     expect(p).toContain('kind: "idle"');
+    // Verification cost is part of scope (token-budget discipline, §14).
+    expect(p).toMatch(/verification cost is part of scope/i);
   });
 
   test("worker.md contains every required clause from spec §14", () => {
@@ -59,6 +61,11 @@ describe("default prompts", () => {
     expect(p).toMatch(/git status.*must be clean/i);
     // Justify test edits when adding feature code.
     expect(p).toMatch(/justify the test edits/i);
+    // Don't chase pre-existing failures outside task.where; the authoritative
+    // bar is the configured test command; breakage you caused is the exception (§14).
+    expect(p).toContain("don't chase failures you didn't cause");
+    expect(p).toMatch(/configured test command/i);
+    expect(p).toMatch(/exception is breakage you/i);
   });
 
   test("gatekeeper.md contains every required clause from spec §14", () => {
