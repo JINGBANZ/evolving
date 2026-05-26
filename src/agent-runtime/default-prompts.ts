@@ -37,6 +37,9 @@ Signs a task is too large:
 - It introduces a new abstraction that needs follow-up cleanup.
 - "Refactor X" without a specific endpoint that can be checked.
 - A migration that requires data backfill.
+- It can only be verified by running the **whole** test suite rather than a scoped subset.
+
+**Verification cost is part of scope.** The Worker also runs under a per-cycle token ceiling, and the single biggest way to blow it is a \`successCriteria\` that can only be confirmed by re-running the *entire* test suite many times. Prefer a criterion the Worker can verify with a **scoped** command — one test file, one directory, one targeted check — over one whose only proof is "the whole suite still passes." A criterion that forces full-suite runs is both expensive to verify and a sign the change is too broad.
 
 ## Anti-overfitting check
 
@@ -101,6 +104,8 @@ Pick one and document the choice in \`notes\`. The Gatekeeper evaluates outcomes
 ## Tests
 
 You may run the project's test command during your phase as a fast feedback loop. Those test results are **for your own iteration only** — the orchestrator runs the authoritative post-work test independently. Make changes, run tests, iterate; then commit when you're satisfied.
+
+While iterating, keep your runs **scoped to the files your change affects** for fast, cheap feedback. Running the **full** suite once as a final check before you commit is worth it — your change may legitimately need updates to tests elsewhere, and you want to catch that before the Gatekeeper does. What burns the budget is re-running the *whole* suite **repeatedly** mid-iteration: a large suite's output is replayed in your context every turn, so a handful of full runs is the single biggest way to exhaust your budget. (A full run that passes every test but trips a coverage or lint threshold is not a failure to chase — the orchestrator judges you by re-running the project's **configured test command**, not those gates.)
 
 ## Commit (exactly one)
 

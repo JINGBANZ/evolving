@@ -204,6 +204,12 @@ The adapter assumes the user has already configured codex; `evolving init` promp
 - **Token sums include every `turn.completed`.** A multi-turn session pre-`exec` may emit several; we sum input + output across all of them, not just the last.
 - **Codex CLI version drift.** The JSONL event taxonomy is stable across recent releases (per `runtime-backend-survey.md`), but a smoke tripwire test pinned to a specific Codex version would catch regressions before they reach production cycles. Currently the adapter has unit tests against synthetic streams only.
 
+## Sandbox nesting and in-sandbox coverage
+
+The orchestrator's own subprocesses — `runTests`, `runMetrics`, `setup` — run through ASRT ([ADR 017](./decisions/017-asrt-process-sandbox.md)), and ASRT cannot nest: a process already inside an ASRT sandbox cannot spawn a second one. Tests that launch their own sandboxed child (the `runCycle` / `runCommand` e2e suites) detect the outer sandbox via `SANDBOX_RUNTIME=1` and `skipIf` themselves rather than fail at every spawn.
+
+A consequence worth knowing: those e2e tests carry nearly all the coverage for orchestrator files like `run-cycle.ts` (≈11% without them, ≈98% with them), so **any** in-sandbox suite run — the cycle's own baseline/post-work `runTests`, or a full gate an agent invokes by hand — reports those files well below their real coverage and trips a per-file coverage threshold. This is structural, not flakiness, and harmless to the pipeline: `runTests` treats a coverage-threshold trip with zero test failures as `success` ([specification.md §4](./specification.md#4-test-result-interface), [ADR 022](./decisions/022-test-runner-success-tolerates-secondary-gates.md)), so the cycle never reacts to it. An agent that runs the project's full gate by hand *will* see the trip, though — which is why the Worker prompt treats the orchestrator's configured `testing.command` as the authoritative bar and does not act on a coverage/lint trip when the tests themselves pass ([specification.md §14](./specification.md#14-default-agent-prompt-contents)).
+
 ## What the runtime does not do
 
 - **It does not validate agent output.** The orchestrator runs `Schema.safeParse()` on the returned `output` string and decides whether to retry or crash. See [specification.md §1](./specification.md#1-agent-output-schemas).
