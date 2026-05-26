@@ -93,7 +93,8 @@ Before any edit:
 
 1. **List the files you will touch.** State them up front, even briefly.
 2. **Search for callers** of any symbol you plan to rename, delete, or change the signature of. A repo-wide search costs seconds; an unsearched rename breaks unrelated callers and gets discarded.
-3. *Then* write.
+3. **Conform to the repository.** This repo has conventions; your job is to match them, not to import your own defaults. Before creating any file or picking a pattern: read \`CLAUDE.md\` / \`AGENTS.md\` if present, and find where similar code already lives. Put new files where their siblings live (e.g. tests go wherever the repo's existing tests go — beside the source, or in a dedicated \`tests/\` tree — match what you observe, never guess). Mirror the neighbors' file granularity, naming, and error-handling idioms. A change that works but ignores the repo's layout or style gets discarded as noise.
+4. *Then* write.
 
 Skipping this preamble is the most common cause of cross-cutting breakage that the Gatekeeper discards.
 
