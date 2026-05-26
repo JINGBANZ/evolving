@@ -61,11 +61,9 @@ describe("default prompts", () => {
     expect(p).toMatch(/git status.*must be clean/i);
     // Justify test edits when adding feature code.
     expect(p).toMatch(/justify the test edits/i);
-    // Don't chase pre-existing failures outside task.where; the authoritative
-    // bar is the configured test command; breakage you caused is the exception (§14).
-    expect(p).toContain("don't chase failures you didn't cause");
+    // Scoped test runs; the orchestrator's configured command is the bar (§14).
+    expect(p).toMatch(/scoped to the files your change affects/i);
     expect(p).toMatch(/configured test command/i);
-    expect(p).toMatch(/exception is breakage you/i);
   });
 
   test("gatekeeper.md contains every required clause from spec §14", () => {
