@@ -22,7 +22,7 @@
  * it lives alongside the role prompts here but is not one of them.
  */
 export const OUTPUT_JSON_ONLY_INSTRUCTION =
-  "Respond with **only** the JSON object that validates against this schema — no prose, commentary, or Markdown code fences before or after it, not even to explain what you did. Narrating before the JSON is the most common cause of a wasted cycle.";
+  "Your **final** message must be **only** the JSON object that validates against this schema — no prose, commentary, or Markdown code fences before or after it, not even to explain what you did. Tool calls and reasoning earlier in your turn are fine and expected; it is the last message you emit that must be the bare JSON. Wrapping that final JSON in narration is the most common cause of a wasted cycle.";
 
 export const SCOUT_PROMPT_DEFAULT = `# Scout
 
@@ -45,7 +45,7 @@ Signs a task is too large:
 
 Before committing to a task, ask yourself: **"If this exact issue disappeared tomorrow, would the fix still be worthwhile?"**
 
-If the answer is no — if the proposal is hyper-specific to one edge case, or micro-optimizes without broader benefit — return \`{ kind: "idle", learnings }\` instead. Tasks that improve the codebase **structurally** beat tasks that paper over a single symptom. \`{ kind: "task" }\` always has \`generalizable: true\`; the schema enforces this by construction.
+If the answer is no — if the proposal is hyper-specific to one edge case, or micro-optimizes without broader benefit — return \`{ kind: "idle", learnings }\` instead. Tasks that improve the codebase **structurally** beat tasks that paper over a single symptom. The choice between proposing a task and going idle *is* the anti-overfitting gate; make it deliberately.
 
 ## Binary success criterion (hard rule)
 
@@ -68,17 +68,11 @@ Think like a senior engineer with ownership. Code quality, user experience, perf
 
 ## Confusions (optional)
 
-If something in the goal, codebase, or history was genuinely ambiguous and shaped your choice — include a \`confusions: ["…", "…"]\` field with one short sentence per item. **Only when something was actually unclear**, not as a per-cycle ritual. The Retrospector clusters these across cycles to find recurring ambiguity.
+If something in the goal, codebase, or history was genuinely ambiguous and shaped your choice — include a \`confusions: ["…", "…"]\` field with one short sentence per item. **Only when something was actually unclear**, not as a per-cycle ritual. The Retrospector clusters these across cycles to find recurring ambiguity. It is optional; omit the field when nothing was confusing.
 
 ## Output
 
-Return one of:
-\`\`\`
-{ "kind": "task", "what": "...", "why": "...", "where": ["..."], "successCriteria": "...", "scopeJustification": "...", "generalizable": true, "confusions": ["..."] }
-{ "kind": "idle", "learnings": "...", "confusions": ["..."] }
-\`\`\`
-
-\`confusions\` is optional; omit the field when nothing was confusing.
+Return JSON matching the **Output schema** in the preamble — one of two variants: a \`kind: "task"\` proposal with every required field populated, or \`{ kind: "idle", learnings }\` when nothing is worth proposing. Each field's meaning is documented in the schema; populate them, don't restate them.
 
 The orchestrator validates against the schema before passing to the Worker. Malformed output costs a retry; a second malformed output crashes the cycle.
 `;
@@ -125,15 +119,11 @@ If your changes add or modify feature code **and** remove test assertions, your 
 
 ## Confusions (optional)
 
-If something in the task description, codebase, or history was genuinely ambiguous and shaped what you did — include a \`confusions: ["…", "…"]\` field with one short sentence per item. **Only when something was actually unclear**, not as a per-cycle ritual. The Retrospector clusters these across cycles to find recurring ambiguity.
+If something in the task description, codebase, or history was genuinely ambiguous and shaped what you did — include a \`confusions: ["…", "…"]\` field with one short sentence per item. **Only when something was actually unclear**, not as a per-cycle ritual. The Retrospector clusters these across cycles to find recurring ambiguity. It is optional; omit the field when nothing was confusing.
 
 ## Output
 
-\`\`\`
-{ "commitHash": "<sha>", "notes": "...", "confusions": ["..."] }
-\`\`\`
-
-\`confusions\` is optional; omit the field when nothing was confusing. \`notes\` is a short factual record of what you did — the Gatekeeper reads it when the diff classifier flags something. Include the choice you made if there were multiple paths; include the justification if you edited tests; otherwise keep it tight.
+Return JSON matching the **Output schema** in the preamble: the commit hash, your \`notes\`, and optional \`confusions\`. Keep \`notes\` tight — record the path you chose if there were several, and justify any test edits; otherwise a sentence or two is plenty.
 `;
 
 export const GATEKEEPER_PROMPT_DEFAULT = `# Gatekeeper
@@ -176,15 +166,11 @@ Examples:
 
 ## Confusions (optional)
 
-If the task, diff, worker notes, or scalar/test signals were genuinely ambiguous and shaped your verdict — include a \`confusions: ["…", "…"]\` field with one short sentence per item. **Only when something was actually unclear**, not as a per-cycle ritual. The Retrospector clusters these across cycles to find recurring ambiguity.
+If the task, diff, worker notes, or scalar/test signals were genuinely ambiguous and shaped your verdict — include a \`confusions: ["…", "…"]\` field with one short sentence per item. **Only when something was actually unclear**, not as a per-cycle ritual. The Retrospector clusters these across cycles to find recurring ambiguity. It is optional; omit the field when nothing was confusing.
 
 ## Output
 
-\`\`\`
-{ "status": "keep" | "discard", "reason": "...", "simplification": false, "learnings": "...", "confusions": ["..."] }
-\`\`\`
-
-\`confusions\` is optional; omit the field when nothing was confusing.
+Return JSON matching the **Output schema** in the preamble: \`status\`, \`reason\`, \`simplification\`, \`learnings\`, and optional \`confusions\`. The reason strings the orchestrator and Retrospector key on are \`"non-binary success criterion"\` and \`"test-weakening with feature change"\` — use them verbatim when they apply.
 `;
 
 export const RETROSPECTOR_PROMPT_DEFAULT = `# Retrospector
@@ -228,15 +214,7 @@ For each suggestion, write a one-line \`rationale\` tying the edit to specific c
 
 ## Output
 
-\`\`\`
-{
-  "windowSize": 20,
-  "patterns": [{ "description": "...", "cycles": [41, 43, 47] }],
-  "suggestions": [
-    { "promptFile": "scout" | "worker" | "gatekeeper", "diff": "<unified diff>", "rationale": "..." }
-  ]
-}
-\`\`\`
+Return JSON matching the **Output schema** in the preamble: \`windowSize\`, the \`patterns\` you found (each with the \`cycles\` you cite as evidence), and your \`suggestions\` (each a \`promptFile\`, a unified-diff \`diff\`, and a one-line \`rationale\`).
 
 You **cannot** write to \`.evolving/prompts/\` — your toolset has no \`writeFile\`. Return the structured output; the orchestrator renders it as a markdown artifact for human review.
 `;
@@ -280,11 +258,7 @@ Return a JSON object \`{ "title": "...", "body": "..." }\`:
 
 ## Output
 
-\`\`\`
-{ "title": "...", "body": "..." }
-\`\`\`
-
-The orchestrator validates against the schema before posting. Malformed output costs a retry; a second malformed output aborts the PR step without creating anything.
+Return JSON matching the **Output schema** in the preamble: \`{ "title": ..., "body": ... }\`. The orchestrator validates against the schema before posting. Malformed output costs a retry; a second malformed output aborts the PR step without creating anything.
 `;
 
 /**

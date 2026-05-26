@@ -10,7 +10,7 @@ import {
 } from "../../../src/schema/agent-output.js";
 
 describe("ScoutOutput", () => {
-  test("task variant requires generalizable:true", () => {
+  test("task variant round-trips its required fields", () => {
     const valid = {
       kind: "task" as const,
       what: "Add edge-case test",
@@ -18,20 +18,18 @@ describe("ScoutOutput", () => {
       where: ["src/parser.ts"],
       successCriteria: "Parser handles empty input without throwing.",
       scopeJustification: "One-line fix plus one test.",
-      generalizable: true as const,
     };
     expect(scoutOutput.parse(valid)).toEqual(valid);
   });
 
-  test("task variant rejects generalizable:false (schema invariant)", () => {
+  test("task variant rejects a missing required field", () => {
     const bad = {
       kind: "task",
       what: "x",
       why: "y",
       where: ["a"],
       successCriteria: "criterion",
-      scopeJustification: "justification",
-      generalizable: false,
+      // scopeJustification omitted
     };
     expect(scoutOutput.safeParse(bad).success).toBe(false);
   });
@@ -60,7 +58,6 @@ describe("ScoutOutput", () => {
       where: ["a"],
       successCriteria: "criterion",
       scopeJustification: "justification",
-      generalizable: true as const,
       confusions: ["goal phrase 'UX' was ambiguous in this codebase"],
     };
     expect(scoutOutput.parse(valid).confusions).toEqual(valid.confusions);

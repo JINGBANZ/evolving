@@ -9,7 +9,7 @@
 Each agent must return output matching these schemas. Schemas are defined with [Zod](https://zod.dev) so they exist at runtime, not just compile time. The orchestrator calls `Schema.safeParse()` on every agent response:
 
 - **Valid:** proceed to the next phase with the typed output.
-- **Invalid:** feed the Zod error back to the agent verbatim as retry input ("field `generalizable` must be boolean, got string"). **One retry only.** Second failure = crash the cycle.
+- **Invalid:** feed the Zod error back to the agent verbatim as retry input ("field `successCriteria` is required"). **One retry only.** Second failure = crash the cycle.
 
 The JSON Schema exported from each Zod schema is injected into the corresponding agent's system prompt, so agents are given the explicit grammar rather than a prose description. This meaningfully improves reliability — agents follow schemas better than they follow English.
 
@@ -24,9 +24,6 @@ interface ScoutTaskOutput {
   where: string[]          // relevant file paths or areas the Worker should touch
   successCriteria: string  // binary, testable. One sentence, ≤12 words. Pass/fail when read back.
   scopeJustification: string  // one sentence: why this fits a single Worker session
-  generalizable: boolean   // anti-overfitting: "if this exact issue disappeared, would the fix still be worthwhile?"
-                           // If the Scout would set this to false, it must return `kind: "idle"` instead —
-                           // the orchestrator never receives `kind: "task"` with `generalizable: false`.
   confusions?: string[]    // optional: short notes about genuinely ambiguous parts of the input
                            // that shaped this proposal. Retrospector clusters across cycles.
                            // Omit the field entirely when nothing was unclear.
@@ -68,7 +65,7 @@ interface GatekeeperOutput {
 
 ### Scout Anti-Overfitting Check
 
-The Scout must set `generalizable: true` before proposing a task. The self-check: "If this exact issue disappeared tomorrow, would the fix still be worthwhile?" Tasks that are hyper-specific to one edge case, or that micro-optimize without broader benefit, should be deprioritized in favor of changes that improve the codebase structurally. The Scout's system prompt enforces this: if the candidate task would have `generalizable: false`, the Scout must instead return `{ kind: "idle", learnings }` — the `kind: "task"` variant's schema requires `generalizable: true` by construction.
+Before proposing a task, the Scout runs the self-check: "If this exact issue disappeared tomorrow, would the fix still be worthwhile?" Tasks that are hyper-specific to one edge case, or that micro-optimize without broader benefit, should be deprioritized in favor of changes that improve the codebase structurally. The Scout's system prompt enforces this at the articulation layer: if the answer is no, the Scout must return `{ kind: "idle", learnings }` rather than propose the task. The task-vs-idle choice *is* the anti-overfitting gate.
 
 ### Gatekeeper Simplicity Evaluation
 
@@ -935,14 +932,14 @@ The orchestrator prepends a shared preamble to every agent's system prompt at ru
 - **Project goal.** From `.evolving/config.json`. Every agent needs this for framing — Scout to pick the task, Worker to resolve ambiguity in the task, Gatekeeper to weigh "worth it for this project."
 - **Cycle orientation.** Current cycle number; relevant history summary per agent (Scout gets the full summarization from §8, Gatekeeper gets the current cycle's baseline + post-work test results, etc.).
 - **Autonomy framing.** "You are operating inside evolving's cycle loop. The orchestrator runs you, validates your output against a schema, and moves on. You are fully autonomous; no human will answer questions during your turn."
-- **Output schema.** The JSON Schema exported from the role's Zod schema (see §1). Agents follow schemas better when given the grammar directly than when given prose. The preamble also instructs the agent to respond with **only** the JSON object — no prose, commentary, or code fences around it — since narrating before the JSON is a common cause of wasted cycles. This applies to every schema-validated role, so it lives here once rather than in each role's prompt file.
+- **Output schema.** The JSON Schema exported from the role's Zod schema (see §1). Agents follow schemas better when given the grammar directly than when given prose. Each field carries a `description` (sourced from the Zod `.describe()` annotation), so the schema is self-documenting — role prompt files point at it rather than restating the output shape, which keeps the single source of truth in code and avoids hand-maintained skeletons drifting from the schema. The preamble also instructs the agent that its **final** message must be **only** the JSON object — no prose, commentary, or code fences around it (tool calls and reasoning earlier in the turn are expected; it is the last message that must be bare JSON) — since wrapping the final JSON in narration is a common cause of wasted cycles. This applies to every schema-validated role, so it lives here once rather than in each role's prompt file.
 
 The per-agent subsections below describe only what each prompt *file* must contain — role-specific rules that don't belong in the shared preamble. The Retrospector reads the prompt files, not the preamble; the shared preamble is orchestrator-enforced behavior, not human-evolvable DNA.
 
 ### `scout.md` must include
 
 - **Scope discipline as a hard rule**: the proposed task must fit a single Worker session (default 9-minute budget). Scout must produce `scopeJustification` — one sentence explaining why. If no small-enough task exists, return `{ kind: "idle", learnings }` instead.
-- The anti-overfitting self-check: *"If this exact issue disappeared tomorrow, would the fix still be worthwhile?"* If the answer is no, return `{ kind: "idle", learnings }` rather than proposing the task. A `kind: "task"` response always has `generalizable: true`.
+- The anti-overfitting self-check: *"If this exact issue disappeared tomorrow, would the fix still be worthwhile?"* If the answer is no, return `{ kind: "idle", learnings }` rather than proposing the task. The task-vs-idle choice is the gate itself.
 - **The binary-success-criteria rule as a hard requirement**, with the examples from §1 and these rejected patterns called out explicitly: "improve X", "make Y more robust", "refactor Z for clarity".
 - **Verification cost is part of scope.** The Worker runs under the per-cycle token ceiling (`safety.maxTokensPerCycle`, §10). A `successCriteria` whose only proof is a full-suite run is both a sign the task is too broad and a budget hazard; the Scout should prefer criteria verifiable by a scoped command (one file, one directory, one targeted check).
 

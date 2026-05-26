@@ -93,7 +93,6 @@ const validScout = (overrides: Record<string, unknown> = {}) => ({
   where: ["src/parser/index.ts"],
   successCriteria: "Parser handles empty input without throwing.",
   scopeJustification: "single function, ~15 lines",
-  generalizable: true,
   ...overrides,
 });
 

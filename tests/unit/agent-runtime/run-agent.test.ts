@@ -83,7 +83,6 @@ const validScoutTaskJson = JSON.stringify({
   where: ["src/parser/index.ts"],
   successCriteria: "Parser handles empty input without throwing.",
   scopeJustification: "single function, ~15 lines",
-  generalizable: true,
 });
 
 function noopSandbox(): SandboxManager {
@@ -305,7 +304,7 @@ describe("runAgent — schema validation + retry", () => {
     expect(result.output.kind).toBe("task");
     if (result.output.kind === "task") {
       expect(result.output.what).toContain("regression test");
-      expect(result.output.generalizable).toBe(true);
+      expect(result.output.scopeJustification).toContain("single function");
     }
     expect(result.tokensUsed).toBe(100);
   });
