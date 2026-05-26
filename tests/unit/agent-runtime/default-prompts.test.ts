@@ -144,8 +144,17 @@ describe("default prompts", () => {
       expect(p).toContain("Confusions (optional)");
       expect(p).toMatch(/only when something was actually unclear/i);
       expect(p).toMatch(/Retrospector clusters/i);
-      expect(p).toContain('"confusions": ["..."]');
       expect(p).toMatch(/optional; omit the field when nothing was confusing/i);
+    }
+  });
+
+  test("scout/worker/gatekeeper prompts defer the output shape to the preamble schema", () => {
+    // The output contract lives in one place: the orchestrator-injected
+    // "Output schema" (the JSON Schema generated from the role's Zod type,
+    // with per-field descriptions). Role prompts must point at it rather than
+    // restate a hand-maintained JSON skeleton that can drift from the schema.
+    for (const p of [SCOUT_PROMPT_DEFAULT, WORKER_PROMPT_DEFAULT, GATEKEEPER_PROMPT_DEFAULT]) {
+      expect(p).toMatch(/Output schema/);
     }
   });
 

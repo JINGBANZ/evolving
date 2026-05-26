@@ -12,22 +12,40 @@ import { z } from "zod";
  * the field rather than emit `[]`. The orchestrator collapses both
  * shapes when assembling the log entry.
  */
-const confusions = z.array(z.string().min(1)).optional();
+const confusions = z
+  .array(z.string().min(1))
+  .optional()
+  .describe(
+    "Optional. Short notes (one sentence each) about genuinely ambiguous input that shaped this output; the Retrospector clusters them across cycles. Omit the field entirely when nothing was unclear — do not emit an empty array.",
+  );
 
 const scoutTaskOutput = z.object({
   kind: z.literal("task"),
-  what: z.string().min(1),
-  why: z.string().min(1),
-  where: z.array(z.string().min(1)),
-  successCriteria: z.string().min(1),
-  scopeJustification: z.string().min(1),
-  generalizable: z.literal(true),
+  what: z.string().min(1).describe("Concise task title."),
+  why: z
+    .string()
+    .min(1)
+    .describe("Why this is the highest-leverage task right now, given the project goal."),
+  where: z.array(z.string().min(1)).describe("Files or areas the Worker should touch."),
+  successCriteria: z
+    .string()
+    .min(1)
+    .describe(
+      "Binary, testable, one sentence ≤12 words — pass/fail when read back. The Gatekeeper evaluates against this string verbatim.",
+    ),
+  scopeJustification: z
+    .string()
+    .min(1)
+    .describe("One sentence: why this task fits a single Worker session."),
   confusions,
 });
 
 const scoutIdleOutput = z.object({
   kind: z.literal("idle"),
-  learnings: z.string().min(1),
+  learnings: z
+    .string()
+    .min(1)
+    .describe("One sentence for the next Scout explaining why no task surfaced this cycle."),
   confusions,
 });
 
@@ -37,17 +55,33 @@ export type ScoutTaskOutput = z.infer<typeof scoutTaskOutput>;
 export type ScoutIdleOutput = z.infer<typeof scoutIdleOutput>;
 
 export const workerOutput = z.object({
-  commitHash: z.string().min(1),
-  notes: z.string(),
+  commitHash: z.string().min(1).describe("The single git commit you created this phase."),
+  notes: z
+    .string()
+    .describe(
+      "Short factual record of what you did — the Gatekeeper reads this when the diff classifier flags something. Note which path you chose if there were several; justify any test edits.",
+    ),
   confusions,
 });
 export type WorkerOutput = z.infer<typeof workerOutput>;
 
 export const gatekeeperOutput = z.object({
-  status: z.enum(["keep", "discard"]),
-  reason: z.string().min(1),
-  simplification: z.boolean(),
-  learnings: z.string().min(1),
+  status: z.enum(["keep", "discard"]).describe("keep to land the commit, discard to drop it."),
+  reason: z
+    .string()
+    .min(1)
+    .describe(
+      'Justification for the verdict. Use "non-binary success criterion: <why>" when the criterion fails stage 1, and "test-weakening with feature change" for silent assertion deletion.',
+    ),
+  simplification: z
+    .boolean()
+    .describe("true when the change reduces complexity without regressing functionality."),
+  learnings: z
+    .string()
+    .min(1)
+    .describe(
+      "One to two sentences for the next Scout. On keep: what worked and where else it might apply. On discard: what failed and what a different approach looks like.",
+    ),
   confusions,
 });
 export type GatekeeperOutput = z.infer<typeof gatekeeperOutput>;
@@ -64,30 +98,53 @@ export type GatekeeperOutput = z.infer<typeof gatekeeperOutput>;
  * shape (summary paragraph + Commits list + Test plan).
  */
 export const prWriterOutput = z.object({
-  title: z.string().min(1).max(140),
+  title: z
+    .string()
+    .min(1)
+    .max(140)
+    .describe(
+      "One line, ≤140 chars, imperative mood; a Conventional-Commits prefix (feat/fix/refactor/…) is preferred when the change fits one.",
+    ),
   // 65_535 matches GitHub's PR-body rendering cap; the schema is the last
   // line of defence before the body is forwarded to `gh pr create`, so
   // bound it here rather than letting a misbehaving agent push an arbitrary
   // payload.
-  body: z.string().min(1).max(65_535),
+  body: z
+    .string()
+    .min(1)
+    .max(65_535)
+    .describe(
+      "Markdown: a one-paragraph summary, then `## Commits` (one bullet per commit), then `## Test plan` (a short reviewer checklist).",
+    ),
 });
 export type PrWriterOutput = z.infer<typeof prWriterOutput>;
 
 export const retrospectorOutput = z.object({
-  windowSize: z.number().int().nonnegative(),
-  patterns: z.array(
-    z.object({
-      description: z.string().min(1),
-      cycles: z.array(z.number().int().nonnegative()),
-    }),
-  ),
-  suggestions: z.array(
-    z.object({
-      promptFile: z.enum(["scout", "worker", "gatekeeper"]),
-      diff: z.string(),
-      rationale: z.string().min(1),
-    }),
-  ),
+  windowSize: z.number().int().nonnegative().describe("Number of cycles analyzed."),
+  patterns: z
+    .array(
+      z.object({
+        description: z.string().min(1).describe("The recurring pattern you observed."),
+        cycles: z
+          .array(z.number().int().nonnegative())
+          .describe("Cycle numbers cited as evidence for this pattern."),
+      }),
+    )
+    .describe("Clusters of related discards, crashes, or idles across the analyzed window."),
+  suggestions: z
+    .array(
+      z.object({
+        promptFile: z
+          .enum(["scout", "worker", "gatekeeper"])
+          .describe("Which in-pipeline prompt file the edit targets."),
+        diff: z.string().describe("A unified diff against the current contents of that file."),
+        rationale: z
+          .string()
+          .min(1)
+          .describe("One line tying the edit to the cited cycle numbers."),
+      }),
+    )
+    .describe("Targeted, surgical prompt edits — one per pattern. No wholesale rewrites."),
 });
 export type RetrospectorOutput = z.infer<typeof retrospectorOutput>;
 
