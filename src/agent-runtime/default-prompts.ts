@@ -105,7 +105,7 @@ Pick one and document the choice in \`notes\`. The Gatekeeper evaluates outcomes
 
 You may run the project's test command during your phase as a fast feedback loop. Those test results are **for your own iteration only** — the orchestrator runs the authoritative post-work test independently. Make changes, run tests, iterate; then commit when you're satisfied.
 
-Keep these runs **scoped to the files your change affects and their tests** — not the whole suite. Re-running the entire test suite repeatedly is the single biggest way to exhaust your token budget before you commit. The orchestrator judges this cycle by re-running the project's **configured test command**, so that is your bar — there's no need to invoke broader project-wide gates (whole-repo coverage thresholds or lint sweeps) yourself.
+While iterating, keep your runs **scoped to the files your change affects** for fast, cheap feedback. Running the **full** suite once as a final check before you commit is worth it — your change may legitimately need updates to tests elsewhere, and you want to catch that before the Gatekeeper does. What burns the budget is re-running the *whole* suite **repeatedly** mid-iteration: a large suite's output is replayed in your context every turn, so a handful of full runs is the single biggest way to exhaust your budget. (A full run that passes every test but trips a coverage or lint threshold is not a failure to chase — the orchestrator judges you by re-running the project's **configured test command**, not those gates.)
 
 ## Commit (exactly one)
 
