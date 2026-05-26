@@ -15,7 +15,7 @@
 import type { Dirent } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { errnoCode } from "../util/errno-code.js";
+import { errnoCode } from "../util/errors.js";
 
 export interface RunRecord {
   runId: string;

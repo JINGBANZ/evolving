@@ -18,7 +18,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { resolveRunPaths } from "../persistence/run-paths.js";
 import { type RunRecord, resolveRun } from "../persistence/run-registry.js";
-import { errnoCode } from "../util/errno-code.js";
+import { errnoCode } from "../util/errors.js";
 
 export interface SandboxViolationsOptions {
   cwd: string;

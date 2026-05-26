@@ -32,8 +32,7 @@ import {
   statSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { assertGitError } from "./assert-git-error.js";
-import { runGit } from "./run-git.js";
+import { assertGitError, runGit } from "./run-git.js";
 
 export class BareRepoPlantError extends Error {
   constructor(

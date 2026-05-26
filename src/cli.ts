@@ -12,7 +12,7 @@ import { runCommand } from "./cli/run.js";
 import { sandboxViolationsCommand } from "./cli/sandbox-violations.js";
 import { uninstallCommand } from "./cli/uninstall.js";
 import { assertInsideGitRepo, NotAGitRepoError } from "./git/run-git.js";
-import { errorMessage } from "./util/error-message.js";
+import { errorMessage } from "./util/errors.js";
 
 const { version: VERSION } = createRequire(import.meta.url)("../package.json") as {
   version: string;

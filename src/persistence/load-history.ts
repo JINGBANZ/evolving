@@ -15,7 +15,7 @@
 
 import { readFile } from "node:fs/promises";
 import { type CycleEntry, cycleEntry } from "../schema/log-entry.js";
-import { errnoCode } from "../util/errno-code.js";
+import { errnoCode } from "../util/errors.js";
 
 export interface LoadHistoryResult {
   entries: CycleEntry[];

@@ -60,15 +60,13 @@ import {
 import { runPrWriter } from "../agent-runtime/run-agent.js";
 import { type AgentRuntime, runtimeFromConfig } from "../agent-runtime/runtime.js";
 import type { AgentActivityEvent, AgentRole } from "../agent-runtime/types.js";
-import { assertGitError } from "../git/assert-git-error.js";
-import { runGit as defaultRunGit, GitError } from "../git/run-git.js";
+import { assertGitError, runGit as defaultRunGit, GitError } from "../git/run-git.js";
 import { loadConfig } from "../persistence/config-loader.js";
 import { loadHistory } from "../persistence/load-history.js";
 import { resolveRunPaths } from "../persistence/run-paths.js";
 import { type RunRecord, resolveRun } from "../persistence/run-registry.js";
 import type { KeepEntry } from "../schema/log-entry.js";
-import { errnoCode } from "../util/errno-code.js";
-import { errorMessage } from "../util/error-message.js";
+import { errnoCode, errorMessage } from "../util/errors.js";
 import { defaultInstallSignalHandlers, formatActivityLine, type SignalHandlers } from "./run.js";
 
 /**

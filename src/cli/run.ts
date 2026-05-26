@@ -49,8 +49,7 @@ import { createSandboxManager, type SandboxManager } from "../sandbox/manager.js
 import { buildSandboxProfile } from "../sandbox/profile.js";
 import type { Config } from "../schema/config.js";
 import type { TestResult } from "../schema/test-result.js";
-import { errnoCode } from "../util/errno-code.js";
-import { errorMessage } from "../util/error-message.js";
+import { errnoCode, errorMessage } from "../util/errors.js";
 import { runBaselinePreflight } from "./baseline-preflight.js";
 
 export interface RunCommandOptions {

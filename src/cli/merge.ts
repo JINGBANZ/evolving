@@ -24,9 +24,8 @@
  */
 
 import { createInterface } from "node:readline/promises";
-import { assertGitError } from "../git/assert-git-error.js";
 import { getCurrentBranch } from "../git/branch.js";
-import { GitError, runGit } from "../git/run-git.js";
+import { assertGitError, GitError, runGit } from "../git/run-git.js";
 import { type RunRecord, resolveRun } from "../persistence/run-registry.js";
 
 export interface MergeCommandOptions {

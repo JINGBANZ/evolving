@@ -17,8 +17,7 @@
 import { readFile } from "node:fs/promises";
 import type { ZodError } from "zod";
 import { type Config, config } from "../schema/config.js";
-import { errnoCode } from "../util/errno-code.js";
-import { errorMessage } from "../util/error-message.js";
+import { errnoCode, errorMessage } from "../util/errors.js";
 
 export class ConfigError extends Error {
   constructor(

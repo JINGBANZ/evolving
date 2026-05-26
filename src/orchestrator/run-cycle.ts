@@ -70,8 +70,8 @@ import type {
   ViolationSummary,
 } from "../schema/log-entry.js";
 import type { TestResult } from "../schema/test-result.js";
-import { errorMessage } from "../util/error-message.js";
-import { summarize } from "../util/string-summarize.js";
+import { errorMessage } from "../util/errors.js";
+import { summarize } from "../util/strings.js";
 import { runBuiltinLoc } from "./builtin-metrics.js";
 import type { CarriedBaseline } from "./carried-baseline.js";
 import {

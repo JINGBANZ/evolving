@@ -43,8 +43,7 @@ import { createSandboxManager, type SandboxManager } from "../sandbox/manager.js
 import { type PreflightDeps, sandboxPreflight } from "../sandbox/preflight.js";
 import { buildSandboxProfile } from "../sandbox/profile.js";
 import { BACKEND_NAMES, type BackendName, type Config } from "../schema/config.js";
-import { errnoCode } from "../util/errno-code.js";
-import { errorMessage } from "../util/error-message.js";
+import { errnoCode, errorMessage } from "../util/errors.js";
 import { detectSetup, type Setup } from "./setup-detect.js";
 
 /**

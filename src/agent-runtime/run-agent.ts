@@ -46,7 +46,7 @@ import {
   workerOutputJsonSchema,
 } from "../schema/agent-output.js";
 import type { Config } from "../schema/config.js";
-import { errorMessage } from "../util/error-message.js";
+import { errorMessage } from "../util/errors.js";
 import { OUTPUT_JSON_ONLY_INSTRUCTION } from "./default-prompts.js";
 import type { AgentRuntime, AgentResult as RuntimeResult } from "./runtime.js";
 import type { AgentActivityEvent, AgentRole } from "./types.js";

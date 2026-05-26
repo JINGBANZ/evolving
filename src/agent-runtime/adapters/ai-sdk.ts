@@ -21,9 +21,9 @@ import type {
   ToolSet,
 } from "ai";
 import { generateText, stepCountIs } from "ai";
-import { errorMessage } from "../../util/error-message.js";
+import { errorMessage } from "../../util/errors.js";
 import type { AgentResult, AgentRunOptions, AgentRuntime } from "../types.js";
-import { makeResult } from "./agent-result.js";
+import { makeResult } from "./result.js";
 
 /**
  * Injectable seam — defaults to the AI SDK's `generateText`. Tests substitute

@@ -20,7 +20,8 @@
  */
 
 import type { ChildProcess } from "node:child_process";
-import { errorMessage } from "../../util/error-message.js";
+import { isRecord, numberOr, stringOr } from "../../util/coerce.js";
+import { errorMessage } from "../../util/errors.js";
 import type {
   AgentActivityEvent,
   AgentResult,
@@ -28,12 +29,8 @@ import type {
   AgentRunOptions,
   AgentRuntime,
 } from "../types.js";
-import { makeResult } from "./agent-result.js";
-import { isRecord } from "./is-record.js";
-import { numberOr } from "./number-or.js";
+import { formatStderrTail, makeResult } from "./result.js";
 import { defaultSpawn, type SpawnFn } from "./spawn.js";
-import { formatStderrTail } from "./stderr-tail.js";
-import { stringOr } from "./string-or.js";
 
 export type { SpawnFn };
 

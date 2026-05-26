@@ -18,7 +18,7 @@
  */
 
 import type { CrashEntry, CrashReason } from "../schema/log-entry.js";
-import { summarize } from "../util/string-summarize.js";
+import { summarize } from "../util/strings.js";
 
 type CrashPhase = CrashEntry["phase"];
 

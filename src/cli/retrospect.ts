@@ -23,8 +23,7 @@ import { loadHistory } from "../persistence/load-history.js";
 import { resolveRunPaths } from "../persistence/run-paths.js";
 import { type RunRecord, resolveRun } from "../persistence/run-registry.js";
 import type { CycleEntry } from "../schema/log-entry.js";
-import { errnoCode } from "../util/errno-code.js";
-import { errorMessage } from "../util/error-message.js";
+import { errnoCode, errorMessage } from "../util/errors.js";
 import { type RetrospectiveMeta, renderRetrospective } from "./render-retrospective.js";
 import { formatActivityLine } from "./run.js";
 

@@ -15,9 +15,7 @@
  * adapter still uses the raw line as a stall-detector heartbeat.
  */
 
-import { isRecord } from "./is-record.js";
-import { numberOr } from "./number-or.js";
-import { stringOr } from "./string-or.js";
+import { isRecord, numberOr, stringOr } from "../../util/coerce.js";
 
 export type ClaudeStreamEvent =
   | { kind: "system-init"; sessionId: string; cwd: string }

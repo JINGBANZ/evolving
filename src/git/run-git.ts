@@ -82,6 +82,17 @@ export class GitError extends Error {
   }
 }
 
+/**
+ * Rethrow anything that is not a `GitError`, narrowing the value to
+ * `GitError` for the code that follows. Centralizes the
+ * `if (!(err instanceof GitError)) throw err;` guard that catch blocks
+ * around `runGit` calls otherwise repeat verbatim. As an assertion
+ * function it leaves each call site with a narrowed `GitError`.
+ */
+export function assertGitError(err: unknown): asserts err is GitError {
+  if (!(err instanceof GitError)) throw err;
+}
+
 export class NotAGitRepoError extends Error {
   constructor(public readonly cwd: string) {
     super(`'${cwd}' is not inside a git repository — run \`git init\` first`);

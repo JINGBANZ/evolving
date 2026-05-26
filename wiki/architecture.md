@@ -287,8 +287,11 @@ src/
 ├── git/                    Impure git plumbing wrappers. The classifier's
 │                           upstream — produces the `GitDiffSummary` it consumes.
 ├── agent-runtime/          Agent runtime primitives (loop detector, etc.).
-└── tool/                   Tool-layer utilities (output truncation, etc.).
+└── util/                   Generic, domain-agnostic helpers grouped by
+                            concern: `errors.ts`, `strings.ts`, `coerce.ts`.
 ```
+
+**Helpers are grouped by concern, not split one-function-per-file.** Cross-cutting helpers that no single domain owns live in `src/util/<concern>.ts` — `errors.ts` (read info out of caught `unknown`), `strings.ts` (string shaping), `coerce.ts` (narrow `unknown` to a typed value). A helper that *does* belong to one domain lives with the module that owns its type, not in `util/` — e.g. `assertGitError` sits in `git/run-git.ts` beside the `GitError` it guards, and the adapter result/stderr builders sit in `agent-runtime/adapters/result.ts`. Add a new function to the module whose concern it shares; create a new file only when a genuinely new concern arrives. See [decisions/029](./decisions/029-grouped-helper-modules.md).
 
 Tests are split into three tiers under `tests/`, each mirroring `src/`:
 

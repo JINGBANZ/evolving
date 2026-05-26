@@ -1,6 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { assertGitError } from "./assert-git-error.js";
-import { GitError } from "./run-git.js";
+import { assertGitError, GitError } from "../../../src/git/run-git.js";
 
 describe("assertGitError", () => {
   it("does not throw when the value is a GitError", () => {

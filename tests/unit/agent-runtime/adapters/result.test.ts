@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { makeResult } from "./agent-result.js";
+import { formatStderrTail, makeResult } from "../../../../src/agent-runtime/adapters/result.js";
 
 describe("makeResult", () => {
   it("assembles the AgentResult fields verbatim", () => {
@@ -19,5 +19,20 @@ describe("makeResult", () => {
     for (const status of ["ok", "stalled", "timeout", "error", "aborted"] as const) {
       expect(makeResult(Date.now(), "", 0, status).status).toBe(status);
     }
+  });
+});
+
+describe("formatStderrTail", () => {
+  it("returns an empty string when stderr is blank", () => {
+    expect(formatStderrTail("")).toBe("");
+    expect(formatStderrTail("   \n  ")).toBe("");
+  });
+
+  it("joins the last three lines into a parenthetical suffix", () => {
+    expect(formatStderrTail("a\nb\nc\nd")).toBe(" (stderr: b | c | d)");
+  });
+
+  it("includes a single line as-is", () => {
+    expect(formatStderrTail("only")).toBe(" (stderr: only)");
   });
 });

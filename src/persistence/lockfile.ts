@@ -28,7 +28,7 @@
 
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import { errnoCode } from "../util/errno-code.js";
+import { errnoCode } from "../util/errors.js";
 
 export interface LockData {
   pid: number;
