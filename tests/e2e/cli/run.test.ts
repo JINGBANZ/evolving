@@ -670,9 +670,10 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)(
       // worktree). The worktree is bind-mounted at the same absolute path
       // inside and outside the sandbox on every platform (macOS sandbox-exec
       // and Linux bwrap alike), so the host can read back what the sandboxed
-      // command wrote — unlike $TMPDIR, which bwrap remaps. The untracked
-      // counter file is harmless: idle cycles run no Worker, and the per-cycle
-      // `git reset --hard` preserves untracked files.
+      // command wrote — unlike $TMPDIR, which bwrap remaps. The counter file
+      // is gitignored (see setup below) so the per-cycle preflight clean
+      // (which honors .gitignore) preserves it across cycles; idle cycles run
+      // no Worker, so nothing else touches it.
       await withInitedRepo(
         async ({ cwd, worktreeRoot }) => {
           const { io } = captureIO();
@@ -684,6 +685,13 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)(
           writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
           runSync(cwd, "git", ["add", ".evolving/config.json"]);
           runSync(cwd, "git", ["commit", "-q", "-m", "cap loop at 2"]);
+
+          // Gitignore the counter file in the worktree so the preflight clean
+          // preserves it across cycles (it would otherwise be wiped as
+          // untracked agent residue — ADR 028).
+          writeFileSync(join(worktreeRoot, ".gitignore"), "runcount\n");
+          runSync(worktreeRoot, "git", ["add", ".gitignore"]);
+          runSync(worktreeRoot, "git", ["commit", "-q", "-m", "gitignore runcount"]);
 
           const r = await runCommand(
             { cwd },

@@ -3,14 +3,22 @@
  * current commit hash at the start of every cycle (`getCurrentCommitHash`)
  * and resets to it on `discard` / `crash` (`resetToCommit`).
  *
- * `resetToCommit` runs `git reset --hard <hash>` — and **deliberately
- * does not** call `git clean -fd`. Per spec §6: untracked files (the
- * user's editor scratch, `.env`, build artifacts) are not part of the
- * cycle's tracked work, and a failed cycle must not destroy them.
- * Tracked-file reversion is sufficient because the Worker's writes are
- * all to tracked paths (enforced by `writeFile` + the path-scoped
- * commit). The lockfile, log, and anything under `.evolving/` that's
- * gitignored survives unchanged.
+ * `resetToCommit` runs `git reset --hard <hash>` — restoring tracked files
+ * only, never touching untracked ones. That split matters because the same
+ * primitive runs against two very different trees:
+ *
+ *   - The **user's own checkout** (non-isolated runs). Here untracked files
+ *     are the user's editor scratch, `.env`, build artifacts — a failed
+ *     cycle must not destroy them (spec §6). So reset alone, no clean.
+ *   - The **disposable managed worktree** at `.evolving/worktrees/<run>/`
+ *     (the production shape). It holds no user scratch; any untracked file
+ *     is agent residue. Leaving it behind is exactly how an orphan survives
+ *     to defeat the next Scout and get a busted commit kept (ADR 028). There
+ *     the orchestrator pairs the preflight reset with `cleanWorktree` so
+ *     every cycle starts from a pristine tree.
+ *
+ * `cleanWorktree` is therefore gated to the managed worktree by the caller
+ * (`cleanIfWorktree` in run-cycle); the primitive itself is unconditional.
  */
 
 import { runGit } from "./run-git.js";
@@ -22,6 +30,19 @@ export async function getCurrentCommitHash(cwd: string): Promise<string> {
 
 export async function resetToCommit(cwd: string, hash: string): Promise<void> {
   await runGit(cwd, ["reset", "--hard", hash]);
+}
+
+/**
+ * Removes untracked files and directories from `cwd`. Uses `git clean -fd`
+ * with **no `-x`**, so `.gitignore` is honored: `node_modules/`, `coverage/`,
+ * and everything under `.evolving/` survive — only untracked-but-trackable
+ * paths (agent residue) are wiped.
+ *
+ * Caller-gated to the disposable managed worktree (see the module header and
+ * `cleanIfWorktree`); it must never run against the user's own checkout.
+ */
+export async function cleanWorktree(cwd: string): Promise<void> {
+  await runGit(cwd, ["clean", "-fd"]);
 }
 
 /**

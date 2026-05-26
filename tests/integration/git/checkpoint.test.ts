@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  cleanWorktree,
   getCurrentCommitHash,
   getDirtyPathsAtHead,
   resetToCommit,
@@ -158,6 +159,58 @@ describe("checkpoint primitives", () => {
         expect(readFileSync(join(repo, "tracked.txt"), "utf8")).toBe("v1");
         expect(existsSync(join(scratchPath, "notes.md"))).toBe(true);
         expect(readFileSync(join(scratchPath, "notes.md"), "utf8")).toBe("user notes");
+      },
+    );
+  });
+
+  test("cleanWorktree removes untracked-but-trackable files (orphans)", async () => {
+    await withTempGitRepo(
+      async (repo) => {
+        writeFileSync(join(repo, "tracked.txt"), "v1");
+        git(repo, ["add", "."]);
+        git(repo, ["commit", "-m", "first"]);
+      },
+      async (repo) => {
+        const fs = await import("node:fs");
+        // An orphan: an untracked file a prior Worker created but never committed.
+        writeFileSync(join(repo, "orphan.ts"), "export const x = 1;");
+        fs.mkdirSync(join(repo, "src"), { recursive: true });
+        writeFileSync(join(repo, "src", "orphan-nested.ts"), "");
+        expect((await getDirtyPathsAtHead(repo)).length).toBeGreaterThan(0);
+
+        await cleanWorktree(repo);
+
+        expect(existsSync(join(repo, "orphan.ts"))).toBe(false);
+        expect(existsSync(join(repo, "src", "orphan-nested.ts"))).toBe(false);
+        // Tracked file untouched; tree is now clean.
+        expect(readFileSync(join(repo, "tracked.txt"), "utf8")).toBe("v1");
+        expect(await getDirtyPathsAtHead(repo)).toEqual([]);
+      },
+    );
+  });
+
+  test("cleanWorktree preserves gitignored paths (no -x)", async () => {
+    await withTempGitRepo(
+      async (repo) => {
+        writeFileSync(join(repo, ".gitignore"), ".evolving/\nnode_modules/\n");
+        writeFileSync(join(repo, "tracked.txt"), "v1");
+        git(repo, ["add", "."]);
+        git(repo, ["commit", "-m", "first"]);
+      },
+      async (repo) => {
+        const fs = await import("node:fs");
+        fs.mkdirSync(join(repo, ".evolving", "runs"), { recursive: true });
+        writeFileSync(join(repo, ".evolving", "runs", "log.jsonl"), "{}\n");
+        fs.mkdirSync(join(repo, "node_modules", "x"), { recursive: true });
+        writeFileSync(join(repo, "node_modules", "x", "index.js"), "");
+        writeFileSync(join(repo, "orphan.ts"), "x");
+
+        await cleanWorktree(repo);
+
+        // Gitignored agent state + deps survive; only the orphan is wiped.
+        expect(existsSync(join(repo, ".evolving", "runs", "log.jsonl"))).toBe(true);
+        expect(existsSync(join(repo, "node_modules", "x", "index.js"))).toBe(true);
+        expect(existsSync(join(repo, "orphan.ts"))).toBe(false);
       },
     );
   });

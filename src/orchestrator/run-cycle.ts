@@ -45,7 +45,12 @@ import {
 import type { AgentRuntime } from "../agent-runtime/runtime.js";
 import type { AgentActivityEvent, AgentRole } from "../agent-runtime/types.js";
 import { classifyDiff } from "../diff-classifier/index.js";
-import { getCurrentCommitHash, getDirtyPathsAtHead, resetToCommit } from "../git/checkpoint.js";
+import {
+  cleanWorktree,
+  getCurrentCommitHash,
+  getDirtyPathsAtHead,
+  resetToCommit,
+} from "../git/checkpoint.js";
 import { getGitDiffSummary } from "../git/diff-summary.js";
 import { runGit } from "../git/run-git.js";
 import { BareRepoPlantError, scrubBareRepoPlants } from "../git/worktree.js";
@@ -316,9 +321,16 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     // to proceed before the orchestrator's git invocations get reinterpreted.
     await scrubIfWorktree(deps);
     checkpoint = await getCurrentCommitHash(deps.cwd);
-    // Reset to the captured checkpoint so any uncommitted residue from a
-    // prior crashed cycle doesn't leak into this one.
+    // Reset AND clean to the checkpoint so every cycle starts from a pristine
+    // tree, no matter how the previous one ended. `resetToCommit` reverts
+    // tracked files; `cleanIfWorktree` (managed worktree only) then wipes
+    // untracked residue — a prior cycle's uncommitted Worker writes, or files
+    // a post-work test/metric command left behind on a keep/discard. This is
+    // the single chokepoint that holds the "clean tree before every cycle"
+    // invariant and stops orphans from accumulating (ADR 028). It is NOT run
+    // against a user's own checkout, where untracked files are their scratch.
     await resetToCommit(deps.cwd, checkpoint);
+    await cleanIfWorktree(deps);
   } catch (err) {
     // Pre-checkpoint failure — nothing to reset, no tests captured. The
     // `BareRepoPlantError` is the load-bearing case here; surface it as a
@@ -514,11 +526,11 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     // ----- Worker ------------------------------------------------------
     phase = "worker";
     deps.onPhase?.(phase);
-    // Snapshot dirty paths *before* the Worker runs so we can later detect
-    // files the Worker introduced but didn't commit. Pre-existing dirt
-    // (user scratch, test fixtures, residue from a prior crashed cycle that
-    // the gitignored-aware reset chose not to wipe) is exempt — only paths
-    // the Worker leaves behind on its own watch are its responsibility.
+    // Snapshot dirty paths *before* the Worker runs so the post-commit
+    // assertion (below) only flags paths the Worker introduced. Pre-existing
+    // dirt — a setup/baseline command's output this cycle, or the user's
+    // scratch in a non-isolated run — is exempt. The preflight reset+clean
+    // means this is normally empty in the managed worktree.
     const preWorkerDirty = new Set(await getDirtyPathsAtHead(deps.cwd));
     const workerInput = formatWorkerInput(scoutResult.output);
     const workerResult = await runWorker(base, workerInput);
@@ -573,25 +585,22 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
 
     // The Worker is contracted to commit every file it touched. Any dirty
     // path that wasn't dirty before the Worker started is the Worker's
-    // responsibility — under-staging (typically `git commit -am` /
-    // `git add -u`, which silently drop new files) lands a commit while
-    // leaving the new file untracked on disk. Without this check, post-work
-    // tests run against the on-disk worktree (so they pass) while the
-    // committed tree ships broken imports, and the Gatekeeper would
-    // unwittingly `keep` a busted commit.
+    // responsibility — under-staging (typically `git commit -am` / `git add
+    // -u`, which silently drop new files) lands a commit while leaving the new
+    // file untracked on disk. Without this check, post-work tests run against
+    // the on-disk worktree (so they pass) while the committed tree ships
+    // broken imports, and the Gatekeeper would unwittingly `keep` a busted
+    // commit. Pre-existing dirt is exempt: in the managed worktree the
+    // preflight clean makes `preWorkerDirty` empty save for files a setup or
+    // baseline-test command produced this cycle (not the Worker's to commit);
+    // in the plain-repo shape it spares the user's scratch. A genuine orphan
+    // can't reach here as pre-existing dirt — the preflight clean wiped it, so
+    // if the Worker re-creates and under-stages it, it shows up as *new* and
+    // is caught (ADR 028).
     //
     // Scrub bare-repo plants before the git status invocation per S-R3-3:
     // a Worker that planted `HEAD`/`objects/` would otherwise make git
     // reinterpret the worktree root.
-    //
-    // The orphan-file gap: `safelyScrubThenReset` runs `git reset --hard`,
-    // which restores tracked files but deliberately leaves untracked ones
-    // on disk (spec §6 — protects user scratch). So `newDirty` files
-    // survive into the next cycle. That cycle's `preWorkerDirty` snapshot
-    // will include them, so the assertion correctly exempts them — the
-    // next Worker isn't blamed for the previous Worker's leftovers. The
-    // tradeoff: orphans persist until the human notices and deletes them.
-    // Acceptable for now; revisit if cross-cycle test noise becomes real.
     await scrubIfWorktree(deps);
     const postWorkerDirty = await getDirtyPathsAtHead(deps.cwd);
     const newDirty = postWorkerDirty.filter((p) => !preWorkerDirty.has(p));
@@ -1391,6 +1400,20 @@ async function safeRun(fn: () => Promise<void>): Promise<void> {
 async function scrubIfWorktree(deps: CycleDeps): Promise<void> {
   if (!deps.worktreeRoot || !deps.runId) return;
   await scrubBareRepoPlants(deps.worktreeRoot, deps.runId);
+}
+
+/**
+ * Removes untracked agent residue from the worktree — but only in the
+ * production shape (a disposable managed worktree, identified by
+ * `worktreeRoot` + `runId`). In the plain-repo shape used by tests and
+ * non-isolated runs, `deps.cwd` is the user's own checkout, where untracked
+ * files are the user's scratch and must survive (spec §6); there it is a
+ * no-op. Run paired with the preflight reset, it gives every cycle a pristine
+ * starting tree, which is what stops orphans from accumulating (see ADR 028).
+ */
+async function cleanIfWorktree(deps: CycleDeps): Promise<void> {
+  if (!deps.worktreeRoot || !deps.runId) return;
+  await cleanWorktree(deps.cwd);
 }
 
 /**

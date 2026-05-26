@@ -65,7 +65,7 @@ function extractFirstNumber(
 ): number {
   for (const re of patterns) {
     const m = raw.match(re);
-    if (!m || !m[1]) continue;
+    if (!m?.[1]) continue;
     const n = Number(m[1]);
     if (!Number.isFinite(n)) continue;
     if (bounds.max !== undefined && n > bounds.max) continue;
