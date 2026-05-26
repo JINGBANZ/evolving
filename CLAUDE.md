@@ -43,6 +43,14 @@ The wiki describes the contract; the code implements it. Implementation is allow
 
 New agent roles, new tools, new CLI commands, and new log entry types are all defined in `wiki/specification.md`. Extend the existing schemas; don't invent parallel ones. If the spec doesn't cover what you need, say so explicitly rather than improvising.
 
+### Match the repo's existing conventions before adding files.
+
+Before creating a new file or choosing where code lives, find where similar code already lives and mirror it — directory layout, file granularity, naming, and error-handling idioms. Do not impose a pattern the repo doesn't already use.
+
+One convention that's easy to miss because it isn't enforced by a failing test:
+
+- **Tests live under `tests/`, never beside the source.** The tree is `tests/{unit,integration,e2e}/` mirroring `src/` (see `wiki/architecture.md` → "Test tiers"). A test for `src/foo/bar.ts` goes in `tests/unit/foo/bar.test.ts` (or the matching tier), **not** `src/foo/bar.test.ts`. The diff classifier counts any `*.test.ts` as a test file regardless of location, so a misplaced test still "passes" — placement is a convention you must follow deliberately, not one the gate catches.
+
 ### Fix the root cause. Don't patch around it.
 
 **Patching the symptom is tech debt.** Find the root cause and fix it — the optimal, future-proof solution, even when it's bigger. "Minimum-necessary change" prevents scope creep; it does not license symptomatic patches. When both options exist, name them and let the human pick.
