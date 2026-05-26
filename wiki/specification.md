@@ -452,7 +452,8 @@ async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     // between agent and orchestrator phases.
     scrubBareRepoPlants(worktreeRoot, runId)
     const checkpoint = getCurrentCommitHash()
-    gitResetTo(checkpoint)  // wipe uncommitted residue from a crashed prior cycle
+    gitResetTo(checkpoint)        // revert tracked residue from a prior cycle
+    cleanWorktreeIfManaged()      // + wipe untracked residue (orphans); managed worktree only — see the gitResetTo scope note below
 
     // Setup-staleness: if config.setup.command is configured AND either the
     // installedSentinel is missing OR the markerFile's hash differs from the
@@ -503,8 +504,10 @@ async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
 
     phase = "worker"
     // Snapshot dirty paths before the Worker runs so the post-commit
-    // assertion (below) only flags paths the Worker introduced — pre-existing
-    // user scratch or fixture artifacts are exempt.
+    // assertion (below) only flags paths the Worker introduced. Pre-existing
+    // dirt is exempt — a setup/baseline command's output this cycle, or the
+    // user's scratch in a non-isolated run. The preflight reset+clean means
+    // this is normally empty in the managed worktree.
     const preWorkerDirty = new Set(getDirtyPathsAtHead())
     const workerResult = await runWorker(base, { task })
     // Worker's commit step uses a path-scoped add — `git add <task.where...>`,
@@ -519,12 +522,15 @@ async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     if (workerResult.kind !== "ok") throw toCrashCause(workerResult)
 
     // Post-Worker worktree-cleanliness assertion. The Worker is contracted to
-    // commit every file it touched; any dirty path that wasn't dirty
-    // pre-Worker means under-staging — the commit ships incomplete while the
-    // on-disk worktree still has the missing file, so post-work tests would
-    // pass against a tree the committed code can't reproduce. Crash so the
-    // gap surfaces instead of letting the Gatekeeper `keep` a busted commit.
-    // Scrub before the `git status` invocation per S-R3-3.
+    // commit every file it touched; any path dirty *after* its commit that
+    // wasn't dirty before means under-staging — the commit ships incomplete
+    // while the on-disk worktree still has the missing file, so post-work
+    // tests would pass against a tree the committed code can't reproduce.
+    // Crash so the gap surfaces instead of letting the Gatekeeper `keep` a
+    // busted commit. A genuine orphan can't reach here as pre-existing dirt:
+    // the preflight clean (§6) wiped it, so if the Worker re-creates and
+    // under-stages it, it appears as *new* and is caught (ADR 028). Scrub
+    // before the `git status` invocation per S-R3-3.
     scrubBareRepoPlants(worktreeRoot, runId)
     const newDirty = getDirtyPathsAtHead().filter(p => !preWorkerDirty.has(p))
     if (newDirty.length > 0) {
@@ -592,7 +598,12 @@ async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
 
 **Abort short-circuit rule.** When `deps.signal` fires during any agent phase, `runAgent` surfaces `{ kind: "aborted" }` and `runCycle` immediately returns an `IdleEntry`. Remaining phases are skipped — if the Scout aborted, neither the Worker nor the Gatekeeper run; if the Worker aborted, the Gatekeeper does not run and no commit is made. The `learnings` string identifies the interrupted phase (e.g., `"cycle interrupted by caller during worker phase; no commit produced."`). The cycle does **not** call `gitResetTo` on the abort path; that is the SIGINT handler's responsibility (see §9).
 
-**`gitResetTo(checkpoint)` scope.** Implemented as `git reset --hard <checkpoint>` — restores all tracked files to the checkpoint state. It **must not** call `git clean -fd` or any variant that removes untracked files. Rationale: the user's own uncommitted work (editor tabs, scratch notes, local configs) lives outside evolving's tracked paths; a cycle's failure must not destroy it. Untracked Worker-created files survive a discard, but the path-scoped `git add` above keeps them out of the cycle commit. The lockfile, log, and anything under `.evolving/` that's gitignored also survives unchanged.
+**`gitResetTo(checkpoint)` scope.** Implemented as `git reset --hard <checkpoint>` — restores all tracked files to the checkpoint state. The primitive itself never calls `git clean`; whether a clean is paired with it depends on where the cycle runs:
+
+- **Managed worktree** (the production shape, `.evolving/worktrees/<run>/`): the **preflight** reset (cycle start) is paired with `git clean -fd` (no `-x`, so `.gitignore` is honored — `node_modules/`, `coverage/`, and `.evolving/` survive). This is the single chokepoint that gives every cycle a pristine starting tree no matter how the previous one ended (keep, discard, crash, or idle). It wipes untracked agent residue — a prior cycle's uncommitted Worker writes, or files a post-work test/metric command left behind on a keep — before it can become an *orphan* that fools the next Scout or gets imported by a kept commit. The worktree holds no user scratch, so cleaning it is safe. The crash/discard resets within a cycle do not themselves clean; the next cycle's preflight does. See [ADR 028](./decisions/028-clean-managed-worktree-on-reset.md).
+- **User's own checkout** (non-isolated runs): the reset is **not** paired with a clean. The user's uncommitted work (editor tabs, scratch notes, local configs) lives outside evolving's tracked paths and a cycle's failure must not destroy it.
+
+The lockfile, log, and anything under `.evolving/` that's gitignored survive unchanged in both shapes.
 
 **`synthesizeCrashLearnings(phase, cause)`.** Deterministic classifier keyed on `phase` and a structured `CrashCause` discriminated union. Returns both the machine-readable `reason: CrashReason` and a one-sentence human `learnings` string. See [decisions/003](./decisions/003-unified-learnings-field.md) for the learnings field, [decisions/014](./decisions/014-typed-crash-reason.md) for the reason taxonomy.
 

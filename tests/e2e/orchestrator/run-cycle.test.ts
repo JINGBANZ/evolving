@@ -1158,7 +1158,11 @@ async function withWorktreeSetup(
   try {
     runSync(repoRoot, "git", ["init", "--template=", "-q", "-b", "main"]);
     writeFileSync(join(repoRoot, "README.md"), "seed");
-    runSync(repoRoot, "git", ["add", "README.md"]);
+    // A realistic project gitignores its install dir, so the cycle's preflight
+    // clean (which honors .gitignore) leaves `node_modules/` intact across
+    // cycles — matching production, where deps survive between cycles.
+    writeFileSync(join(repoRoot, ".gitignore"), "node_modules/\n");
+    runSync(repoRoot, "git", ["add", "README.md", ".gitignore"]);
     runSync(repoRoot, "git", ["commit", "-q", "-m", "seed"]);
     const { worktreeRoot } = await addWorktree({ repoRoot, runId, baseBranch: "main" });
     // The seed file lives in the worktree too — write a passing test script.
@@ -1338,6 +1342,82 @@ describe("runCycle — preflight phase (Task 27)", () => {
       }
     });
   });
+
+  test("preflight reset+clean wipes a pre-existing orphan before the cycle proceeds (ADR 028)", async () => {
+    await withWorktreeSetup("orphan-clean", async ({ worktreeRoot }) => {
+      // An orphan: an untracked file an earlier crashed cycle left behind
+      // (`git reset --hard` keeps untracked files). Left in place it would
+      // fool the next Scout into treating it as an existing file and could be
+      // imported by a kept commit. The preflight clean wipes it at cycle start.
+      writeFileSync(join(worktreeRoot, "orphan-helper.ts"), "export const x = 1;\n");
+      const { runtime } = fakeRuntime([ok("scout", idleScout)]);
+      const { sandbox } = scriptedSandbox([{ match: () => true, result: passingTestSpawn }]);
+      const result = await runCycle({
+        ...baseDeps(worktreeRoot, runtime),
+        runId: "orphan-clean",
+        worktreeRoot,
+        sandbox,
+      });
+      expect(result.status).toBe("idle");
+      expect(existsSync(join(worktreeRoot, "orphan-helper.ts"))).toBe(false);
+    });
+  });
+
+  test("Worker under-stages a new file in the managed worktree → crash with reset", async () => {
+    await withWorktreeSetup("understage-wt", async ({ worktreeRoot }) => {
+      const runtime: AgentRuntime = {
+        async run(opts) {
+          const role = rolePromptForTool(opts);
+          if (role === "scout") {
+            return {
+              output: JSON.stringify(validScout()),
+              tokensUsed: 100,
+              durationMs: 50,
+              status: "ok",
+            };
+          }
+          if (role === "worker") {
+            // `git commit -am` stages the tracked mod but drops the new file.
+            // The preflight clean left a pristine tree, so `new.ts` is *new*
+            // dirt — caught by the post-commit assertion.
+            writeFileSync(join(worktreeRoot, "README.md"), "modified by worker\n");
+            writeFileSync(join(worktreeRoot, "new.ts"), "export const x = 1;\n");
+            runSync(worktreeRoot, "git", ["commit", "-qam", "under-staged"]);
+            return {
+              output: JSON.stringify(validWorker),
+              tokensUsed: 200,
+              durationMs: 50,
+              status: "ok",
+            };
+          }
+          throw new Error(`unexpected role ${role}`);
+        },
+      };
+      const { sandbox } = scriptedSandbox([{ match: () => true, result: passingTestSpawn }]);
+      const before = spawnSync("git", ["rev-parse", "HEAD"], {
+        cwd: worktreeRoot,
+        encoding: "utf8",
+      }).stdout.trim();
+      const result = await runCycle({
+        ...baseDeps(worktreeRoot, runtime),
+        runId: "understage-wt",
+        worktreeRoot,
+        sandbox,
+      });
+      const after = spawnSync("git", ["rev-parse", "HEAD"], {
+        cwd: worktreeRoot,
+        encoding: "utf8",
+      }).stdout.trim();
+
+      expect(result.status).toBe("crash");
+      expect(after).toBe(before); // partial commit reset away
+      if (result.status === "crash") {
+        expect(result.phase).toBe("worker");
+        expect(result.error).toContain("Worker commit incomplete");
+        expect(result.error).toContain("new.ts");
+      }
+    });
+  });
 });
 
 describe("runCycle — setup phase (Task 27)", () => {
@@ -1345,6 +1425,10 @@ describe("runCycle — setup phase (Task 27)", () => {
     await withWorktreeSetup("setup1", async ({ worktreeRoot, runDir }) => {
       const stamp = join(runDir, "last-install");
       writeFileSync(join(worktreeRoot, "package.json"), '{"name":"x"}');
+      // package.json is a tracked project file (so it survives the preflight
+      // clean, like in a real repo).
+      runSync(worktreeRoot, "git", ["add", "package.json"]);
+      runSync(worktreeRoot, "git", ["commit", "-q", "-m", "add package.json"]);
       // Sentinel `node_modules` does NOT exist → setup must run.
       const setupCommands: string[] = [];
       const { sandbox, spawns } = scriptedSandbox([
@@ -1407,6 +1491,8 @@ describe("runCycle — setup phase (Task 27)", () => {
       // current marker contents — setup must re-run.
       mkdirSync(join(worktreeRoot, "node_modules"));
       writeFileSync(join(worktreeRoot, "package.json"), '{"name":"x","version":"2"}');
+      runSync(worktreeRoot, "git", ["add", "package.json"]);
+      runSync(worktreeRoot, "git", ["commit", "-q", "-m", "add package.json"]);
       writeFileSync(stamp, "deadbeef".repeat(8));
 
       let setupRan = 0;
@@ -1460,6 +1546,8 @@ describe("runCycle — setup phase (Task 27)", () => {
       mkdirSync(join(worktreeRoot, "node_modules"));
       const marker = '{"name":"x"}';
       writeFileSync(join(worktreeRoot, "package.json"), marker);
+      runSync(worktreeRoot, "git", ["add", "package.json"]);
+      runSync(worktreeRoot, "git", ["commit", "-q", "-m", "add package.json"]);
       // Pre-compute the SHA-256 the orchestrator will compute, so the
       // hashes match and setup is skipped.
       const { createHash } = await import("node:crypto");

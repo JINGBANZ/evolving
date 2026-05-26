@@ -79,3 +79,4 @@ When a decision is reversed, write a new ADR that supersedes the old one. Update
 - [025 — Rebase + LLM-driven conflict resolution inside `evolving pr`](./025-rebase-and-conflict-resolution-in-pr.md)
 - [026 — Move the per-repo config under `.evolving/`](./026-config-under-dot-evolving.md)
 - [027 — Carry the previous cycle's baseline measurement forward when the tree is provably unchanged](./027-baseline-carry-forward.md)
+- [028 — Clean the managed worktree at preflight so every cycle starts pristine](./028-clean-managed-worktree-on-reset.md)
