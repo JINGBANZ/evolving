@@ -37,6 +37,9 @@ Signs a task is too large:
 - It introduces a new abstraction that needs follow-up cleanup.
 - "Refactor X" without a specific endpoint that can be checked.
 - A migration that requires data backfill.
+- It can only be verified by running the **whole** test suite rather than a scoped subset.
+
+**Verification cost is part of scope.** The Worker also runs under a per-cycle token ceiling, and the single biggest way to blow it is a \`successCriteria\` that can only be confirmed by re-running the *entire* test suite many times. Prefer a criterion the Worker can verify with a **scoped** command — one test file, one directory, one targeted check — over one whose only proof is "the whole suite still passes." A criterion that forces full-suite runs is both expensive to verify and a sign the change is too broad.
 
 ## Anti-overfitting check
 
@@ -101,6 +104,16 @@ Pick one and document the choice in \`notes\`. The Gatekeeper evaluates outcomes
 ## Tests
 
 You may run the project's test command during your phase as a fast feedback loop. Those test results are **for your own iteration only** — the orchestrator runs the authoritative post-work test independently. Make changes, run tests, iterate; then commit when you're satisfied.
+
+Keep these runs **scoped to the files your change affects and their tests** — not the whole suite. Re-running the entire test suite repeatedly is the single biggest way to exhaust your token budget before you commit.
+
+## Stay focused; don't chase failures you didn't cause
+
+You may notice a failing check — a red test, a coverage gate, a lint error — that is **pre-existing** and lives **outside \`task.where\`**: it was already broken before you touched anything. Do **not** fix it, and do **not** investigate whose fault it is (no stashing your work, no re-running the full suite on a clean tree, no bisecting). That spends your token budget on work the Scout never assigned, and it is a common cause of a cycle that runs out of budget before committing.
+
+Your bar is the project's **configured test command** — the same one the orchestrator re-runs to judge this cycle — over the files your change affects. A broader gate you invoke by hand (full-suite coverage thresholds, repo-wide lint) can fail for reasons that have nothing to do with your task or even with the code at all, and chasing that red is wasted budget. Iterate against your scoped tests and stop there.
+
+The one exception is breakage you **caused**: a caller you broke — even in a file outside \`task.where\` — is a consequence of your change, not a pre-existing failure, and fixing it is in scope. Your pre-write caller search exists to catch exactly this; if in doubt, a check that passed on the tree you started from and fails now is yours.
 
 ## Commit (exactly one)
 

@@ -730,7 +730,7 @@ Only one evolving process can run **per run** at a time. Different runs can run 
   },
   "safety": {
     "maxCyclesWithoutProgress": 5,
-    "maxTokensPerCycle": 2000000,
+    "maxTokensPerCycle": 3000000,
     "maxTotalTokens": 50000000
   },
   "retrospect": {
@@ -933,6 +933,7 @@ The per-agent subsections below describe only what each prompt *file* must conta
 - **Scope discipline as a hard rule**: the proposed task must fit a single Worker session (default 9-minute budget). Scout must produce `scopeJustification` — one sentence explaining why. If no small-enough task exists, return `{ kind: "idle", learnings }` instead.
 - The anti-overfitting self-check: *"If this exact issue disappeared tomorrow, would the fix still be worthwhile?"* If the answer is no, return `{ kind: "idle", learnings }` rather than proposing the task. A `kind: "task"` response always has `generalizable: true`.
 - **The binary-success-criteria rule as a hard requirement**, with the examples from §1 and these rejected patterns called out explicitly: "improve X", "make Y more robust", "refactor Z for clarity".
+- **Verification cost is part of scope.** The Worker runs under the per-cycle token ceiling (`safety.maxTokensPerCycle`, §10). A `successCriteria` whose only proof is a full-suite run is both a sign the task is too broad and a budget hazard; the Scout should prefer criteria verifiable by a scoped command (one file, one directory, one targeted check).
 
 ### `worker.md` must include
 
@@ -942,6 +943,7 @@ The per-agent subsections below describe only what each prompt *file* must conta
 - Tests run during the Worker phase are for self-correction only; the orchestrator's post-work run is authoritative.
 - Must produce exactly one commit (an empty commit with an explanation is allowed when the task turns out to be already satisfied). The commit must capture every file the Worker touched — the orchestrator asserts a clean worktree post-commit (§6) and crashes the cycle if a new or modified file is left uncommitted, since `git commit -am` / `git add -u` silently drop new files and would otherwise ship a commit whose tests only pass against the on-disk worktree.
 - If the cycle adds or changes feature code *and* removes test assertions, the `notes` field must explicitly justify the test edits — the Gatekeeper will treat silent test-weakening as grounds for discard.
+- **Pre-existing failures outside `task.where` are out of scope.** The Worker must not fix or investigate a failing check (red test, coverage gate, lint error) that was already broken and lies outside its task — no stashing, full-suite reruns on a clean tree, or bisecting, which burn the token budget on unassigned work. Its bar is the configured `testing.command` (§6, the same command the orchestrator re-runs to judge the cycle) over the files its change affects, not a broader hand-invoked gate. Breakage the Worker itself caused (e.g. a broken caller outside `task.where`) is in scope to fix.
 
 ### `gatekeeper.md` must include
 
