@@ -312,6 +312,43 @@ describe("createSandboxManager", () => {
     expect(env.BAZ).toBe("qux");
   });
 
+  test("spawn: passthrough keys colliding with managed env keys do NOT clobber them", async () => {
+    // Security regression: a profile that lists a managed key (HOME, PATH,
+    // LANG, TERM, and on macOS TMPDIR) in `envPassthrough` must not be able to
+    // overwrite the sandbox-private value with the user's real one. The
+    // managed set is derived from the keys assigned to `out`, so this holds
+    // even if a new managed key is added later.
+    const { adapter, captured } = makeAdapter();
+    const profile = buildSandboxProfile({
+      ...baseInputs,
+      envPassthrough: ["HOME", "PATH", "LANG", "TERM", "TMPDIR"],
+    });
+    const mgr = createSandboxManager({
+      profile,
+      asrt: adapter,
+      spawn: makeSpawn(undefined, captured),
+      platform: "darwin",
+    });
+    await mgr.spawn({
+      command: "echo",
+      cwd: "/work",
+      timeoutMs: 1000,
+      env: {
+        HOME: "/real/home",
+        PATH: "/real/bin",
+        LANG: "real_LANG",
+        TERM: "real-term",
+        TMPDIR: "/real/tmp",
+      },
+    });
+    const env = captured.spawnCalls[0]?.env ?? {};
+    expect(env.HOME).toBe(profile.env.home);
+    expect(env.PATH).toBe("/real/bin"); // sourced into out, not the real-home leak
+    expect(env.LANG).toBe("real_LANG");
+    expect(env.TERM).toBe("real-term");
+    expect(env.TMPDIR).toBe("/u/repo/.evolving/runs/abc12345/sandbox-tmp");
+  });
+
   test("spawn: passthrough keys missing from source are not forwarded", async () => {
     const { adapter, captured } = makeAdapter();
     const profile = buildSandboxProfile({ ...baseInputs, envPassthrough: ["FOO_BAR"] });

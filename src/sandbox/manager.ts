@@ -209,9 +209,13 @@ function filterEnv(
   // a user accidentally listing "HOME" in `runtime.env.passthrough` would
   // otherwise un-do the `$HOME` rewrite into the sandbox-private
   // `.evolving/runs/<runId>/sandbox-home/` and leak their real home
-  // directory into the sandbox. Same logic for PATH/LANG/TERM/TMPDIR —
-  // those have intentional sandbox values.
-  const managed = new Set(["HOME", "PATH", "LANG", "TERM", "TMPDIR"]);
+  // directory into the sandbox. Same logic for PATH/LANG/TERM/TMPDIR and the
+  // forwarded `LC_*` locale vars — those have intentional sandbox values.
+  // Derive the managed set from the keys actually assigned to `out` so it can
+  // never drift from them (a hardcoded list silently leaking the real value
+  // the moment the two disagree). TMPDIR is only managed on the platforms
+  // where it was set above.
+  const managed = new Set(Object.keys(out));
   for (const key of profile.env.passthrough) {
     if (managed.has(key)) continue;
     const val = source[key];
