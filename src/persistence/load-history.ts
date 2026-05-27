@@ -16,6 +16,7 @@
 import { readFile } from "node:fs/promises";
 import { type CycleEntry, cycleEntry } from "../schema/log-entry.js";
 import { errnoCode } from "../util/errors.js";
+import { parseJsonl } from "../util/jsonl.js";
 
 export interface LoadHistoryResult {
   entries: CycleEntry[];
@@ -33,24 +34,9 @@ export async function loadHistory(logPath: string): Promise<LoadHistoryResult> {
     throw err;
   }
 
-  const entries: CycleEntry[] = [];
-  let malformedSkipped = 0;
-  for (const line of raw.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch {
-      malformedSkipped++;
-      continue;
-    }
+  const { records, malformedSkipped } = parseJsonl(raw, (parsed) => {
     const r = cycleEntry.safeParse(parsed);
-    if (r.success) {
-      entries.push(r.data);
-    } else {
-      malformedSkipped++;
-    }
-  }
-  return { entries, malformedSkipped };
+    return r.success ? r.data : null;
+  });
+  return { entries: records, malformedSkipped };
 }
