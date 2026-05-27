@@ -16,6 +16,7 @@ import type {
   SandboxViolationStore,
 } from "@anthropic-ai/sandbox-runtime";
 import { SandboxManager as AsrtSandboxManager } from "@anthropic-ai/sandbox-runtime";
+import { AbortTimeoutGuard } from "../agent-runtime/adapters/abort-guard.js";
 import type { SandboxProfile } from "./profile.js";
 
 export interface SandboxedSpawnOpts {
@@ -240,13 +241,19 @@ export function createSandboxManager(opts: CreateSandboxManagerOpts): SandboxMan
 
   return {
     async spawn(spawnOpts) {
+      // TOCTOU-safe abort + timeout wiring (shared with the codex / ai-sdk
+      // adapters). The guard registers the external-abort listener BEFORE
+      // re-checking `signal.aborted`, closing the pre-abort race the old
+      // hand-rolled block left open, and exposes the precedence-resolved
+      // outcome (external abort wins over timeout) via `settle()`.
+      const guard = new AbortTimeoutGuard(spawnOpts.signal, spawnOpts.timeoutMs);
       // Pre-flight check: if the caller already aborted before we tried,
       // skip ASRT initialize/wrap/spawn entirely. `aborted: true` (and
       // `timedOut: false`) distinguishes this from a wall-clock timeout —
       // callers that map crashes from one but not the other (e.g.
       // `runCycle` treats a wall-clock setup timeout as a crash but an
       // external abort as the user's Ctrl+C) need the discriminator.
-      if (spawnOpts.signal?.aborted) {
+      if (guard.preAborted) {
         return {
           stdout: "",
           stderr: "",
@@ -272,29 +279,6 @@ export function createSandboxManager(opts: CreateSandboxManagerOpts): SandboxMan
       // sanctioned escape hatch — it refreshes the stored filesystem
       // policy so wrapWithSandbox below sees this manager's profile.
       asrt.updateConfig(asrtConfig);
-      const ctrl = new AbortController();
-      // Track WHICH side triggered the per-call controller so the catch /
-      // finally block can populate `timedOut` vs `aborted` correctly. The
-      // controller itself only exposes `aborted: true` once fired — it
-      // does not carry the reason without an explicit `AbortError`-style
-      // payload. Two local flags mirror the claude-cli adapter's pattern.
-      let timedOut = false;
-      let externallyAborted = false;
-      const timer = setTimeout(() => {
-        timedOut = true;
-        ctrl.abort();
-      }, spawnOpts.timeoutMs);
-      // Chain the caller-supplied signal into our per-call controller so an
-      // external abort tears down the spawned child. The listener is
-      // removed in the same `finally` that clears the timer to avoid
-      // leaking against long-lived orchestrator-scoped signals (the cycle
-      // signal is reused across baseline-tests / metrics / post-work /
-      // bash-tool spawns within one cycle).
-      const onExternalAbort = () => {
-        externallyAborted = true;
-        ctrl.abort();
-      };
-      spawnOpts.signal?.addEventListener("abort", onExternalAbort);
       const sourceEnv = spawnOpts.env ?? process.env;
       const filteredEnv = filterEnv(sourceEnv, profile, platform);
       // ASRT's macOS wrapper hardcodes a `TMPDIR` override into the
@@ -314,12 +298,12 @@ export function createSandboxManager(opts: CreateSandboxManagerOpts): SandboxMan
           spawnOpts.command,
           "/bin/sh",
           undefined,
-          ctrl.signal,
+          guard.abortSignal,
         );
         const r = await spawnFn(wrapped, {
           cwd: spawnOpts.cwd,
           env: filteredEnv,
-          signal: ctrl.signal,
+          signal: guard.abortSignal,
         });
         return {
           stdout: r.stdout,
@@ -330,25 +314,27 @@ export function createSandboxManager(opts: CreateSandboxManagerOpts): SandboxMan
           aborted: false,
         };
       } catch (err) {
-        if (ctrl.signal.aborted) {
-          // Distinguish wall-clock timeout from caller-driven cancellation
-          // via the local flags set by the timer and the external-abort
-          // listener. Both can fire in a tight race; the external-abort
-          // path takes precedence because the caller's intent is the
-          // more-specific cause (mirrors the adapter convention).
+        // `settle()` resolves the precedence (external abort wins over
+        // timeout when both fired in a tight race) and returns `null` when
+        // neither did — in which case the error is a real failure to
+        // rethrow rather than a cancellation.
+        const outcome = guard.settle();
+        if (outcome !== null) {
           return {
             stdout: "",
             stderr: "",
             exitCode: null,
             violations: asrt.getSandboxViolationStore(),
-            timedOut: timedOut && !externallyAborted,
-            aborted: externallyAborted,
+            timedOut: outcome === "timeout",
+            aborted: outcome === "aborted",
           };
         }
         throw err;
       } finally {
-        clearTimeout(timer);
-        spawnOpts.signal?.removeEventListener("abort", onExternalAbort);
+        // Idempotent: clears the timer and detaches the external-abort
+        // listener on the success / rethrow paths too (the catch above may
+        // have already called it).
+        guard.settle();
         if (priorClaudeTmpdir === undefined) delete process.env.CLAUDE_TMPDIR;
         else process.env.CLAUDE_TMPDIR = priorClaudeTmpdir;
         // Decrement ASRT's active-sandbox counter and remove any host
