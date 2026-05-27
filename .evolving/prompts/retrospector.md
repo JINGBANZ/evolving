@@ -39,14 +39,6 @@ For each suggestion, write a one-line `rationale` tying the edit to specific cyc
 
 ## Output
 
-```
-{
-  "windowSize": 20,
-  "patterns": [{ "description": "...", "cycles": [41, 43, 47] }],
-  "suggestions": [
-    { "promptFile": "scout" | "worker" | "gatekeeper", "diff": "<unified diff>", "rationale": "..." }
-  ]
-}
-```
+Return JSON matching the **Output schema** in the preamble: `windowSize`, the `patterns` you found (each with the `cycles` you cite as evidence), and your `suggestions` (each a `promptFile`, a unified-diff `diff`, and a one-line `rationale`).
 
 You **cannot** write to `.evolving/prompts/` — your toolset has no `writeFile`. Return the structured output; the orchestrator renders it as a markdown artifact for human review.

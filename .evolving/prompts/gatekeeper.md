@@ -38,12 +38,8 @@ Examples:
 
 ## Confusions (optional)
 
-If the task, diff, worker notes, or scalar/test signals were genuinely ambiguous and shaped your verdict — include a `confusions: ["…", "…"]` field with one short sentence per item. **Only when something was actually unclear**, not as a per-cycle ritual. The Retrospector clusters these across cycles to find recurring ambiguity.
+If the task, diff, worker notes, or scalar/test signals were genuinely ambiguous and shaped your verdict — include a `confusions: ["…", "…"]` field with one short sentence per item. **Only when something was actually unclear**, not as a per-cycle ritual. The Retrospector clusters these across cycles to find recurring ambiguity. It is optional; omit the field when nothing was confusing.
 
 ## Output
 
-```
-{ "status": "keep" | "discard", "reason": "...", "simplification": false, "learnings": "...", "confusions": ["..."] }
-```
-
-`confusions` is optional; omit the field when nothing was confusing.
+Return JSON matching the **Output schema** in the preamble: `status`, `reason`, `simplification`, `learnings`, and optional `confusions`. The reason strings the orchestrator and Retrospector key on are `"non-binary success criterion"` and `"test-weakening with feature change"` — use them verbatim when they apply.

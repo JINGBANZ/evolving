@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "goal": "simplify the codebase and refactoring while maintaining the same capability",
+  "goal": "1. refactoring the codebase following OOD development principle. 2. simpler code with better code quality. 3. identify bug and fix",
   "testing": {
     "command": "npm test",
     "coverageThreshold": 80
@@ -9,14 +9,14 @@
     "backend": "claude-cli",
     "timeoutMinutes": 15,
     "timeBudget": {
-      "scout": 3,
+      "scout": 5,
       "worker": 9,
       "gatekeeper": 3
     }
   },
   "safety": {
     "maxCyclesWithoutProgress": 5,
-    "maxTokensPerCycle": 2000000,
+    "maxTokensPerCycle": 3000000,
     "maxTotalTokens": 50000000
   },
   "retrospect": {

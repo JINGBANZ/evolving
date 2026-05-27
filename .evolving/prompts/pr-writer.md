@@ -37,8 +37,4 @@ Return a JSON object `{ "title": "...", "body": "..." }`:
 
 ## Output
 
-```
-{ "title": "...", "body": "..." }
-```
-
-The orchestrator validates against the schema before posting. Malformed output costs a retry; a second malformed output aborts the PR step without creating anything.
+Return JSON matching the **Output schema** in the preamble: `{ "title": ..., "body": ... }`. The orchestrator validates against the schema before posting. Malformed output costs a retry; a second malformed output aborts the PR step without creating anything.
