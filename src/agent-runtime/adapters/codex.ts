@@ -30,7 +30,7 @@ import type {
   AgentRuntime,
 } from "../types.js";
 import { formatStderrTail, makeResult } from "./result.js";
-import { defaultSpawn, type SpawnFn } from "./spawn.js";
+import { defaultSpawn, type SpawnFn, StdoutLineBuffer } from "./spawn.js";
 
 export type { SpawnFn };
 
@@ -116,12 +116,9 @@ async function runOnceCodex(
   child.stdout?.setEncoding("utf8");
   child.stderr?.setEncoding("utf8");
 
-  let stdoutResidue = "";
+  const lineBuffer = new StdoutLineBuffer();
   child.stdout?.on("data", (chunk: string) => {
-    const combined = stdoutResidue + chunk;
-    const lines = combined.split("\n");
-    stdoutResidue = lines.pop() ?? "";
-    for (const line of lines) consumeJsonlLine(line, collected, run.onActivity);
+    for (const line of lineBuffer.push(chunk)) consumeJsonlLine(line, collected, run.onActivity);
   });
   child.stderr?.on("data", (chunk: string) => {
     stderrBuf += chunk;
@@ -132,7 +129,8 @@ async function runOnceCodex(
     child.once("error", () => resolve(null));
   });
   // Drain any final residue line that didn't end with a newline.
-  if (stdoutResidue.length > 0) consumeJsonlLine(stdoutResidue, collected, run.onActivity);
+  const residue = lineBuffer.flush();
+  if (residue !== null) consumeJsonlLine(residue, collected, run.onActivity);
   completed = true;
   clearTimeout(timer);
   run.signal?.removeEventListener("abort", onExternalAbort);

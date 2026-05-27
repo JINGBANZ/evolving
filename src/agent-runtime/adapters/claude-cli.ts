@@ -29,7 +29,7 @@ import {
   parseClaudeStreamLine,
 } from "./claude-stream.js";
 import { formatStderrTail, makeResult } from "./result.js";
-import { defaultSpawn, type SpawnFn } from "./spawn.js";
+import { defaultSpawn, type SpawnFn, StdoutLineBuffer } from "./spawn.js";
 
 export type { SpawnFn };
 
@@ -198,12 +198,9 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
   child.stdout?.setEncoding("utf8");
   child.stderr?.setEncoding("utf8");
 
-  let stdoutResidue = "";
+  const lineBuffer = new StdoutLineBuffer();
   child.stdout?.on("data", (chunk: string) => {
-    const combined = stdoutResidue + chunk;
-    const lines = combined.split("\n");
-    stdoutResidue = lines.pop() ?? "";
-    for (const line of lines) {
+    for (const line of lineBuffer.push(chunk)) {
       // Any non-empty line on stdout proves the child is alive. We bump the
       // inactivity timer here rather than only on parsed events because
       // Claude Code emits many stream-json event kinds (`tool_result`,
@@ -234,10 +231,11 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     child.once("close", (code) => resolve(code));
     child.once("error", () => resolve(null));
   });
-  if (stdoutResidue.length > 0) {
+  const residue = lineBuffer.flush();
+  if (residue !== null) {
     // No `lastEventAt` bump here: this branch only runs after the child
     // has closed, so the stall timer is moot.
-    for (const event of parseClaudeStreamLine(stdoutResidue)) {
+    for (const event of parseClaudeStreamLine(residue)) {
       events.push(event);
       emitActivity(run.onActivity, event);
     }
