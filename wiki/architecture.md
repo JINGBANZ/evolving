@@ -296,7 +296,7 @@ src/
 Tests are split into three tiers under `tests/`, each mirroring `src/`:
 
 - **`tests/unit/`** — pure-function tests. No filesystem, no spawn, no git, no network. Cover schemas, pure transforms, and modules with all dependencies injected. Run in milliseconds.
-- **`tests/integration/`** — single-module tests with real I/O. Real git via `withTempGitRepo`, real `spawn` for tools that shell out, real fs for persistence, real `@modelcontextprotocol/sdk` `Client` for MCP.
+- **`tests/integration/`** — single-module tests with real I/O. Real git via `withTempGitRepo`, real `spawn` for tools that shell out, real fs for persistence.
 - **`tests/e2e/`** — multi-module flows that exercise the cycle pipeline or CLI commands end-to-end. Real git, real lockfile, real signal handlers — the agent runtime is the only mocked surface.
 
 Shared helpers (e.g. `withTempGitRepo`) live under `tests/helpers/` and are not test files. Tier-specific scripts (`bun run test:unit` / `:integration` / `:e2e`) speed up local iteration; the full `bun test` is the authoritative gate (it's what enforces the 95% coverage floor).
