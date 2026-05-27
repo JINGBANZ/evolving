@@ -30,6 +30,7 @@ import {
 } from "./claude-stream.js";
 import { formatExitError, makeResult } from "./result.js";
 import { defaultSpawn, type SpawnFn, StdoutLineBuffer } from "./spawn.js";
+import { StallDetector } from "./stall-detector.js";
 
 export type { SpawnFn };
 
@@ -135,9 +136,7 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
   // callback cannot clobber a successful run after the child closed.
   let completed = false;
   let timedOut = false;
-  let stalled = false;
   let aborted = false;
-  let lastEventAt = Date.now();
   // Chain the caller-supplied signal FIRST, before any pre-aborted check.
   // Otherwise an abort fired between an entry-point `signal.aborted` check
   // and the `addEventListener` call would be lost: the listener would
@@ -165,19 +164,12 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     timedOut = true;
     abortController.abort();
   }, run.timeoutMs);
-  // Stall detection: poll at half the inactivity threshold so a real
-  // stall is caught within `stallTimeoutMs * 1.5` worst-case. Resets
-  // implicitly on every parsed event in the stdout `data` handler below.
-  const stallChecker = setInterval(
-    () => {
-      if (completed) return;
-      if (Date.now() - lastEventAt > ctx.stallTimeoutMs) {
-        stalled = true;
-        abortController.abort();
-      }
-    },
-    Math.max(1, Math.floor(ctx.stallTimeoutMs / 2)),
-  );
+  // Stall detection: abort if the stdout event stream goes silent past the
+  // inactivity threshold. Bumped on every proof-of-life line in the stdout
+  // `data` handler below.
+  const stallDetector = new StallDetector(ctx.stallTimeoutMs, () => {
+    abortController.abort();
+  });
 
   // Single teardown for both the spawn-error path and the post-close path:
   // mark the run complete (short-circuiting any queued timer callback),
@@ -186,7 +178,7 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
   const teardown = () => {
     completed = true;
     clearTimeout(timer);
-    clearInterval(stallChecker);
+    stallDetector.stop();
     run.signal?.removeEventListener("abort", onExternalAbort);
   };
 
@@ -214,7 +206,7 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
       // Claude Code emits many stream-json event kinds (`tool_result`,
       // thinking blocks) that `parseClaudeStreamLine` deliberately drops —
       // those still mean the agent is working.
-      if (line.length > 0) lastEventAt = Date.now();
+      if (line.length > 0) stallDetector.bump();
       for (const event of parseClaudeStreamLine(line)) {
         events.push(event);
         emitActivity(run.onActivity, event);
@@ -241,7 +233,7 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
   });
   const residue = lineBuffer.flush();
   if (residue !== null) {
-    // No `lastEventAt` bump here: this branch only runs after the child
+    // No `stallDetector.bump()` here: this branch only runs after the child
     // has closed, so the stall timer is moot.
     for (const event of parseClaudeStreamLine(residue)) {
       events.push(event);
@@ -262,7 +254,7 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
   if (aborted) {
     return makeResult(startedAt, "", final.tokensUsed, "aborted");
   }
-  if (stalled) {
+  if (stallDetector.isStalled) {
     return makeResult(startedAt, "", final.tokensUsed, "stalled");
   }
   if (timedOut) {
