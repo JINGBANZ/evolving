@@ -29,6 +29,7 @@ import type {
   AgentRunOptions,
   AgentRuntime,
 } from "../types.js";
+import { AbortTimeoutGuard } from "./abort-guard.js";
 import { formatStderrTail, makeResult } from "./result.js";
 import { defaultSpawn, type SpawnFn, StdoutLineBuffer } from "./spawn.js";
 
@@ -76,38 +77,16 @@ async function runOnceCodex(
   ];
 
   const startedAt = Date.now();
-  const abortController = new AbortController();
-  let completed = false;
-  let timedOut = false;
-  let aborted = false;
-  // Register the external-abort listener FIRST, then re-check
-  // `signal.aborted`. This closes the TOCTOU window where an abort fired
-  // between an entry-point check and the listener install would be lost
-  // — the listener would never run, the child would complete, and the
-  // status would be reported as `ok` / `timeout` instead of `aborted`.
-  const onExternalAbort = () => {
-    if (completed) return;
-    aborted = true;
-    abortController.abort();
-  };
-  run.signal?.addEventListener("abort", onExternalAbort);
-  if (run.signal?.aborted) {
-    run.signal.removeEventListener("abort", onExternalAbort);
+  const guard = new AbortTimeoutGuard(run.signal, run.timeoutMs);
+  if (guard.preAborted) {
     return makeResult(startedAt, "", 0, "aborted");
   }
-  const timer = setTimeout(() => {
-    if (completed) return;
-    timedOut = true;
-    abortController.abort();
-  }, run.timeoutMs);
 
   let child: ChildProcess;
   try {
-    child = spawnFn(binary, args, { cwd: run.workingDir, signal: abortController.signal });
+    child = spawnFn(binary, args, { cwd: run.workingDir, signal: guard.abortSignal });
   } catch (err) {
-    completed = true;
-    clearTimeout(timer);
-    run.signal?.removeEventListener("abort", onExternalAbort);
+    guard.settle();
     return makeResult(startedAt, errorMessage(err), 0, "error");
   }
 
@@ -131,16 +110,12 @@ async function runOnceCodex(
   // Drain any final residue line that didn't end with a newline.
   const residue = lineBuffer.flush();
   if (residue !== null) consumeJsonlLine(residue, collected, run.onActivity);
-  completed = true;
-  clearTimeout(timer);
-  run.signal?.removeEventListener("abort", onExternalAbort);
 
-  // External abort takes precedence over timeout: when both fired in a
-  // tight race, the caller-driven cancel is the more-specific cause.
-  if (aborted) {
+  const outcome = guard.settle();
+  if (outcome === "aborted") {
     return makeResult(startedAt, "", collected.totalTokens, "aborted");
   }
-  if (timedOut) {
+  if (outcome === "timeout") {
     return makeResult(startedAt, "", collected.totalTokens, "timeout");
   }
   if (exitCode === 0) {
