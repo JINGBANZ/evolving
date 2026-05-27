@@ -49,6 +49,7 @@ import { createSandboxManager, type SandboxManager } from "../sandbox/manager.js
 import { buildSandboxProfile } from "../sandbox/profile.js";
 import type { Config } from "../schema/config.js";
 import type { TestResult } from "../schema/test-result.js";
+import { errnoCode, errorMessage } from "../util/errors.js";
 import { runBaselinePreflight } from "./baseline-preflight.js";
 
 export interface RunCommandOptions {
@@ -211,12 +212,12 @@ export async function runCommand(
   try {
     await scrubBareRepoPlants(layout.worktreeRoot, layout.runId);
   } catch (err) {
-    return { kind: "branch-error", reason: (err as Error).message };
+    return { kind: "branch-error", reason: errorMessage(err) };
   }
   try {
     await verifyOnBranch(cycleCwd, layout.branch);
   } catch (err) {
-    return { kind: "branch-error", reason: (err as Error).message };
+    return { kind: "branch-error", reason: errorMessage(err) };
   }
   if (!(await isCleanWorkingTree(cycleCwd))) {
     return {
@@ -230,7 +231,7 @@ export async function runCommand(
   try {
     config = await loadConfig(configPath);
   } catch (err) {
-    return { kind: "config-error", reason: (err as Error).message };
+    return { kind: "config-error", reason: errorMessage(err) };
   }
 
   // Lockfile acquisition.
@@ -534,7 +535,7 @@ export async function runCommand(
           await runGit(cycleCwd, ["reset", "--hard", "HEAD"]);
         }
       } catch (err) {
-        io.print(`reset failed: ${(err as Error).message}`);
+        io.print(`reset failed: ${errorMessage(err)}`);
       }
     }
     await releaseLock(layout.lockPath);
@@ -613,7 +614,7 @@ async function loadRolePrompts(promptsDir: string): Promise<Record<AgentRole, st
     try {
       result[role] = await readFile(join(promptsDir, filename), "utf8");
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      if (errnoCode(err) !== "ENOENT") throw err;
       // Missing file → fall back to the bundled default. `evolving init`
       // scaffolds these on first run; this fallback covers a half-init'd
       // setup or a deleted file.

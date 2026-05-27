@@ -70,7 +70,8 @@ import type {
   ViolationSummary,
 } from "../schema/log-entry.js";
 import type { TestResult } from "../schema/test-result.js";
-import { errorMessage } from "../util/error-message.js";
+import { errorMessage } from "../util/errors.js";
+import { summarize } from "../util/strings.js";
 import { runBuiltinLoc } from "./builtin-metrics.js";
 import type { CarriedBaseline } from "./carried-baseline.js";
 import {
@@ -424,7 +425,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       return crashEntry(
         deps,
         "baseline",
-        { kind: "runtime_error", message: summarize(baseline.raw) },
+        { kind: "runtime_error", message: summarize(baseline.raw, 200) },
         startedAt,
         tokenTotals,
         null,
@@ -1467,9 +1468,4 @@ function hashFile(path: string): string {
 function readStamp(path: string | undefined): string | null {
   if (!path || !existsSync(path)) return null;
   return readFileSync(path, "utf8").trim();
-}
-
-function summarize(s: string, max = 200): string {
-  const flat = s.trim().replace(/\s+/g, " ");
-  return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`;
 }

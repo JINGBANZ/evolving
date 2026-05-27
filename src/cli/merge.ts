@@ -25,7 +25,7 @@
 
 import { createInterface } from "node:readline/promises";
 import { getCurrentBranch } from "../git/branch.js";
-import { GitError, runGit } from "../git/run-git.js";
+import { assertGitError, GitError, runGit } from "../git/run-git.js";
 import { type RunRecord, resolveRun } from "../persistence/run-registry.js";
 
 export interface MergeCommandOptions {
@@ -201,7 +201,7 @@ export async function mergeCommand(
   try {
     await runGit(opts.cwd, ["merge", "--no-edit", sourceBranch]);
   } catch (err) {
-    if (!(err instanceof GitError)) throw err;
+    assertGitError(err);
     const unmergedPaths = await hasUnmergedPaths(opts.cwd);
     if (unmergedPaths) {
       io.print(`Merge conflict — resolve files then \`git commit\`. ${err.message}`);

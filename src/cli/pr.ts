@@ -60,12 +60,13 @@ import {
 import { runPrWriter } from "../agent-runtime/run-agent.js";
 import { type AgentRuntime, runtimeFromConfig } from "../agent-runtime/runtime.js";
 import type { AgentActivityEvent, AgentRole } from "../agent-runtime/types.js";
-import { runGit as defaultRunGit, GitError } from "../git/run-git.js";
+import { assertGitError, runGit as defaultRunGit, GitError } from "../git/run-git.js";
 import { loadConfig } from "../persistence/config-loader.js";
 import { loadHistory } from "../persistence/load-history.js";
 import { resolveRunPaths } from "../persistence/run-paths.js";
 import { type RunRecord, resolveRun } from "../persistence/run-registry.js";
 import type { KeepEntry } from "../schema/log-entry.js";
+import { errnoCode, errorMessage } from "../util/errors.js";
 import { defaultInstallSignalHandlers, formatActivityLine, type SignalHandlers } from "./run.js";
 
 /**
@@ -186,7 +187,7 @@ export async function prCommand(opts: PrCommandOptions, io: PrCommandIO): Promis
   try {
     config = await loadConfig(join(opts.cwd, ".evolving/config.json"));
   } catch (err) {
-    const reason = (err as Error).message;
+    const reason = errorMessage(err);
     io.print(`pr aborted: ${reason}`);
     return { kind: "config-error", reason };
   }
@@ -317,7 +318,7 @@ export async function prCommand(opts: PrCommandOptions, io: PrCommandIO): Promis
     try {
       diffStat = await runGit(layout.worktreeRoot, ["diff", "--stat", `${base}..${layout.branch}`]);
     } catch (err) {
-      if (!(err instanceof GitError)) throw err;
+      assertGitError(err);
     }
 
     // Load history and build the keep-entry map. Rebase rewrote the commit
@@ -673,7 +674,7 @@ async function rebaseWithConflictResolution(opts: RebaseLoopOpts): Promise<Rebas
         await opts.runGit(opts.worktreeRoot, args);
         return { kind: "ok" };
       } catch (err) {
-        if (!(err instanceof GitError)) throw err;
+        assertGitError(err);
         lastGitErr = err;
       }
       firstAttempt = false;
@@ -779,7 +780,7 @@ async function findResidualMarkers(
     } catch (err) {
       // The agent may have deleted the file as part of resolving the conflict
       // (e.g. accepted upstream's removal). Missing file → no markers to flag.
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
+      if (errnoCode(err) === "ENOENT") continue;
       throw err;
     }
     if (hasConflictMarker(content)) bad.push(file);
@@ -950,7 +951,7 @@ async function loadRolePrompts(promptsDir: string): Promise<Record<AgentRole, st
     try {
       result[role] = await readFile(join(promptsDir, filename), "utf8");
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      if (errnoCode(err) !== "ENOENT") throw err;
       if (role === "pr-writer") {
         result[role] = PR_WRITER_PROMPT_DEFAULT;
       } else {
@@ -970,7 +971,7 @@ async function loadConflictResolverPrompt(promptsDir: string): Promise<string> {
   try {
     return await readFile(join(promptsDir, "conflict-resolver.md"), "utf8");
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    if (errnoCode(err) !== "ENOENT") throw err;
     return CONFLICT_RESOLVER_PROMPT_DEFAULT;
   }
 }

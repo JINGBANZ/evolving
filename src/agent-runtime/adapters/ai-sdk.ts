@@ -21,8 +21,9 @@ import type {
   ToolSet,
 } from "ai";
 import { generateText, stepCountIs } from "ai";
-import { errorMessage } from "../../util/error-message.js";
+import { errorMessage } from "../../util/errors.js";
 import type { AgentResult, AgentRunOptions, AgentRuntime } from "../types.js";
+import { makeResult } from "./result.js";
 
 /**
  * Injectable seam — defaults to the AI SDK's `generateText`. Tests substitute
@@ -161,7 +162,7 @@ async function runOnceAiSdk(
   run.signal?.addEventListener("abort", onExternalAbort);
   if (run.signal?.aborted) {
     run.signal.removeEventListener("abort", onExternalAbort);
-    return { output: "", tokensUsed: 0, durationMs: Date.now() - startedAt, status: "aborted" };
+    return makeResult(startedAt, "", 0, "aborted");
   }
   const timer = setTimeout(() => {
     if (completed) return;
@@ -191,21 +192,16 @@ async function runOnceAiSdk(
   // a tight race (timer and external abort within the same microtask), the
   // caller-driven cancel is the more-specific cause.
   if (aborted) {
-    return { output: "", tokensUsed: 0, durationMs: Date.now() - startedAt, status: "aborted" };
+    return makeResult(startedAt, "", 0, "aborted");
   }
   if (timedOut) {
-    return { output: "", tokensUsed: 0, durationMs: Date.now() - startedAt, status: "timeout" };
+    return makeResult(startedAt, "", 0, "timeout");
   }
   if (caught) {
-    return {
-      output: errorMessage(caught),
-      tokensUsed: 0,
-      durationMs: Date.now() - startedAt,
-      status: "error",
-    };
+    return makeResult(startedAt, errorMessage(caught), 0, "error");
   }
   if (!result) {
-    return { output: "", tokensUsed: 0, durationMs: Date.now() - startedAt, status: "error" };
+    return makeResult(startedAt, "", 0, "error");
   }
 
   // `finishReason === "stop"` means the model decided it's done. `length`
@@ -213,14 +209,12 @@ async function runOnceAiSdk(
   // model emitted a final answer — both leave the orchestrator without a
   // schema-parseable verdict, so surface as error with diagnostic.
   const ok = result.finishReason === "stop";
-  return {
-    output: ok
-      ? result.text
-      : `agent ended with finishReason=${result.finishReason}: ${result.text}`,
-    tokensUsed: aiSdkTotalTokens(result.totalUsage),
-    durationMs: Date.now() - startedAt,
-    status: ok ? "ok" : "error",
-  };
+  return makeResult(
+    startedAt,
+    ok ? result.text : `agent ended with finishReason=${result.finishReason}: ${result.text}`,
+    aiSdkTotalTokens(result.totalUsage),
+    ok ? "ok" : "error",
+  );
 }
 
 /**

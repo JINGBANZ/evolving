@@ -35,7 +35,11 @@ Pure — no I/O, no git. Consumes a plain-object `GitDiffSummary` from the git h
 
 ### Shared utilities
 
-- `src/util/error-message.ts` (`errorMessage(err: unknown) → string`) — single shared `Error.message` / `String(err)` formatter. Used by `cli.ts`, every runtime adapter, and `run-cycle.ts` to render caught `unknown` values into stable log strings.
+Generic, domain-agnostic helpers grouped by concern under `src/util/` (see [decisions/029](./decisions/029-grouped-helper-modules.md)):
+
+- `src/util/errors.ts` — `errorMessage(err: unknown) → string` (single `Error.message` / `String(err)` formatter, used by `cli.ts`, every runtime adapter, and `run-cycle.ts`) and `errnoCode(err: unknown) → string | undefined` (reads the errno `.code`, replacing repeated `(err as NodeJS.ErrnoException).code` casts across the CLI and persistence layers).
+- `src/util/strings.ts` — `summarize(s, max) → string` (collapse whitespace, trim, truncate with an ellipsis). Shared by the crash-learnings classifier and the cycle loop.
+- `src/util/coerce.ts` — `isRecord`, `numberOr`, `stringOr`: narrow an `unknown` decoded-JSON value to a typed value with a fallback. Used by the adapter JSONL/stream parsers.
 
 ### Persistence
 

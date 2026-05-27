@@ -51,6 +51,10 @@ One convention that's easy to miss because it isn't enforced by a failing test:
 
 - **Tests live under `tests/`, never beside the source.** The tree is `tests/{unit,integration,e2e}/` mirroring `src/` (see `wiki/architecture.md` → "Test tiers"). A test for `src/foo/bar.ts` goes in `tests/unit/foo/bar.test.ts` (or the matching tier), **not** `src/foo/bar.test.ts`. The diff classifier counts any `*.test.ts` as a test file regardless of location, so a misplaced test still "passes" — placement is a convention you must follow deliberately, not one the gate catches.
 
+### Group helpers by concern; don't add a file per function.
+
+Shared helpers are organized by concern, not one-function-per-file. Generic, domain-agnostic helpers live in `src/util/<concern>.ts` (`errors.ts`, `strings.ts`, `coerce.ts`). A helper that depends on a domain type lives with the module that owns that type — `assertGitError` sits in `git/run-git.ts` beside `GitError`; the adapter result/stderr builders sit in `agent-runtime/adapters/result.ts`. To add a helper, extend the module whose concern it shares; create a new file only when a genuinely new concern arrives (the same "promote when earned, don't pre-decompose" rule the wiki applies to pages). See [ADR 029](./wiki/decisions/029-grouped-helper-modules.md).
+
 ### Fix the root cause. Don't patch around it.
 
 **Patching the symptom is tech debt.** Find the root cause and fix it — the optimal, future-proof solution, even when it's bigger. "Minimum-necessary change" prevents scope creep; it does not license symptomatic patches. When both options exist, name them and let the human pick.

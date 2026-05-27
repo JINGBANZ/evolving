@@ -23,6 +23,7 @@ import { loadHistory } from "../persistence/load-history.js";
 import { resolveRunPaths } from "../persistence/run-paths.js";
 import { type RunRecord, resolveRun } from "../persistence/run-registry.js";
 import type { CycleEntry } from "../schema/log-entry.js";
+import { errnoCode, errorMessage } from "../util/errors.js";
 import { type RetrospectiveMeta, renderRetrospective } from "./render-retrospective.js";
 import { formatActivityLine } from "./run.js";
 
@@ -109,7 +110,7 @@ export async function retrospectCommand(
   try {
     config = await loadConfig(join(opts.cwd, ".evolving/config.json"));
   } catch (err) {
-    const reason = (err as Error).message;
+    const reason = errorMessage(err);
     io.print(`retrospect aborted: ${reason}`);
     return { kind: "config-error", reason };
   }
@@ -222,7 +223,7 @@ async function readPromptFile(path: string, fallback = ""): Promise<string> {
   try {
     return await readFile(path, "utf8");
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return fallback;
+    if (errnoCode(err) === "ENOENT") return fallback;
     throw err;
   }
 }

@@ -20,7 +20,8 @@
  */
 
 import type { ChildProcess } from "node:child_process";
-import { errorMessage } from "../../util/error-message.js";
+import { isRecord, numberOr, stringOr } from "../../util/coerce.js";
+import { errorMessage } from "../../util/errors.js";
 import type {
   AgentActivityEvent,
   AgentResult,
@@ -28,10 +29,8 @@ import type {
   AgentRunOptions,
   AgentRuntime,
 } from "../types.js";
-import { isRecord } from "./is-record.js";
-import { numberOr } from "./number-or.js";
+import { formatStderrTail, makeResult } from "./result.js";
 import { defaultSpawn, type SpawnFn } from "./spawn.js";
-import { formatStderrTail } from "./stderr-tail.js";
 
 export type { SpawnFn };
 
@@ -94,7 +93,7 @@ async function runOnceCodex(
   run.signal?.addEventListener("abort", onExternalAbort);
   if (run.signal?.aborted) {
     run.signal.removeEventListener("abort", onExternalAbort);
-    return { output: "", tokensUsed: 0, durationMs: Date.now() - startedAt, status: "aborted" };
+    return makeResult(startedAt, "", 0, "aborted");
   }
   const timer = setTimeout(() => {
     if (completed) return;
@@ -109,12 +108,7 @@ async function runOnceCodex(
     completed = true;
     clearTimeout(timer);
     run.signal?.removeEventListener("abort", onExternalAbort);
-    return {
-      output: errorMessage(err),
-      tokensUsed: 0,
-      durationMs: Date.now() - startedAt,
-      status: "error",
-    };
+    return makeResult(startedAt, errorMessage(err), 0, "error");
   }
 
   const collected: CollectedEvents = { finalText: "", totalTokens: 0, errors: [] };
@@ -146,39 +140,24 @@ async function runOnceCodex(
   // External abort takes precedence over timeout: when both fired in a
   // tight race, the caller-driven cancel is the more-specific cause.
   if (aborted) {
-    return {
-      output: "",
-      tokensUsed: collected.totalTokens,
-      durationMs: Date.now() - startedAt,
-      status: "aborted",
-    };
+    return makeResult(startedAt, "", collected.totalTokens, "aborted");
   }
   if (timedOut) {
-    return {
-      output: "",
-      tokensUsed: collected.totalTokens,
-      durationMs: Date.now() - startedAt,
-      status: "timeout",
-    };
+    return makeResult(startedAt, "", collected.totalTokens, "timeout");
   }
   if (exitCode === 0) {
-    return {
-      output: collected.finalText,
-      tokensUsed: collected.totalTokens,
-      durationMs: Date.now() - startedAt,
-      status: "ok",
-    };
+    return makeResult(startedAt, collected.finalText, collected.totalTokens, "ok");
   }
   // Non-zero exit: surface a diagnostic combining any error events the JSONL
   // stream emitted with the tail of stderr, so the orchestrator's
   // crash-learnings synthesizer has something specific to chew on.
   const reasons = collected.errors.length > 0 ? collected.errors.join("; ") : "no error event";
-  return {
-    output: `codex exec exited ${exitCode}: ${reasons}${formatStderrTail(stderrBuf)}`,
-    tokensUsed: collected.totalTokens,
-    durationMs: Date.now() - startedAt,
-    status: "error",
-  };
+  return makeResult(
+    startedAt,
+    `codex exec exited ${exitCode}: ${reasons}${formatStderrTail(stderrBuf)}`,
+    collected.totalTokens,
+    "error",
+  );
 }
 
 interface CollectedEvents {
@@ -265,7 +244,7 @@ function consumeJsonlLine(
  * for MCP) without per-tool plumbing here.
  */
 function itemStartedToActivity(item: Record<string, unknown>): AgentActivityEvent | null {
-  const itemType = typeof item.type === "string" ? item.type : "";
+  const itemType = stringOr(item.type);
   if (itemType.length === 0) return null;
   if (itemType === "agent_message" || itemType === "reasoning") return null;
   const input: Record<string, unknown> = {};

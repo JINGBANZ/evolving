@@ -287,13 +287,16 @@ src/
 ├── git/                    Impure git plumbing wrappers. The classifier's
 │                           upstream — produces the `GitDiffSummary` it consumes.
 ├── agent-runtime/          Agent runtime primitives (loop detector, etc.).
-└── tool/                   Tool-layer utilities (output truncation, etc.).
+└── util/                   Generic, domain-agnostic helpers grouped by
+                            concern: `errors.ts`, `strings.ts`, `coerce.ts`.
 ```
+
+**Helpers are grouped by concern, not split one-function-per-file.** Cross-cutting helpers that no single domain owns live in `src/util/<concern>.ts` — `errors.ts` (read info out of caught `unknown`), `strings.ts` (string shaping), `coerce.ts` (narrow `unknown` to a typed value). A helper that *does* belong to one domain lives with the module that owns its type, not in `util/` — e.g. `assertGitError` sits in `git/run-git.ts` beside the `GitError` it guards, and the adapter result/stderr builders sit in `agent-runtime/adapters/result.ts`. Add a new function to the module whose concern it shares; create a new file only when a genuinely new concern arrives. See [decisions/029](./decisions/029-grouped-helper-modules.md).
 
 Tests are split into three tiers under `tests/`, each mirroring `src/`:
 
 - **`tests/unit/`** — pure-function tests. No filesystem, no spawn, no git, no network. Cover schemas, pure transforms, and modules with all dependencies injected. Run in milliseconds.
-- **`tests/integration/`** — single-module tests with real I/O. Real git via `withTempGitRepo`, real `spawn` for tools that shell out, real fs for persistence, real `@modelcontextprotocol/sdk` `Client` for MCP.
+- **`tests/integration/`** — single-module tests with real I/O. Real git via `withTempGitRepo`, real `spawn` for tools that shell out, real fs for persistence.
 - **`tests/e2e/`** — multi-module flows that exercise the cycle pipeline or CLI commands end-to-end. Real git, real lockfile, real signal handlers — the agent runtime is the only mocked surface.
 
 Shared helpers (e.g. `withTempGitRepo`) live under `tests/helpers/` and are not test files. Tier-specific scripts (`bun run test:unit` / `:integration` / `:e2e`) speed up local iteration; the full `bun test` is the authoritative gate (it's what enforces the 95% coverage floor).

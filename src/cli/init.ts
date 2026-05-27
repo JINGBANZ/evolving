@@ -43,6 +43,7 @@ import { createSandboxManager, type SandboxManager } from "../sandbox/manager.js
 import { type PreflightDeps, sandboxPreflight } from "../sandbox/preflight.js";
 import { buildSandboxProfile } from "../sandbox/profile.js";
 import { BACKEND_NAMES, type BackendName, type Config } from "../schema/config.js";
+import { errnoCode, errorMessage } from "../util/errors.js";
 import { detectSetup, type Setup } from "./setup-detect.js";
 
 /**
@@ -349,8 +350,8 @@ export async function initCommand(
     // `git config --get` exits 1 when the key is unset — that's the common
     // case (ref-files backend) and means we proceed.
     if (!(err instanceof GitError && err.exitCode === 1)) {
-      io.print(`init aborted: ${(err as Error).message}`);
-      return { kind: "git-error", reason: (err as Error).message };
+      io.print(`init aborted: ${errorMessage(err)}`);
+      return { kind: "git-error", reason: errorMessage(err) };
     }
   }
   if (refStorage === "reftable") {
@@ -386,22 +387,22 @@ export async function initCommand(
       break;
     } catch (err) {
       // Parents may not exist on first run; create then retry once.
-      const code = (err as NodeJS.ErrnoException).code;
+      const code = errnoCode(err);
       if (code === "ENOENT") {
         mkdirSync(join(opts.cwd, ".evolving", "runs"), { recursive: true });
         try {
           mkdirSync(paths.runDir, { recursive: false, mode: 0o755 });
           break;
         } catch (err2) {
-          if ((err2 as NodeJS.ErrnoException).code !== "EEXIST") {
-            io.print(`init aborted: ${(err2 as Error).message}`);
-            return { kind: "git-error", reason: (err2 as Error).message };
+          if (errnoCode(err2) !== "EEXIST") {
+            io.print(`init aborted: ${errorMessage(err2)}`);
+            return { kind: "git-error", reason: errorMessage(err2) };
           }
           // EEXIST — fall through to next attempt.
         }
       } else if (code !== "EEXIST") {
-        io.print(`init aborted: ${(err as Error).message}`);
-        return { kind: "git-error", reason: (err as Error).message };
+        io.print(`init aborted: ${errorMessage(err)}`);
+        return { kind: "git-error", reason: errorMessage(err) };
       }
       paths = null;
     }
@@ -427,7 +428,7 @@ export async function initCommand(
     });
   } catch (err) {
     await runRollback(rollback);
-    const reason = (err as Error).message;
+    const reason = errorMessage(err);
     io.print(`init aborted: ${reason}`);
     return { kind: "git-error", reason };
   }
@@ -445,7 +446,7 @@ export async function initCommand(
     worktreeRoot = r.worktreeRoot;
   } catch (err) {
     await runRollback(rollback);
-    const reason = (err as Error).message;
+    const reason = errorMessage(err);
     io.print(`init aborted: ${reason}`);
     return { kind: "git-error", reason };
   }
@@ -500,7 +501,7 @@ export async function initCommand(
       }
       io.print("setup complete");
     } catch (err) {
-      const reason = (err as Error).message;
+      const reason = errorMessage(err);
       io.print(`init aborted: setup command failed: ${reason}`);
       await runRollback(rollback);
       return { kind: "setup-failed", reason };
@@ -525,7 +526,7 @@ export async function initCommand(
     try {
       answers = await collectAnswers(prompts);
     } catch (err) {
-      const reason = (err as Error).message;
+      const reason = errorMessage(err);
       io.print(`init aborted: ${reason}`);
       await runRollback(rollback);
       return { kind: "input-error", reason };
@@ -561,7 +562,7 @@ export async function initCommand(
     const didCommit = await commitScaffold(opts.cwd, result.promptsDir);
     if (didCommit) io.print("committed scaffold");
   } catch (err) {
-    const reason = (err as Error).message;
+    const reason = errorMessage(err);
     await runRollback(rollback);
     return { kind: "git-error", reason };
   }
@@ -644,7 +645,7 @@ async function mergeEnvFile(cwd: string, entries: Record<string, string>): Promi
   try {
     existing = await readFile(path, "utf8");
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    if (errnoCode(err) !== "ENOENT") throw err;
   }
   const written: string[] = [];
   const overwriteRe = (name: string) => new RegExp(`^${name}=.*$`, "m");
@@ -747,7 +748,7 @@ async function ensureGitignore(cwd: string): Promise<void> {
   try {
     existing = await readFile(path, "utf8");
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    if (errnoCode(err) !== "ENOENT") throw err;
   }
   const lines = new Set(existing.split("\n").map((l) => l.trim()));
   const missing = GITIGNORE_BLOCK.filter((l) => !lines.has(l));
