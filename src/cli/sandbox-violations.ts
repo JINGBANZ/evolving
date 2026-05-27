@@ -20,6 +20,7 @@ import { resolveRunPaths } from "../persistence/run-paths.js";
 import { type RunRecord, resolveRun } from "../persistence/run-registry.js";
 import { errnoCode } from "../util/errors.js";
 import { parseJsonl } from "../util/jsonl.js";
+import { truncate } from "../util/strings.js";
 
 export interface SandboxViolationsOptions {
   cwd: string;
@@ -151,8 +152,8 @@ export function renderViolations(records: readonly ViolationRecord[]): string {
 function renderRow(r: ViolationRecord): string {
   const cycle = String(r.cycle).padStart(CYCLE_WIDTH, " ");
   const timestamp = formatTimestamp(r.timestamp).padEnd(TIMESTAMP_WIDTH, " ");
-  const command = truncate(r.command ?? "—", COMMAND_WIDTH).padEnd(COMMAND_WIDTH, " ");
-  const deny = truncate(r.line, DENY_WIDTH);
+  const command = truncate(r.command ?? "—", COMMAND_WIDTH, "...").padEnd(COMMAND_WIDTH, " ");
+  const deny = truncate(r.line, DENY_WIDTH, "...");
   return `${cycle}  ${timestamp}  ${command}  ${deny}`;
 }
 
@@ -164,9 +165,4 @@ function formatTimestamp(s: string): string {
   const mm = String(d.getUTCMinutes()).padStart(2, "0");
   const ss = String(d.getUTCSeconds()).padStart(2, "0");
   return `${hh}:${mm}:${ss}`;
-}
-
-function truncate(s: string, width: number): string {
-  if (s.length <= width) return s;
-  return `${s.slice(0, Math.max(0, width - 3))}...`;
 }

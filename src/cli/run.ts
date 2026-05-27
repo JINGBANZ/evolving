@@ -50,6 +50,7 @@ import { buildSandboxProfile } from "../sandbox/profile.js";
 import type { Config } from "../schema/config.js";
 import type { TestResult } from "../schema/test-result.js";
 import { errnoCode, errorMessage } from "../util/errors.js";
+import { truncate } from "../util/strings.js";
 import { runBaselinePreflight } from "./baseline-preflight.js";
 
 export interface RunCommandOptions {
@@ -662,10 +663,10 @@ export function formatActivityLine(event: AgentActivityEvent): string {
   if (event.kind === "assistant-text") {
     const summary = firstLine(event.text);
     if (summary.length === 0) return "";
-    return `· ${truncate(summary)}`;
+    return `· ${truncate(summary, ACTIVITY_LINE_MAX)}`;
   }
   const detail = toolInputSummary(event.input);
-  return detail ? `· ${event.tool}: ${truncate(detail)}` : `· ${event.tool}`;
+  return detail ? `· ${event.tool}: ${truncate(detail, ACTIVITY_LINE_MAX)}` : `· ${event.tool}`;
 }
 
 const ACTIVITY_LINE_MAX = 100;
@@ -693,11 +694,6 @@ function firstLine(text: string): string {
   const idx = text.indexOf("\n");
   const head = idx === -1 ? text : text.slice(0, idx);
   return head.trim();
-}
-
-function truncate(s: string): string {
-  if (s.length <= ACTIVITY_LINE_MAX) return s;
-  return `${s.slice(0, ACTIVITY_LINE_MAX - 1)}…`;
 }
 
 function toolInputSummary(input: Record<string, unknown>): string {
