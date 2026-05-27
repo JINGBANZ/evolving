@@ -179,6 +179,17 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     Math.max(1, Math.floor(ctx.stallTimeoutMs / 2)),
   );
 
+  // Single teardown for both the spawn-error path and the post-close path:
+  // mark the run complete (short-circuiting any queued timer callback),
+  // clear both timers, and detach the external-abort listener. Kept in one
+  // closure so the two call sites cannot drift apart.
+  const teardown = () => {
+    completed = true;
+    clearTimeout(timer);
+    clearInterval(stallChecker);
+    run.signal?.removeEventListener("abort", onExternalAbort);
+  };
+
   let child: ChildProcess;
   try {
     child = ctx.spawnFn(ctx.binary, args, {
@@ -186,10 +197,7 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
       signal: abortController.signal,
     });
   } catch (err) {
-    completed = true;
-    clearTimeout(timer);
-    clearInterval(stallChecker);
-    run.signal?.removeEventListener("abort", onExternalAbort);
+    teardown();
     return makeResult(startedAt, errorMessage(err), 0, "error");
   }
 
@@ -240,10 +248,7 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
       emitActivity(run.onActivity, event);
     }
   }
-  completed = true;
-  clearTimeout(timer);
-  clearInterval(stallChecker);
-  run.signal?.removeEventListener("abort", onExternalAbort);
+  teardown();
 
   const final = extractFinalResult(events);
 
