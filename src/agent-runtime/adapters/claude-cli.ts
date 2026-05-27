@@ -28,7 +28,7 @@ import {
   extractFinalResult,
   parseClaudeStreamLine,
 } from "./claude-stream.js";
-import { formatStderrTail, makeResult } from "./result.js";
+import { formatExitError, makeResult } from "./result.js";
 import { defaultSpawn, type SpawnFn, StdoutLineBuffer } from "./spawn.js";
 
 export type { SpawnFn };
@@ -280,7 +280,7 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
       : final.subtype;
   return makeResult(
     startedAt,
-    `claude exited ${exitCode}: ${reasons}${formatStderrTail(stderrBuf)}`,
+    formatExitError("claude", exitCode, reasons, stderrBuf),
     final.tokensUsed,
     "error",
   );

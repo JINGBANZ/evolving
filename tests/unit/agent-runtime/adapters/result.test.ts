@@ -1,5 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import { formatStderrTail, makeResult } from "../../../../src/agent-runtime/adapters/result.js";
+import {
+  formatExitError,
+  formatStderrTail,
+  makeResult,
+} from "../../../../src/agent-runtime/adapters/result.js";
 
 describe("makeResult", () => {
   it("assembles the AgentResult fields verbatim", () => {
@@ -34,5 +38,23 @@ describe("formatStderrTail", () => {
 
   it("includes a single line as-is", () => {
     expect(formatStderrTail("only")).toBe(" (stderr: only)");
+  });
+});
+
+describe("formatExitError", () => {
+  it("builds the label/code/reasons message with the stderr tail appended", () => {
+    expect(formatExitError("codex exec", 1, "boom", "a\nb")).toBe(
+      "codex exec exited 1: boom (stderr: a | b)",
+    );
+  });
+
+  it("omits the stderr suffix when stderr is blank", () => {
+    expect(formatExitError("claude", 2, "timeout", "")).toBe("claude exited 2: timeout");
+  });
+
+  it("renders a null exit code", () => {
+    expect(formatExitError("claude", null, "no error event", "")).toBe(
+      "claude exited null: no error event",
+    );
   });
 });

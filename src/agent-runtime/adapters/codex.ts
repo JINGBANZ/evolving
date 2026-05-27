@@ -30,7 +30,7 @@ import type {
   AgentRuntime,
 } from "../types.js";
 import { AbortTimeoutGuard } from "./abort-guard.js";
-import { formatStderrTail, makeResult } from "./result.js";
+import { formatExitError, makeResult } from "./result.js";
 import { defaultSpawn, type SpawnFn, StdoutLineBuffer } from "./spawn.js";
 
 export type { SpawnFn };
@@ -127,7 +127,7 @@ async function runOnceCodex(
   const reasons = collected.errors.length > 0 ? collected.errors.join("; ") : "no error event";
   return makeResult(
     startedAt,
-    `codex exec exited ${exitCode}: ${reasons}${formatStderrTail(stderrBuf)}`,
+    formatExitError("codex exec", exitCode, reasons, stderrBuf),
     collected.totalTokens,
     "error",
   );
