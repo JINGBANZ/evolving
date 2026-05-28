@@ -113,16 +113,16 @@ describe("runTests — sandbox.spawn integration", () => {
     expect(result.failed).toBe(1);
   });
 
-  test("non-zero exit + zero parsed failures + parsed passes → success: true (secondary gate trip)", async () => {
-    // Common in production: bun's coverage threshold trips on a clean
-    // suite (a skipped describe drops a file below the per-file
-    // threshold). The runner exits 1 but no test actually failed.
-    // Treating that as baseline failure forces users to either disable
-    // their coverage gate or split their bunfig — neither is acceptable.
-    // Evolving adapts to the project's runner; the orchestrator's own
-    // coverage gate (`config.testing.coverageThreshold`) ingests the
-    // parsed `coverage` number and is the place to react to coverage
-    // changes, not the runner exit code.
+  test("non-zero exit + zero parsed failures + parsed passes → success: false (ADR 030)", async () => {
+    // A secondary gate tripped (here: bun's coverage threshold) with a
+    // clean suite — exit 1, zero failures. ADR 030 makes the exit code
+    // authoritative: this is NOT success. The orchestrator reads the
+    // non-zero exit relative to the cycle baseline (a green→red
+    // transition is a regression; an already-red baseline triggers
+    // climb-toward-green), so it still honors the project's own contract
+    // without the runner needing to disable its gate. `passed > 0` here
+    // marks the suite as having actually run (a climbable baseline), as
+    // distinct from the crashed-before-reporting case below.
     const sandbox = makeMockSandbox({
       result: {
         stdout: "796 pass\n0 fail\nAll files | 73.91 |\nERROR: coverage below threshold\n",
@@ -134,7 +134,7 @@ describe("runTests — sandbox.spawn integration", () => {
       command: "bun test",
       sandbox,
     });
-    expect(result.success).toBe(true);
+    expect(result.success).toBe(false);
     expect(result.passed).toBe(796);
     expect(result.failed).toBe(0);
     expect(result.coverage).toBe(73.91);

@@ -421,7 +421,13 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       );
     }
     baselineSnap = toSnapshot(baseline);
-    if (!baseline.success) {
+    // A non-zero baseline that produced NO parsed passes means the suite
+    // could not run at all (syntax error, missing dep, runner crash) — a
+    // genuine error, not a climbable state. A non-zero baseline that DID
+    // run (`passed > 0`) is a red-but-runnable tree: don't crash, enter
+    // climb-toward-green (the Scout constraint below steers toward fixing
+    // it; M4's regression gate keeps only non-worsening cycles). See ADR 030.
+    if (!baseline.success && baseline.passed === 0) {
       return crashEntry(
         deps,
         "baseline",
@@ -461,10 +467,14 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     // ----- Scout -------------------------------------------------------
     phase = "scout";
     deps.onPhase?.(phase);
-    const coverageMet = baseline.coverage >= deps.config.testing.coverageThreshold;
-    const constraint = coverageMet
+    // Climb-toward-green steering (ADR 030): when the baseline test command
+    // exits non-zero but the suite ran, the cycle's top priority is getting
+    // it back to a clean exit. It need not finish in one cycle — M4's
+    // regression gate keeps incremental progress as long as the verdict
+    // doesn't get worse.
+    const constraint = baseline.success
       ? null
-      : `Coverage is ${baseline.coverage}% (threshold ${deps.config.testing.coverageThreshold}%). You MUST pick a task that adds tests.`;
+      : `The test command (\`${deps.config.testing.command}\`) exits non-zero on the baseline tree. Your top priority is a task that gets it back to a clean exit — fix failing tests or restore coverage. You don't have to finish in one cycle; incremental progress toward green is kept.`;
     const base = baseRunDeps(deps, sandbox, () => {
       if (phase === "scout" || phase === "worker" || phase === "gatekeeper") return phase;
       return null;
@@ -742,7 +752,15 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       worker: workerResult.output.confusions,
       gatekeeper: gateResult.output.confusions,
     };
-    if (gateResult.output.status === "keep") {
+    // Deterministic regression gate (ADR 030): the test command's exit code
+    // is authoritative, so a keep that worsens the verdict relative to the
+    // baseline is overridden to discard regardless of the Gatekeeper's
+    // judgement — the agent kept exactly this kind of cycle before. Same
+    // spirit as the diff classifier (ADR 002): a guard the agent can't talk
+    // its way past.
+    const regressionReason =
+      gateResult.output.status === "keep" ? verdictRegression(baseline, postWork) : null;
+    if (gateResult.output.status === "keep" && regressionReason === null) {
       await scrubIfWorktree(deps);
       const finalCommit = await getCurrentCommitHash(deps.cwd);
       const { aborted: _postAborted, ...postWorkTestResult } = postWork;
@@ -776,7 +794,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       postWorkSnap,
       confusionsByPhase,
       task,
-      reason: gateResult.output.reason,
+      reason: regressionReason ?? gateResult.output.reason,
       diffStats,
       metrics: scalarStats,
       learnings: gateResult.output.learnings,
@@ -991,6 +1009,28 @@ function buildCycleSandbox(deps: CycleDeps): SandboxManager {
 
 function toSnapshot(r: TestResult): TestSnapshot {
   return { passed: r.passed, failed: r.failed, coverage: r.coverage };
+}
+
+/**
+ * Baseline-relative regression check (ADR 030). Returns a human-readable
+ * reason when the post-work verdict is worse than the baseline, else null.
+ *
+ * - **Green baseline → red post-work:** any new non-zero exit (a failing
+ *   test or a secondary gate like coverage) is a regression. This is the
+ *   case that closes the load-history class on a normal repo.
+ * - **Red baseline (climbing):** a binary exit code can't localize a finer
+ *   coverage regression while the tree is already red, so we gate on the
+ *   parsed failed-count delta — a clear test-failure regression still blocks,
+ *   but otherwise the cycle is free to make partial progress toward green.
+ */
+function verdictRegression(baseline: TestResult, postWork: TestResult): string | null {
+  if (baseline.success && !postWork.success) {
+    return "the test command passed on the baseline tree but exits non-zero after this change";
+  }
+  if (!baseline.success && postWork.failed > baseline.failed) {
+    return `failing tests increased from ${baseline.failed} to ${postWork.failed} relative to the baseline`;
+  }
+  return null;
 }
 
 function composeScalarStats(

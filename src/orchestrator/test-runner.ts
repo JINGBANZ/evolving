@@ -11,29 +11,24 @@
  * captures combined stdout/stderr, and extracts what it can from the
  * output.
  *
- * **`success` semantics.** A test runner's exit code conflates two
- * distinct outcomes: "a test failed" and "a secondary gate the runner
- * also enforces tripped" (bun coverage threshold, jest --maxWorkers
- * resource gate, vitest --bail, mutation-score floors, lint-in-test).
- * The orchestrator only cares about the first — a coverage-threshold
- * trip is the user's host-side hygiene contract, not a regression the
- * agent should react to (and the orchestrator has its own coverage
- * gate via `config.testing.coverageThreshold` that ingests the parsed
- * `coverage` number). So `success` is:
+ * **`success` semantics (ADR 030).** The configured test command's exit
+ * code is authoritative: `success = exit 0 && !timedOut && !aborted`. A
+ * non-zero exit — whether from a failing test or a secondary gate the
+ * runner also enforces (bun coverage threshold, jest --maxWorkers,
+ * vitest --bail, lint-in-test) — is *not* success. The orchestrator does
+ * not try to second-guess *why* the command failed here; it interprets a
+ * non-zero exit **relative to the cycle's baseline** (a green→red
+ * transition is a regression → discard; an already-red baseline triggers
+ * climb-toward-green). That baseline-relative reading is what lets the
+ * loop honor the project's own contract — coverage threshold included —
+ * without the loop needing to know the contract. See `run-cycle.ts` for
+ * the baseline / regression / climb logic and ADR 030 for the rationale.
  *
- *   - false if the runner timed out (no result either way);
- *   - true if exit code is 0 (unambiguously clean);
- *   - true if exit code is non-zero AND we parsed `passed > 0` AND
- *     `failed === 0` — proves the runner actually ran a non-empty
- *     suite and reported no failures, so the non-zero exit is from a
- *     secondary gate, not a test failure;
- *   - false otherwise (crashed before reporting anything, parser
- *     couldn't find counts, or failures were reported).
- *
- * This means the orchestrator does not require users to disable their
- * coverage threshold or split their bunfig to run `evolving run`
- * against their own repo — evolving adapts to the project's test
- * runner, not the other way around.
+ * `parsed.passed` is the "did the suite actually run" discriminator the
+ * caller uses to separate a red-but-ran result (`passed > 0`) from a
+ * runner that crashed before reporting anything (`passed === 0`,
+ * e.g. a syntax error or missing dep) — the latter is a genuine error,
+ * not a climbable baseline.
  *
  * **Why the parsers are loose.** Different test runners (vitest, jest,
  * bun, pytest, …) format their summaries differently. We try a small set
@@ -80,15 +75,13 @@ export async function runTests(opts: RunTestsOptions): Promise<TestResult & { ab
 
   const r = await sandbox.spawn({ command, cwd, timeoutMs, signal });
   const raw = `${r.stdout}${r.stderr ? `\n--- stderr ---\n${r.stderr}` : ""}`;
-  // Parse first so we can use `passed` / `failed` to disambiguate a
-  // non-zero exit from a secondary runner gate vs. an actual test
-  // failure. See the module comment for `success` semantics.
   const parsed = parseTestOutput(raw, false);
-  const cleanExit = r.exitCode === 0 && !r.timedOut && !r.aborted;
-  const passedWithSecondaryGateTrip =
-    !r.timedOut && !r.aborted && r.exitCode !== 0 && parsed.passed > 0 && parsed.failed === 0;
+  // The exit code is authoritative (ADR 030): any non-zero exit — failing
+  // test or secondary gate (coverage, lint-in-test) — is not success. The
+  // orchestrator reads a non-zero exit relative to the cycle baseline.
+  const success = r.exitCode === 0 && !r.timedOut && !r.aborted;
   // `aborted` is surfaced separately so the orchestrator can short-circuit
   // to an interrupted cycle on a user Ctrl+C rather than mis-classifying
   // the empty result as a baseline failure.
-  return { ...parsed, success: cleanExit || passedWithSecondaryGateTrip, aborted: r.aborted };
+  return { ...parsed, success, aborted: r.aborted };
 }

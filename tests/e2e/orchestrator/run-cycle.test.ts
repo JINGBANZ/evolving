@@ -461,14 +461,13 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCycle — happy path", () => {
   });
 });
 
-describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCycle — coverage-gated Scout constraint", () => {
-  test("baseline coverage below threshold injects HARD CONSTRAINT into Scout input", async () => {
+describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCycle — climb-toward-green Scout constraint", () => {
+  test("red baseline (non-zero exit, suite ran) injects the climb HARD CONSTRAINT into Scout input", async () => {
     await withCycleRepo(
       {
         testScript: `#!/bin/sh
 echo "5 pass"
-echo "All files | 50 |"
-exit 0
+exit 1
 `,
       },
       async (cwd) => {
@@ -479,17 +478,151 @@ exit 0
         await runCycle(deps);
         expect(calls).toHaveLength(1);
         expect(calls[0]?.input).toContain("HARD CONSTRAINT");
-        expect(calls[0]?.input).toContain("MUST pick a task that adds tests");
+        expect(calls[0]?.input).toContain("exits non-zero");
       },
     );
   });
 
-  test("baseline coverage at/above threshold does not inject the constraint", async () => {
+  test("green baseline does not inject the constraint", async () => {
     await withCycleRepo({}, async (cwd) => {
       const { runtime, calls } = fakeRuntime([ok("scout", idleScout)]);
       await runCycle(baseDeps(cwd, runtime));
       expect(calls[0]?.input).not.toContain("HARD CONSTRAINT");
     });
+  });
+});
+
+describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCycle — regression gate (ADR 030)", () => {
+  // Scout (valid task) → Worker (writes + commits feat.ts) → Gatekeeper keep.
+  // The committed file lets the testScript report a different verdict at
+  // post-work than at baseline, so we can drive a baseline-relative change
+  // and assert the deterministic gate overrides the Gatekeeper's keep.
+  function keepRuntimeThatCommits(cwd: string): AgentRuntime {
+    return {
+      async run(opts: AgentRunOptions) {
+        const role = rolePromptForTool(opts);
+        if (role === "scout") {
+          return {
+            output: JSON.stringify(validScout()),
+            tokensUsed: 100,
+            durationMs: 50,
+            status: "ok",
+          };
+        }
+        if (role === "worker") {
+          writeFileSync(join(cwd, "feat.ts"), "export const x = 1;\n");
+          runSync(cwd, "git", ["add", "feat.ts"]);
+          runSync(cwd, "git", ["commit", "-q", "-m", "feat: add x"]);
+          return {
+            output: JSON.stringify(validWorker),
+            tokensUsed: 200,
+            durationMs: 50,
+            status: "ok",
+          };
+        }
+        if (role === "gatekeeper") {
+          return {
+            output: JSON.stringify(validKeepGate),
+            tokensUsed: 80,
+            durationMs: 50,
+            status: "ok",
+          };
+        }
+        throw new Error(`unexpected role ${role}`);
+      },
+    };
+  }
+
+  test("green baseline → post-work exits non-zero: keep overridden to discard", async () => {
+    // Baseline is clean (no feat.ts → exit 0). The Worker commits feat.ts;
+    // post-work then exits 1 with zero failing tests (a coverage-style trip).
+    // The Gatekeeper says keep, but the green→red transition is a regression.
+    await withCycleRepo(
+      {
+        testScript: `#!/bin/sh
+echo "5 pass"
+echo "0 fail"
+[ -f feat.ts ] && exit 1
+exit 0
+`,
+      },
+      async (cwd) => {
+        const before = spawnSync("git", ["rev-parse", "HEAD"], {
+          cwd,
+          encoding: "utf8",
+        }).stdout.trim();
+        const result = await runCycle(
+          baseDeps(cwd, keepRuntimeThatCommits(cwd), {
+            testing: { command: "sh test.sh", coverageThreshold: 80 },
+          }),
+        );
+        const after = spawnSync("git", ["rev-parse", "HEAD"], {
+          cwd,
+          encoding: "utf8",
+        }).stdout.trim();
+        expect(result.status).toBe("discard");
+        expect(after).toBe(before); // reset to checkpoint
+        if (result.status === "discard") expect(result.reason).toContain("exits non-zero");
+      },
+    );
+  });
+
+  test("red baseline → more failing tests post-work: keep overridden to discard", async () => {
+    // Baseline already red (1 fail, exit 1) but ran → climb mode. The Worker's
+    // change pushes failures to 3 — a clear test-failure regression while
+    // climbing, so the keep is overridden.
+    await withCycleRepo(
+      {
+        testScript: `#!/bin/sh
+echo "3 pass"
+if [ -f feat.ts ]; then echo "3 fail"; else echo "1 fail"; fi
+exit 1
+`,
+      },
+      async (cwd) => {
+        const result = await runCycle(
+          baseDeps(cwd, keepRuntimeThatCommits(cwd), {
+            testing: { command: "sh test.sh", coverageThreshold: 80 },
+          }),
+        );
+        expect(result.status).toBe("discard");
+        if (result.status === "discard") {
+          expect(result.reason).toContain("failing tests increased from 1 to 3");
+        }
+      },
+    );
+  });
+
+  test("red baseline → non-worsening post-work: climb progress is kept", async () => {
+    // Baseline red (1 fail) but ran. The Worker raises passes without adding
+    // failures (still 1 fail, exit 1) — progress toward green, not a
+    // regression — so the Gatekeeper keep stands.
+    await withCycleRepo(
+      {
+        testScript: `#!/bin/sh
+if [ -f feat.ts ]; then echo "5 pass"; else echo "3 pass"; fi
+echo "1 fail"
+exit 1
+`,
+      },
+      async (cwd) => {
+        const before = spawnSync("git", ["rev-parse", "HEAD"], {
+          cwd,
+          encoding: "utf8",
+        }).stdout.trim();
+        const result = await runCycle(
+          baseDeps(cwd, keepRuntimeThatCommits(cwd), {
+            testing: { command: "sh test.sh", coverageThreshold: 80 },
+          }),
+        );
+        const after = spawnSync("git", ["rev-parse", "HEAD"], {
+          cwd,
+          encoding: "utf8",
+        }).stdout.trim();
+        expect(result.status).toBe("keep");
+        expect(after).not.toBe(before); // the Worker's commit was kept
+      },
+    );
   });
 });
 
