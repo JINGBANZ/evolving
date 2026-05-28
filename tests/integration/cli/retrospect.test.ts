@@ -66,7 +66,7 @@ function writeBaseConfig(cwd: string, windowSize = 10): void {
   const cfg = {
     version: 1,
     goal: "test goal",
-    testing: { command: "bun test", coverageThreshold: 0 },
+    testing: { command: "bun test" },
     runtime: {
       backend: "claude-cli",
       timeoutMinutes: 30,

@@ -630,7 +630,7 @@ describe("runtimeFromConfig dispatcher — codex arm", () => {
     const runtime = runtimeFromConfig({
       version: 1,
       goal: "test",
-      testing: { command: "bun test", coverageThreshold: 80 },
+      testing: { command: "bun test" },
       runtime: {
         backend: "codex",
         model: "gpt-5-codex",

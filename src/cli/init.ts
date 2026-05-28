@@ -265,7 +265,6 @@ function buildConfig(args: { goal: string; runtime: Config["runtime"]; setup?: S
     goal: args.goal,
     testing: {
       command: "npm test",
-      coverageThreshold: 80,
     },
     runtime: args.runtime,
     safety: {

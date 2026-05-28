@@ -118,7 +118,7 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
   return {
     version: 1,
     goal: "Improve UX of the app",
-    testing: { command: "sh test.sh", coverageThreshold: 80 },
+    testing: { command: "sh test.sh" },
     runtime: {
       backend: "claude-cli",
       timeoutMinutes: 15,
@@ -473,7 +473,7 @@ exit 1
       async (cwd) => {
         const { runtime, calls } = fakeRuntime([ok("scout", idleScout)]);
         const deps = baseDeps(cwd, runtime, {
-          testing: { command: "sh test.sh", coverageThreshold: 80 },
+          testing: { command: "sh test.sh" },
         });
         await runCycle(deps);
         expect(calls).toHaveLength(1);
@@ -553,7 +553,7 @@ exit 0
         }).stdout.trim();
         const result = await runCycle(
           baseDeps(cwd, keepRuntimeThatCommits(cwd), {
-            testing: { command: "sh test.sh", coverageThreshold: 80 },
+            testing: { command: "sh test.sh" },
           }),
         );
         const after = spawnSync("git", ["rev-parse", "HEAD"], {
@@ -582,7 +582,7 @@ exit 1
       async (cwd) => {
         const result = await runCycle(
           baseDeps(cwd, keepRuntimeThatCommits(cwd), {
-            testing: { command: "sh test.sh", coverageThreshold: 80 },
+            testing: { command: "sh test.sh" },
           }),
         );
         expect(result.status).toBe("discard");
@@ -612,7 +612,7 @@ exit 1
         }).stdout.trim();
         const result = await runCycle(
           baseDeps(cwd, keepRuntimeThatCommits(cwd), {
-            testing: { command: "sh test.sh", coverageThreshold: 80 },
+            testing: { command: "sh test.sh" },
           }),
         );
         const after = spawnSync("git", ["rev-parse", "HEAD"], {

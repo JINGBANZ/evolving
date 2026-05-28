@@ -47,7 +47,7 @@ function writeBaseConfig(cwd: string): void {
   const cfg = {
     version: 1,
     goal: "make the parser robust",
-    testing: { command: "bun test", coverageThreshold: 0 },
+    testing: { command: "bun test" },
     runtime: {
       backend: "claude-cli",
       timeoutMinutes: 30,

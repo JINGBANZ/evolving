@@ -118,7 +118,6 @@ export const config = z.object({
   goal: z.string().min(1),
   testing: z.object({
     command: z.string().min(1),
-    coverageThreshold: z.number().min(0).max(100),
   }),
   runtime: z.discriminatedUnion("backend", [claudeCliRuntime, aiSdkRuntime, codexRuntime]),
   // `setup` and `diff` are `.optional()` (no default) so the inferred output

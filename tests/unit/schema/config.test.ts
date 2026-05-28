@@ -9,7 +9,7 @@ import {
 const valid = {
   version: 1 as const,
   goal: "Improve UX",
-  testing: { command: "npm test", coverageThreshold: 80 },
+  testing: { command: "npm test" },
   runtime: {
     backend: "claude-cli" as const,
     timeoutMinutes: 15,

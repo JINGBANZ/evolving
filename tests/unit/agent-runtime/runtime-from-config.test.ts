@@ -6,7 +6,7 @@ import type { Config } from "../../../src/schema/config.js";
 const baseConfig = {
   version: 1 as const,
   goal: "test",
-  testing: { command: "bun test", coverageThreshold: 80 },
+  testing: { command: "bun test" },
   safety: { maxCyclesWithoutProgress: 5, maxTokensPerCycle: 100, maxTotalTokens: 1000 },
   retrospect: { windowSize: 20 },
   metrics: {},

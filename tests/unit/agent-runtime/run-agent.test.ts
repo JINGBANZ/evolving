@@ -21,7 +21,7 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
   return {
     version: 1,
     goal: "Improve UX of the app",
-    testing: { command: "npm test", coverageThreshold: 80 },
+    testing: { command: "npm test" },
     runtime: {
       backend: "claude-cli",
       timeoutMinutes: 15,

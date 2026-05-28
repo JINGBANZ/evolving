@@ -358,15 +358,9 @@ exports[`config schema exports a JSON Schema snapshot 1`] = `
           "minLength": 1,
           "type": "string",
         },
-        "coverageThreshold": {
-          "maximum": 100,
-          "minimum": 0,
-          "type": "number",
-        },
       },
       "required": [
         "command",
-        "coverageThreshold",
       ],
       "type": "object",
     },

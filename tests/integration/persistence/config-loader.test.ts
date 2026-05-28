@@ -18,7 +18,7 @@ function withTempDir(fn: (dir: string) => Promise<void> | void): Promise<void> {
 const minimalConfig = {
   version: 1,
   goal: "Improve UX",
-  testing: { command: "npm test", coverageThreshold: 80 },
+  testing: { command: "npm test" },
   runtime: {
     backend: "claude-cli",
     timeoutMinutes: 15,
