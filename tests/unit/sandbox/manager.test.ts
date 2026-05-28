@@ -648,12 +648,14 @@ describe("createSandboxManager", () => {
     try {
       const fakeStore = makeStore();
       const initialize = mock(async (_c: SandboxRuntimeConfig) => {});
+      const updateConfig = mock((_c: SandboxRuntimeConfig) => {});
       const wrapWithSandbox = mock(async (cmd: string) => `WRAPPED(${cmd})`);
       const cleanupAfterCommand = mock(() => {});
       const getSandboxViolationStore = mock(() => fakeStore);
       mock.module("@anthropic-ai/sandbox-runtime", () => ({
         SandboxManager: {
           initialize,
+          updateConfig,
           wrapWithSandbox,
           cleanupAfterCommand,
           getSandboxViolationStore,
@@ -667,6 +669,8 @@ describe("createSandboxManager", () => {
       };
       await mod.defaultAsrtAdapter.initialize(cfg);
       expect(initialize).toHaveBeenCalledTimes(1);
+      mod.defaultAsrtAdapter.updateConfig(cfg);
+      expect(updateConfig).toHaveBeenCalledTimes(1);
       const wrapped = await mod.defaultAsrtAdapter.wrapWithSandbox("ls", "/bin/sh");
       expect(wrapped).toBe("WRAPPED(ls)");
       mod.defaultAsrtAdapter.cleanupAfterCommand();
