@@ -30,3 +30,18 @@ export function formatStderrTail(stderrBuf: string): string {
   const tail = stderrBuf.trim().split("\n").slice(-3).join(" | ");
   return tail.length > 0 ? ` (stderr: ${tail})` : "";
 }
+
+/**
+ * Build the diagnostic message both CLI adapters surface on a non-zero
+ * exit: `<label> exited <code>: <reasons>` with the stderr tail appended.
+ * Centralizing the format here keeps the shape the orchestrator's
+ * crash-learnings synthesizer parses identical across adapters.
+ */
+export function formatExitError(
+  label: string,
+  exitCode: number | null,
+  reasons: string,
+  stderrBuf: string,
+): string {
+  return `${label} exited ${exitCode}: ${reasons}${formatStderrTail(stderrBuf)}`;
+}

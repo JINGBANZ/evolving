@@ -1,3 +1,8 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { errnoCode } from "../util/errors.js";
+import type { AgentRole } from "./types.js";
+
 /**
  * Default agent system prompts scaffolded by `evolving init` per spec
  * §14. Each prompt is the human-evolvable "DNA" for one role —
@@ -302,3 +307,46 @@ export const PROMPT_FILES = {
   "pr-writer.md": PR_WRITER_PROMPT_DEFAULT,
   "conflict-resolver.md": CONFLICT_RESOLVER_PROMPT_DEFAULT,
 } as const;
+
+/**
+ * Load each in-pipeline role's system prompt from `.evolving/prompts/`,
+ * falling back to the bundled default on ENOENT. Shared by `evolving run`
+ * and `evolving pr` — both need the `AgentRole`-keyed prompt map, and the
+ * disk-read + default-fallback logic lives here beside `PROMPT_FILES` and
+ * `PR_WRITER_PROMPT_DEFAULT` (the source of truth for the fallbacks).
+ *
+ * The `pr-writer` role runs off-pipeline (via `evolving pr`); its prompt is
+ * also loaded from `.evolving/prompts/pr-writer.md` when present, falling
+ * back to `PR_WRITER_PROMPT_DEFAULT` otherwise. The fallback keeps the
+ * loader total over `AgentRole` even before `evolving init` scaffolds the
+ * files on disk — covering a half-init'd setup or a deleted file.
+ */
+export async function loadRolePrompts(promptsDir: string): Promise<Record<AgentRole, string>> {
+  const result: Record<AgentRole, string> = {
+    scout: "",
+    worker: "",
+    gatekeeper: "",
+    retrospector: "",
+    "pr-writer": "",
+  };
+  const map: Array<[AgentRole, string]> = [
+    ["scout", "scout.md"],
+    ["worker", "worker.md"],
+    ["gatekeeper", "gatekeeper.md"],
+    ["retrospector", "retrospector.md"],
+    ["pr-writer", "pr-writer.md"],
+  ];
+  for (const [role, filename] of map) {
+    try {
+      result[role] = await readFile(join(promptsDir, filename), "utf8");
+    } catch (err) {
+      if (errnoCode(err) !== "ENOENT") throw err;
+      if (role === "pr-writer") {
+        result[role] = PR_WRITER_PROMPT_DEFAULT;
+      } else {
+        result[role] = PROMPT_FILES[filename as keyof typeof PROMPT_FILES] ?? "";
+      }
+    }
+  }
+  return result;
+}

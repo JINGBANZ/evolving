@@ -19,6 +19,8 @@ import { join } from "node:path";
 import { resolveRunPaths } from "../persistence/run-paths.js";
 import { type RunRecord, resolveRun } from "../persistence/run-registry.js";
 import { errnoCode } from "../util/errors.js";
+import { parseJsonl } from "../util/jsonl.js";
+import { truncate } from "../util/strings.js";
 
 export interface SandboxViolationsOptions {
   cwd: string;
@@ -102,23 +104,9 @@ async function loadViolations(
     if (opts.since !== undefined && cycle < opts.since) continue;
 
     const raw = await readFile(join(violationsDir, name), "utf8");
-    for (const line of raw.split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(trimmed);
-      } catch {
-        malformedSkipped++;
-        continue;
-      }
-      const rec = coerceRecord(parsed, cycle);
-      if (rec) {
-        records.push(rec);
-      } else {
-        malformedSkipped++;
-      }
-    }
+    const parsed = parseJsonl(raw, (value) => coerceRecord(value, cycle));
+    records.push(...parsed.records);
+    malformedSkipped += parsed.malformedSkipped;
   }
 
   records.sort((a, b) => {
@@ -164,8 +152,8 @@ export function renderViolations(records: readonly ViolationRecord[]): string {
 function renderRow(r: ViolationRecord): string {
   const cycle = String(r.cycle).padStart(CYCLE_WIDTH, " ");
   const timestamp = formatTimestamp(r.timestamp).padEnd(TIMESTAMP_WIDTH, " ");
-  const command = truncate(r.command ?? "—", COMMAND_WIDTH).padEnd(COMMAND_WIDTH, " ");
-  const deny = truncate(r.line, DENY_WIDTH);
+  const command = truncate(r.command ?? "—", COMMAND_WIDTH, "...").padEnd(COMMAND_WIDTH, " ");
+  const deny = truncate(r.line, DENY_WIDTH, "...");
   return `${cycle}  ${timestamp}  ${command}  ${deny}`;
 }
 
@@ -177,9 +165,4 @@ function formatTimestamp(s: string): string {
   const mm = String(d.getUTCMinutes()).padStart(2, "0");
   const ss = String(d.getUTCSeconds()).padStart(2, "0");
   return `${hh}:${mm}:${ss}`;
-}
-
-function truncate(s: string, width: number): string {
-  if (s.length <= width) return s;
-  return `${s.slice(0, Math.max(0, width - 3))}...`;
 }

@@ -23,6 +23,7 @@ import type {
 import { generateText, stepCountIs } from "ai";
 import { errorMessage } from "../../util/errors.js";
 import type { AgentResult, AgentRunOptions, AgentRuntime } from "../types.js";
+import { AbortTimeoutGuard } from "./abort-guard.js";
 import { makeResult } from "./result.js";
 
 /**
@@ -141,34 +142,14 @@ async function runOnceAiSdk(
   const stop: StopCondition<ToolSet> = stepCountIs(maxSteps);
 
   const startedAt = Date.now();
-  const abortController = new AbortController();
-  // Same `completed` / `timedOut` race-guard pattern as the claude-cli backend
-  // — a setTimeout that fires *just after* generateText resolves must not
-  // flip status to "timeout" and discard a real result.
-  let completed = false;
-  let timedOut = false;
-  let aborted = false;
-  // Register the external-abort listener BEFORE the pre-aborted check.
-  // Without that ordering, an abort fired in the gap between a
-  // `signal.aborted` test and the `addEventListener` call would be lost
-  // — the listener would never install, `generateText` would run to
-  // completion against an unwatched signal, and the status would resolve
-  // as `ok` / `timeout` instead of `aborted`.
-  const onExternalAbort = () => {
-    if (completed) return;
-    aborted = true;
-    abortController.abort();
-  };
-  run.signal?.addEventListener("abort", onExternalAbort);
-  if (run.signal?.aborted) {
-    run.signal.removeEventListener("abort", onExternalAbort);
+  // Same race-guard pattern as the claude-cli backend — a setTimeout that
+  // fires *just after* generateText resolves must not flip status to
+  // "timeout" and discard a real result. Shared with the codex adapter via
+  // AbortTimeoutGuard.
+  const guard = new AbortTimeoutGuard(run.signal, run.timeoutMs);
+  if (guard.preAborted) {
     return makeResult(startedAt, "", 0, "aborted");
   }
-  const timer = setTimeout(() => {
-    if (completed) return;
-    timedOut = true;
-    abortController.abort();
-  }, run.timeoutMs);
 
   let result: GenerateTextResult<ToolSet, never> | null = null;
   let caught: unknown = null;
@@ -179,22 +160,17 @@ async function runOnceAiSdk(
       prompt: run.input,
       tools,
       stopWhen: stop,
-      abortSignal: abortController.signal,
+      abortSignal: guard.abortSignal,
     });
   } catch (err) {
     caught = err;
   }
-  completed = true;
-  clearTimeout(timer);
-  run.signal?.removeEventListener("abort", onExternalAbort);
 
-  // External abort takes precedence over timeout / error: if both fired in
-  // a tight race (timer and external abort within the same microtask), the
-  // caller-driven cancel is the more-specific cause.
-  if (aborted) {
+  const outcome = guard.settle();
+  if (outcome === "aborted") {
     return makeResult(startedAt, "", 0, "aborted");
   }
-  if (timedOut) {
+  if (outcome === "timeout") {
     return makeResult(startedAt, "", 0, "timeout");
   }
   if (caught) {

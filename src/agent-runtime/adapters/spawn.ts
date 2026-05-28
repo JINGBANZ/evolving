@@ -46,3 +46,45 @@ export function makeDefaultSpawn(spawnImpl: typeof spawn = spawn): SpawnFn {
 }
 
 export const defaultSpawn: SpawnFn = makeDefaultSpawn();
+
+/**
+ * Accumulates newline-delimited stdout chunks into complete lines.
+ *
+ * A subprocess `data` event can split a JSONL line across chunk boundaries,
+ * so a partial trailing line must be buffered until the next chunk completes
+ * it. Both CLI adapters (`codex`, `claude-cli`) parse JSONL stdout the same
+ * way: feed each chunk through {@link push} to get the lines it completed,
+ * then call {@link flush} after the child closes to recover any final line
+ * that never ended with a newline. Encapsulating the residue bookkeeping
+ * here removes the drift-prone duplication of that ~6-line pattern.
+ */
+export class StdoutLineBuffer {
+  private residue: string;
+
+  constructor() {
+    this.residue = "";
+  }
+
+  /**
+   * Append a chunk and return every complete line it produced. A partial
+   * trailing line (no terminating newline) is retained internally until a
+   * later chunk — or {@link flush} — completes it.
+   */
+  push(chunk: string): string[] {
+    const lines = (this.residue + chunk).split("\n");
+    this.residue = lines.pop() ?? "";
+    return lines;
+  }
+
+  /**
+   * Return the buffered final line (if non-empty) and clear it. Call once
+   * after the child closes to drain a last line that lacked a trailing
+   * newline. Returns `null` when nothing remains buffered.
+   */
+  flush(): string | null {
+    if (this.residue.length === 0) return null;
+    const last = this.residue;
+    this.residue = "";
+    return last;
+  }
+}

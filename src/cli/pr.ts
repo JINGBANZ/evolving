@@ -54,12 +54,11 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   CONFLICT_RESOLVER_PROMPT_DEFAULT,
-  PR_WRITER_PROMPT_DEFAULT,
-  PROMPT_FILES,
+  loadRolePrompts,
 } from "../agent-runtime/default-prompts.js";
 import { runPrWriter } from "../agent-runtime/run-agent.js";
 import { type AgentRuntime, runtimeFromConfig } from "../agent-runtime/runtime.js";
-import type { AgentActivityEvent, AgentRole } from "../agent-runtime/types.js";
+import type { AgentActivityEvent } from "../agent-runtime/types.js";
 import { assertGitError, runGit as defaultRunGit, GitError } from "../git/run-git.js";
 import { loadConfig } from "../persistence/config-loader.js";
 import { loadHistory } from "../persistence/load-history.js";
@@ -926,40 +925,6 @@ function composeInput(args: ComposeInputArgs): string {
     "```",
   ];
   return lines.join("\n");
-}
-
-async function loadRolePrompts(promptsDir: string): Promise<Record<AgentRole, string>> {
-  // Mirror `cli/run.ts`'s loader: read each role file from disk, fall back
-  // to the bundled default on ENOENT. PR-writer specifically falls back to
-  // `PR_WRITER_PROMPT_DEFAULT` so the command works before `evolving init`
-  // scaffolds `pr-writer.md` to disk (that scaffolding is M2.3).
-  const result: Record<AgentRole, string> = {
-    scout: "",
-    worker: "",
-    gatekeeper: "",
-    retrospector: "",
-    "pr-writer": "",
-  };
-  const map: Array<[AgentRole, string]> = [
-    ["scout", "scout.md"],
-    ["worker", "worker.md"],
-    ["gatekeeper", "gatekeeper.md"],
-    ["retrospector", "retrospector.md"],
-    ["pr-writer", "pr-writer.md"],
-  ];
-  for (const [role, filename] of map) {
-    try {
-      result[role] = await readFile(join(promptsDir, filename), "utf8");
-    } catch (err) {
-      if (errnoCode(err) !== "ENOENT") throw err;
-      if (role === "pr-writer") {
-        result[role] = PR_WRITER_PROMPT_DEFAULT;
-      } else {
-        result[role] = PROMPT_FILES[filename as keyof typeof PROMPT_FILES] ?? "";
-      }
-    }
-  }
-  return result;
 }
 
 /**

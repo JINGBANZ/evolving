@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ChildProcess, spawn } from "node:child_process";
-import { makeDefaultSpawn } from "../../../src/agent-runtime/adapters/spawn.js";
+import { makeDefaultSpawn, StdoutLineBuffer } from "../../../src/agent-runtime/adapters/spawn.js";
 
 describe("makeDefaultSpawn", () => {
   test("spawns the child detached so a terminal SIGINT to evolving's group does not reach it", () => {
@@ -28,5 +28,45 @@ describe("makeDefaultSpawn", () => {
     // cwd and the abort signal must still be forwarded so teardown works.
     expect(calls[0]?.options.cwd).toBe("/tmp/x");
     expect(calls[0]?.options.signal).toBe(ac.signal);
+  });
+});
+
+describe("StdoutLineBuffer", () => {
+  test("splits a chunk into complete lines, retaining the trailing partial", () => {
+    const buf = new StdoutLineBuffer();
+    expect(buf.push("a\nb\nc")).toEqual(["a", "b"]);
+    // "c" has no newline yet, so it stays buffered until flush.
+    expect(buf.flush()).toBe("c");
+  });
+
+  test("joins a line split across chunk boundaries", () => {
+    const buf = new StdoutLineBuffer();
+    expect(buf.push("hel")).toEqual([]);
+    expect(buf.push("lo\nworld\n")).toEqual(["hello", "world"]);
+    expect(buf.flush()).toBeNull();
+  });
+
+  test("returns no lines for a chunk without a newline", () => {
+    const buf = new StdoutLineBuffer();
+    expect(buf.push("partial")).toEqual([]);
+  });
+
+  test("flush returns null when nothing is buffered or after a clean newline", () => {
+    const buf = new StdoutLineBuffer();
+    expect(buf.flush()).toBeNull();
+    buf.push("done\n");
+    expect(buf.flush()).toBeNull();
+  });
+
+  test("flush clears the residue after returning it", () => {
+    const buf = new StdoutLineBuffer();
+    buf.push("tail");
+    expect(buf.flush()).toBe("tail");
+    expect(buf.flush()).toBeNull();
+  });
+
+  test("preserves empty lines between newlines", () => {
+    const buf = new StdoutLineBuffer();
+    expect(buf.push("a\n\nb\n")).toEqual(["a", "", "b"]);
   });
 });

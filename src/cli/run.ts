@@ -25,12 +25,11 @@
  */
 
 import { mkdirSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { PR_WRITER_PROMPT_DEFAULT, PROMPT_FILES } from "../agent-runtime/default-prompts.js";
+import { loadRolePrompts } from "../agent-runtime/default-prompts.js";
 import { type AgentRuntime, runtimeFromConfig } from "../agent-runtime/runtime.js";
-import type { AgentActivityEvent, AgentRole } from "../agent-runtime/types.js";
+import type { AgentActivityEvent } from "../agent-runtime/types.js";
 import { isCleanWorkingTree, verifyOnBranch } from "../git/branch.js";
 import { getCurrentCommitHash, resetToCommit } from "../git/checkpoint.js";
 import { runGit } from "../git/run-git.js";
@@ -49,7 +48,8 @@ import { createSandboxManager, type SandboxManager } from "../sandbox/manager.js
 import { buildSandboxProfile } from "../sandbox/profile.js";
 import type { Config } from "../schema/config.js";
 import type { TestResult } from "../schema/test-result.js";
-import { errnoCode, errorMessage } from "../util/errors.js";
+import { errorMessage } from "../util/errors.js";
+import { truncate } from "../util/strings.js";
 import { runBaselinePreflight } from "./baseline-preflight.js";
 
 export interface RunCommandOptions {
@@ -590,44 +590,6 @@ const defaultSandboxFactory = (args: SandboxFactoryArgs): SandboxManager => {
   return createSandboxManager({ profile });
 };
 
-async function loadRolePrompts(promptsDir: string): Promise<Record<AgentRole, string>> {
-  const result: Record<AgentRole, string> = {
-    scout: "",
-    worker: "",
-    gatekeeper: "",
-    retrospector: "",
-    "pr-writer": "",
-  };
-  // The `pr-writer` role runs off-pipeline (via `evolving pr`); its default
-  // prompt file is also loaded from `.evolving/prompts/pr-writer.md` when
-  // present, falling back to the bundled `PR_WRITER_PROMPT_DEFAULT` constant
-  // otherwise. The fallback keeps the loader total over `AgentRole` even
-  // before `evolving init` scaffolds the file on disk.
-  const map: Array<[AgentRole, string]> = [
-    ["scout", "scout.md"],
-    ["worker", "worker.md"],
-    ["gatekeeper", "gatekeeper.md"],
-    ["retrospector", "retrospector.md"],
-    ["pr-writer", "pr-writer.md"],
-  ];
-  for (const [role, filename] of map) {
-    try {
-      result[role] = await readFile(join(promptsDir, filename), "utf8");
-    } catch (err) {
-      if (errnoCode(err) !== "ENOENT") throw err;
-      // Missing file → fall back to the bundled default. `evolving init`
-      // scaffolds these on first run; this fallback covers a half-init'd
-      // setup or a deleted file.
-      if (role === "pr-writer") {
-        result[role] = PR_WRITER_PROMPT_DEFAULT;
-      } else {
-        result[role] = PROMPT_FILES[filename as keyof typeof PROMPT_FILES] ?? "";
-      }
-    }
-  }
-  return result;
-}
-
 function formatCycleSummary(entry: {
   cycle: number;
   status: string;
@@ -662,10 +624,10 @@ export function formatActivityLine(event: AgentActivityEvent): string {
   if (event.kind === "assistant-text") {
     const summary = firstLine(event.text);
     if (summary.length === 0) return "";
-    return `· ${truncate(summary)}`;
+    return `· ${truncate(summary, ACTIVITY_LINE_MAX)}`;
   }
   const detail = toolInputSummary(event.input);
-  return detail ? `· ${event.tool}: ${truncate(detail)}` : `· ${event.tool}`;
+  return detail ? `· ${event.tool}: ${truncate(detail, ACTIVITY_LINE_MAX)}` : `· ${event.tool}`;
 }
 
 const ACTIVITY_LINE_MAX = 100;
@@ -693,11 +655,6 @@ function firstLine(text: string): string {
   const idx = text.indexOf("\n");
   const head = idx === -1 ? text : text.slice(0, idx);
   return head.trim();
-}
-
-function truncate(s: string): string {
-  if (s.length <= ACTIVITY_LINE_MAX) return s;
-  return `${s.slice(0, ACTIVITY_LINE_MAX - 1)}…`;
 }
 
 function toolInputSummary(input: Record<string, unknown>): string {

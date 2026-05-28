@@ -102,4 +102,19 @@ describe("loadHistory", () => {
       expect(result.malformedSkipped).toBe(1);
     });
   });
+
+  test("rethrows a non-ENOENT read error instead of treating it as first-run", async () => {
+    await withTempDir(async (dir) => {
+      // Reading a directory as a file throws EISDIR — a non-ENOENT error.
+      // Only ENOENT (a missing file) is the first-run case; anything else
+      // must propagate rather than be swallowed as an empty history.
+      let caught: { code?: string } | undefined;
+      try {
+        await loadHistory(dir);
+      } catch (err) {
+        caught = err as { code?: string };
+      }
+      expect(caught?.code).toBe("EISDIR");
+    });
+  });
 });
