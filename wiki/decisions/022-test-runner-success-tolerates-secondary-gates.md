@@ -1,6 +1,6 @@
 # 022. `TestResult.success` tolerates non-zero exit when no tests actually failed
 
-**Status:** accepted
+**Status:** superseded by [030](./030-exit-code-authoritative-regression-gate.md)
 
 ## Context
 

@@ -73,7 +73,7 @@ When a decision is reversed, write a new ADR that supersedes the old one. Update
 - [019 — claude-cli adapter relies on Claude Code's host tools and sandbox; drops the Agent SDK](./019-claude-code-sandbox-supersedes-runcommand.md)
 - [020 — Sandbox `$HOME` and `$TMPDIR` live outside the worktree (per-run state dir)](./020-sandbox-home-tmp-outside-worktree.md)
 - [021 — Set `allowGitConfig: true` on the ASRT profile so test-suite `git init` works under sandbox](./021-allow-git-config-relax-asrt-default.md)
-- [022 — `TestResult.success` tolerates non-zero exit when no tests actually failed](./022-test-runner-success-tolerates-secondary-gates.md)
+- [022 — `TestResult.success` tolerates non-zero exit when no tests actually failed](./022-test-runner-success-tolerates-secondary-gates.md) (superseded by 030)
 - [023 — Two-stage Ctrl+C; `idle` reused for caller-interrupted cycles](./023-idle-status-for-interrupted-cycles.md)
 - [024 — Shell out to `gh pr create` rather than calling the GitHub REST API directly](./024-gh-cli-for-pr-creation.md)
 - [025 — Rebase + LLM-driven conflict resolution inside `evolving pr`](./025-rebase-and-conflict-resolution-in-pr.md)
@@ -81,3 +81,4 @@ When a decision is reversed, write a new ADR that supersedes the old one. Update
 - [027 — Carry the previous cycle's baseline measurement forward when the tree is provably unchanged](./027-baseline-carry-forward.md)
 - [028 — Clean the managed worktree at preflight so every cycle starts pristine](./028-clean-managed-worktree-on-reset.md)
 - [029 — Group helpers by concern, not one function per file](./029-grouped-helper-modules.md)
+- [030 — Test-runner exit code is authoritative; keep is gated on a baseline-relative regression (supersedes 022)](./030-exit-code-authoritative-regression-gate.md)
