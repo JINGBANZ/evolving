@@ -87,7 +87,7 @@ The orchestrator is plain TypeScript code (not an agent). It owns the pipeline, 
 - **Captures scalar metrics:** Runs each configured metric command at baseline and post-work, passes baseline/post-work values and deltas to the Gatekeeper as supporting evidence. Metric failures are recorded as null, never crash the cycle. See [decisions/005](./decisions/005-scalar-metrics.md).
 - **Classifies the diff:** After the Worker phase, runs the deterministic [diff classifier](./decisions/002-diff-classifier.md) to produce code-vs-test line counts, assertion deltas, and test-deletion counts. Passes these stats to the Gatekeeper alongside the diff.
 - **Enforces isolation:** Every cycle runs inside a per-run worktree at `.evolving/worktrees/<runId>/`; every spawned subprocess flows through ASRT (bwrap on Linux/WSL2, `sandbox-exec` on macOS). Filesystem and network policy is enforced at the OS level — the agent cannot escape its worktree even from a `runCommand` child. See [`sandbox.md`](./sandbox.md) and [decisions/015](./decisions/015-worktree-sandbox-architecture.md).
-- **Enforces coverage gating:** If coverage is below the configured threshold, the orchestrator injects a hard constraint forcing the Scout to pick test tasks. This is how the guardrail bootstraps itself.
+- **Enforces the test verdict:** The configured test command's exit code is authoritative ([decisions/030](./decisions/030-exit-code-authoritative-regression-gate.md)). A Gatekeeper `keep` is overridden to discard when post-work worsens the verdict relative to the baseline (a green→red transition, or more failing tests). When the baseline itself is red but the suite still runs, the orchestrator does not crash — it steers the Scout toward restoring a clean exit (climb-toward-green).
 - **Manages git safety:** Creates a checkpoint at the start of each cycle. On discard or crash, resets to checkpoint inside the worktree. Only operates on the run's `evolving/<runId>` branch. Never force-pushes, rebases, or touches the user's main branch.
 - **Manages history:** Summarizes cycle history before passing to the Scout. Prevents context bloat. See [specification.md](./specification.md) §8 for the summarization strategy.
 - **Validates structured output:** Each agent must return output matching an expected schema. Malformed output = crash.
@@ -116,8 +116,9 @@ The orchestrator is plain TypeScript code (not an agent). It owns the pipeline, 
        failure, crash with phase: setup
 
 4. BASELINE TEST (orchestrator)
-   ├── Run tests, collect coverage
-   └── If coverage below threshold → constrain Scout to test tasks
+   ├── Run tests, collect results + coverage
+   ├── Non-zero exit with no tests run → crash (suite couldn't run)
+   └── Non-zero exit but suite ran → climb-toward-green: constrain Scout to restore a clean exit
 
 5. SCOUT PHASE
    ├── Explore codebase, pick one task
@@ -137,7 +138,7 @@ The orchestrator is plain TypeScript code (not an agent). It owns the pipeline, 
    └── Evaluate: keep or discard (sees diff + tests + classifier stats)
 
 10. RESOLUTION
-    ├── Keep → commit stays, log entry (with learnings)
+    ├── Keep → unless post-work regresses the verdict vs baseline (then forced discard); commit stays, log entry (with learnings)
     ├── Discard → scrub + git reset to checkpoint, log entry (with learnings)
     ├── Crash (any phase) → scrub + git reset to checkpoint, log entry (orchestrator-synthesized learnings)
     └── Idle (from step 5) → log entry (with learnings), no git changes
@@ -145,16 +146,14 @@ The orchestrator is plain TypeScript code (not an agent). It owns the pipeline, 
 
 ---
 
-## 6. Guardrail Bootstrapping
+## 6. Test-Health Guardrails
 
-Evolving can be added to **any project, even one with zero tests**. The first cycles naturally establish a test foundation:
+Evolving can be added to **any project**. Two orchestrator-enforced guardrails keep the suite from degrading as the agent works, without assuming anything about the project's coverage tooling — the configured test command's exit code is the only signal they rely on ([decisions/030](./decisions/030-exit-code-authoritative-regression-gate.md)):
 
-1. Orchestrator runs baseline tests → zero coverage.
-2. Coverage below threshold → orchestrator injects hard constraint: Scout must pick test tasks.
-3. First few cycles establish the test framework and add coverage.
-4. Only when coverage meets the threshold does the constraint lift and business logic changes begin.
+1. **Regression gate.** A Gatekeeper `keep` is overridden to discard when post-work worsens the verdict relative to the baseline — a previously-clean command now exits non-zero, or more tests fail while climbing. A kept commit can never introduce a test or coverage failure the baseline didn't already have.
+2. **Climb-toward-green.** When the baseline command is red but the suite still runs, the orchestrator doesn't crash — it makes restoring a clean exit the cycle's top priority and steers the Scout accordingly, across as many cycles as it takes.
 
-This is orchestrator-enforced, not a suggestion. The guardrail is organic — not a prerequisite, but the first phase of evolution.
+Emphasis beyond "don't regress" — e.g. raising coverage on a project whose runner doesn't enforce it — is expressed in the project **goal**, not a hardcoded threshold. Evolving adapts to the project's own contract rather than imposing one.
 
 ---
 

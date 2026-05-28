@@ -253,18 +253,15 @@ interface TestResult {
   skipped: number
   coverage: number          // percentage, 0-100
   raw: string               // full test output for agent context
-  success: boolean          // true iff the suite ran and reported no failures
+  success: boolean          // true iff the test command exited 0 (ADR 030)
 }
 ```
 
-**`success` rules.** Test-runner exit codes conflate "a test failed" with "a secondary gate the runner also enforces tripped" (bun coverage threshold, jest `--maxWorkers` resource gates, vitest `--bail`, mutation-score floors, lint-in-test). The orchestrator only cares about the first, so the field is computed from both the exit code and the parsed counts:
+**`success` rules (ADR 030).** The configured test command's exit code is authoritative: `success = exit 0 && !timedOut && !aborted`. A non-zero exit — whether a failing test or a secondary gate the runner also enforces (bun coverage threshold, jest `--maxWorkers`, vitest `--bail`, lint-in-test) — is not success.
 
-- **timed out → false** (no result either way)
-- **exit code 0 → true**
-- **exit code ≠ 0, `passed > 0`, `failed === 0` → true** — proves the runner actually executed a non-empty suite and reported no failures, so the non-zero exit is from a secondary gate
-- **otherwise → false** (the runner crashed before reporting, the parser couldn't find counts, or failures were reported)
+The orchestrator does not classify *why* the command failed here. It reads a non-zero exit **relative to the cycle baseline** (see §6): a green→red transition is a regression (the keep is discarded); an already-red-but-runnable baseline triggers climb-toward-green. `passed` is the "did the suite actually run" discriminator — a non-zero exit with `passed === 0` means the runner crashed before reporting (a genuine error), distinct from a red-but-runnable tree.
 
-Coverage continues to flow through `coverage` so the orchestrator's own coverage gate (`config.testing.coverageThreshold`) can react to it without depending on the runner's exit code. See [decisions/022](./decisions/022-test-runner-success-tolerates-secondary-gates.md).
+`coverage` is parsed best-effort and carried for observability (the `evolving history` trend/sparkline); it is not a gate. See [decisions/030](./decisions/030-exit-code-authoritative-regression-gate.md).
 
 ---
 
@@ -361,7 +358,7 @@ type CrashReason =
   | "timed_out"               // runtime fired its abort timer (wall-clock budget elapsed)
   | "token_budget_exhausted"  // safety.maxTokensPerCycle crossed after a phase returned
   | "schema_invalid"          // agent's structured output failed Zod validation even after retry
-  | "runtime_error"           // anything else: SDK error, baseline-test exit non-zero, gateway flake, unexpected exception
+  | "runtime_error"           // anything else: SDK error, baseline test command couldn't run (exit non-zero with no tests reported), gateway flake, unexpected exception
 
 interface IdleEntry extends CycleEntryBase {
   status: "idle"
@@ -480,11 +477,14 @@ async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       ? carriedBaseline.metrics
       : await runMetrics(config.metrics, cycleNumber, { signal: deps.signal })
 
-    // Check coverage — if below threshold, inject constraint into Scout prompt
-    const coverageMet = baseline.coverage >= config.testing.coverageThreshold
-    const scoutConstraint = coverageMet
+    // Baseline verdict (ADR 030). A non-zero exit with no parsed passes means
+    // the suite couldn't run at all — a genuine error (crash). A non-zero exit
+    // that DID run is a red-but-runnable tree: don't crash, enter
+    // climb-toward-green and steer the Scout to restore a clean exit.
+    if (!baseline.success && baseline.passed === 0) throw baselineError(baseline)
+    const scoutConstraint = baseline.success
       ? null
-      : "Coverage is below threshold. You MUST pick a task that adds tests."
+      : `The test command (\`${config.testing.command}\`) exits non-zero on the baseline tree. Top priority: a task that gets it back to a clean exit. Need not finish in one cycle.`
 
     phase = "scout"
     const scoutResult = await runScout(base, { ... })
@@ -559,7 +559,17 @@ async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     }
     if (verdict.kind !== "ok") throw toCrashCause(verdict)
 
-    if (verdict.output.status === "keep") {
+    // Deterministic regression gate (ADR 030): the test command's exit code
+    // is authoritative, so a keep that worsens the verdict relative to the
+    // baseline is overridden to discard regardless of the Gatekeeper's
+    // judgement (same spirit as the diff classifier).
+    //   - baseline green → post-work non-zero: regression
+    //   - baseline red (climbing) → more failing tests than baseline: regression
+    const regression =
+      (baseline.success && !testResults.success) ? "the test command passed on the baseline tree but exits non-zero after this change" :
+      (!baseline.success && testResults.failed > baseline.failed) ? `failing tests increased from ${baseline.failed} to ${testResults.failed} relative to the baseline` :
+      null
+    if (verdict.output.status === "keep" && !regression) {
       return keepEntry({
         commit: getCurrentCommitHash(),
         task: task.what,
@@ -573,7 +583,7 @@ async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       gitResetTo(checkpoint)
       return discardEntry({
         task: task.what,
-        reason: verdict.output.reason,
+        reason: regression ?? verdict.output.reason,
         diffStats,
         metrics: scalarStats,
         learnings: verdict.output.learnings,
@@ -703,8 +713,7 @@ Only one evolving process can run **per run** at a time. Different runs can run 
   "version": 1,
   "goal": "Help this app attract more users by improving UX, performance, and reliability",
   "testing": {
-    "command": "npm test -- --coverage",
-    "coverageThreshold": 80
+    "command": "npm test -- --coverage"
   },
   // Pick one of:
   //   { "backend": "claude-cli", ... }                 — Claude Code subprocess
@@ -779,7 +788,8 @@ The agent path and the orchestrator path are confined by separate sandbox layers
 | Process isolation (agent bash)               | Adapter sandbox            | claude-cli: Claude Code's host sandbox (Seatbelt on macOS, bubblewrap on Linux), kernel-level. codex: `--sandbox=workspace-write` (Seatbelt/Landlock), kernel-level. [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md). |
 | Process isolation (orchestrator spawns)      | ASRT                       | bwrap (Linux) / sandbox-exec (macOS) for `runTests`, `runMetrics`, and `setup`. |
 | Timeout / abort                              | Orchestrator               | Per-phase + whole-cycle timers; `AbortController` on the agent subprocess. `SandboxManager.spawn` accepts an optional `signal?: AbortSignal` that chains into its per-call timeout controller — an external abort kills the spawned child immediately (same result shape as a wall-clock timeout). The cycle threads its `CycleDeps.signal` through all `spawn` calls so SIGINT tears down test-runner / metrics / bash-tool subprocesses alongside the agent. |
-| Coverage threshold                           | Orchestrator               | Checks coverage, injects hard constraint into Scout prompt. |
+| Verdict regression gate                      | Orchestrator               | Overrides a Gatekeeper `keep` when post-work worsens the test command's exit verdict vs the baseline ([ADR 030](./decisions/030-exit-code-authoritative-regression-gate.md)). |
+| Climb-toward-green                           | Orchestrator               | A red-but-runnable baseline steers the Scout to restore a clean exit instead of crashing the cycle. |
 | Test command                                 | Orchestrator + ASRT        | Orchestrator runs authoritative tests via `SandboxManager.spawn()`; Worker may also run tests in-cycle for self-correction (confined by the adapter sandbox). |
 | Token budget                                 | Orchestrator               | Kills cycle if token ceiling exceeded. Counts uncached input + cache-creation + cache-read + output — cache-read tokens are billed less than uncached input but still consume rate-limit volume against the user's subscription. |
 | No-progress limit                            | Orchestrator               | Exits loop with warning if last N cycles produce no `keep`. |
