@@ -264,6 +264,13 @@ describe("config schema", () => {
     }
   });
 
+  test("rev 5: diff.testFilePatterns rejects an explicit empty array", () => {
+    const bad = structuredClone(valid) as unknown as Record<string, unknown>;
+    bad.diff = { testFilePatterns: [] };
+    const result = config.safeParse(bad);
+    expect(result.success).toBe(false);
+  });
+
   test("rev 5: diff.testFilePatterns can be overridden", () => {
     const ok = structuredClone(valid) as unknown as Record<string, unknown>;
     ok.diff = { testFilePatterns: ["**/*.spec.ts"] };

@@ -125,7 +125,10 @@ export const config = z.object({
   setup: SetupSchema.optional(),
   diff: z
     .object({
-      testFilePatterns: z.array(z.string()).default([...LEGACY_TEST_FILE_PATTERNS]),
+      testFilePatterns: z
+        .array(z.string())
+        .min(1, "testFilePatterns must not be empty")
+        .default([...LEGACY_TEST_FILE_PATTERNS]),
     })
     .optional(),
   safety: z.object({

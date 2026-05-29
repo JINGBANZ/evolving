@@ -137,7 +137,10 @@ export function summarizeViolations(
 }
 
 function displayPath(absPath: string, homePath: string): string {
-  if (!absPath.startsWith(homePath)) return absPath;
+  // Require true directory containment, not a bare string prefix: otherwise a
+  // sibling like `/Users/x-backup/...` would falsely collapse under `~` when
+  // home is `/Users/x`. The path must equal home or sit directly beneath it.
+  if (absPath !== homePath && !absPath.startsWith(`${homePath}/`)) return absPath;
   const rel = absPath.slice(homePath.length).replace(/^\//, "");
   for (const root of COLLAPSE_ROOTS) {
     if (rel === root || rel.startsWith(`${root}/`)) return `~/${root}/`;

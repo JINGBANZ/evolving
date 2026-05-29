@@ -25,6 +25,7 @@ exports[`config schema exports a JSON Schema snapshot 1`] = `
           "items": {
             "type": "string",
           },
+          "minItems": 1,
           "type": "array",
         },
       },
