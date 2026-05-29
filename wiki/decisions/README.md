@@ -12,6 +12,8 @@ Add an ADR when a choice is:
 
 Don't add an ADR for trivial preferences, style choices, or things the code already makes obvious.
 
+**Keep it proportional to the change.** A small, local change — a CI flag, a config tweak, a dependency swap — does not warrant an ADR just because a choice was involved, even a defensible one. If the diff is self-explanatory and reversing it is cheap, skip the ADR and let the commit or PR carry the context. ADRs are for choices that are load-bearing **and** whose rationale would be expensive to rediscover. Flooding the log with tiny decisions buries the genuinely load-bearing ones. A durable operational fact (e.g. a one-time external setup step) can live as a short note in [`status.md`](../status.md) instead.
+
 ## What NOT to capture in an ADR
 
 - **How the system works.** Implementation details, APIs, invocation shapes, module layouts, config schemas — these belong in wiki pages. A future contributor asking "how does X work?" should find the answer in the wiki, not by reading ADRs.
