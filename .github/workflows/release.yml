@@ -7,7 +7,7 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     permissions:
-      # Required for npm publish --provenance
+      # Required for npm Trusted Publishing OIDC token exchange (also enables provenance)
       id-token: write
       contents: read
     steps:
@@ -17,6 +17,9 @@ jobs:
         with:
           node-version: 20
           registry-url: https://registry.npmjs.org
+
+      - name: Upgrade npm (Trusted Publishing requires npm >= 11.5.1)
+        run: npm install -g npm@latest
 
       - name: Install ripgrep (searchFiles tool) + bubblewrap/socat (sandbox)
         run: sudo apt-get update && sudo apt-get install -y ripgrep bubblewrap socat
@@ -43,7 +46,5 @@ jobs:
       - name: Build
         run: bun run build
 
-      - name: Publish to npm with provenance
-        run: npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Publish to npm via Trusted Publisher (OIDC)
+        run: npm publish --access public

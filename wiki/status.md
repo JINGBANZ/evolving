@@ -153,6 +153,7 @@ See [sandbox.md](./sandbox.md) for the two-layer model and the enforcement princ
 - `tsconfig.test.json` (test-typecheck target; `tsconfig.json` is the production build)
 - `.husky/pre-commit` (lint-staged + typecheck), `.husky/pre-push` (`bun test`)
 - `.github/workflows/ci.yml` (mirrors local gates)
+- `.github/workflows/release.yml` (tag-triggered publish: gate → build → `npm publish` via Trusted Publishing OIDC; see [ADR 031](./decisions/031-npm-trusted-publishing.md))
 
 See [ADR 009](./decisions/009-quality-gates.md) for the toolchain rationale.
 

@@ -82,3 +82,4 @@ When a decision is reversed, write a new ADR that supersedes the old one. Update
 - [028 — Clean the managed worktree at preflight so every cycle starts pristine](./028-clean-managed-worktree-on-reset.md)
 - [029 — Group helpers by concern, not one function per file](./029-grouped-helper-modules.md)
 - [030 — Test-runner exit code is authoritative; keep is gated on a baseline-relative regression (supersedes 022)](./030-exit-code-authoritative-regression-gate.md)
+- [031 — Release publishes to npm via Trusted Publishing (OIDC), not a long-lived `NPM_TOKEN`](./031-npm-trusted-publishing.md)
