@@ -75,6 +75,11 @@ describe("summarizeViolations", () => {
     expect(s.topDeniedPaths[0]?.path).toBe("/etc/passwd");
   });
 
+  test("sibling sharing a name prefix with home is not collapsed under ~", () => {
+    const s = summarizeViolations([ev("/Users/x-backup/.aws/creds")], { homePath: "/Users/x" });
+    expect(s.topDeniedPaths[0]?.path).toBe("/Users/x-backup/.aws/creds");
+  });
+
   test("network-category event with hostname-shaped path passes through unchanged", () => {
     const s = summarizeViolations([ev("example.com", "network", "t1", "connect")], {
       homePath: "/Users/x",
