@@ -336,17 +336,16 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     // Pre-checkpoint failure — nothing to reset, no tests captured. The
     // `BareRepoPlantError` is the load-bearing case here; surface it as a
     // preflight crash with the plant path in the error message.
-    return crashEntryFromException(
-      deps,
+    return crashEntryFromException(deps, {
       phase,
       err,
       startedAt,
       tokenTotals,
-      null,
-      undefined,
-      undefined,
-      finalizeViolations(),
-    );
+      task: null,
+      baselineSnap: undefined,
+      postWorkSnap: undefined,
+      violations: finalizeViolations(),
+    });
   }
 
   try {
@@ -428,17 +427,16 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     // climb-toward-green (the Scout constraint below steers toward fixing
     // it; M4's regression gate keeps only non-worsening cycles). See ADR 030.
     if (!baseline.success && baseline.passed === 0) {
-      return crashEntry(
-        deps,
-        "baseline",
-        { kind: "runtime_error", message: summarize(baseline.raw, 200) },
+      return crashEntry(deps, {
+        phase: "baseline",
+        cause: { kind: "runtime_error", message: summarize(baseline.raw, 200) },
         startedAt,
         tokenTotals,
-        null,
+        task: null,
         baselineSnap,
-        undefined,
-        finalizeViolations(),
-      );
+        postWorkSnap: undefined,
+        violations: finalizeViolations(),
+      });
     }
     const baselineMetrics = await runMetrics({
       cwd: deps.cwd,
@@ -521,17 +519,16 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     }
     task = scoutResult.output.what;
     if (overTokenBudget(tokenTotals, deps.config)) {
-      return crashEntry(
-        deps,
-        "scout",
-        { kind: "token_budget_exhausted" },
+      return crashEntry(deps, {
+        phase: "scout",
+        cause: { kind: "token_budget_exhausted" },
         startedAt,
         tokenTotals,
         task,
         baselineSnap,
-        undefined,
-        finalizeViolations(),
-      );
+        postWorkSnap: undefined,
+        violations: finalizeViolations(),
+      });
     }
 
     // ----- Worker ------------------------------------------------------
@@ -581,17 +578,16 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     if (overTokenBudget(tokenTotals, deps.config)) {
       // Same reasoning as the schema/runtime-fail path above.
       await safelyScrubThenReset(deps, checkpoint);
-      return crashEntry(
-        deps,
-        "worker",
-        { kind: "token_budget_exhausted" },
+      return crashEntry(deps, {
+        phase: "worker",
+        cause: { kind: "token_budget_exhausted" },
         startedAt,
         tokenTotals,
         task,
         baselineSnap,
-        undefined,
-        finalizeViolations(),
-      );
+        postWorkSnap: undefined,
+        violations: finalizeViolations(),
+      });
     }
 
     // The Worker is contracted to commit every file it touched. Any dirty
@@ -617,10 +613,9 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     const newDirty = postWorkerDirty.filter((p) => !preWorkerDirty.has(p));
     if (newDirty.length > 0) {
       await safelyScrubThenReset(deps, checkpoint);
-      return crashEntry(
-        deps,
-        "worker",
-        {
+      return crashEntry(deps, {
+        phase: "worker",
+        cause: {
           kind: "runtime_error",
           message: `Worker commit incomplete: working tree dirty after commit (${newDirty.join("; ")})`,
         },
@@ -628,9 +623,9 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
         tokenTotals,
         task,
         baselineSnap,
-        undefined,
-        finalizeViolations(),
-      );
+        postWorkSnap: undefined,
+        violations: finalizeViolations(),
+      });
     }
 
     // ----- Post-work tests + metrics ----------------------------------
@@ -733,17 +728,16 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     }
     if (overTokenBudget(tokenTotals, deps.config)) {
       await safelyScrubThenReset(deps, checkpoint);
-      return crashEntry(
-        deps,
-        "gatekeeper",
-        { kind: "token_budget_exhausted" },
+      return crashEntry(deps, {
+        phase: "gatekeeper",
+        cause: { kind: "token_budget_exhausted" },
         startedAt,
         tokenTotals,
         task,
         baselineSnap,
         postWorkSnap,
-        finalizeViolations(),
-      );
+        violations: finalizeViolations(),
+      });
     }
 
     // ----- Resolution -------------------------------------------------
@@ -817,8 +811,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       }
     }
     await safeReset(deps.cwd, checkpoint);
-    return crashEntryFromException(
-      deps,
+    return crashEntryFromException(deps, {
       phase,
       err,
       startedAt,
@@ -826,8 +819,8 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       task,
       baselineSnap,
       postWorkSnap,
-      finalizeViolations(),
-    );
+      violations: finalizeViolations(),
+    });
   } finally {
     // Fired on every return path — including the catch that builds a crash
     // entry, so crash-after-baseline forwards the baseline for free. When no
@@ -1245,31 +1238,28 @@ function interruptedEntryOf(
   };
 }
 
-function crashEntry(
-  deps: CycleDeps,
-  phase: CrashEntry["phase"],
-  cause: CrashCause,
-  startedAt: number,
-  tokenTotals: { scout: number; worker: number; gatekeeper: number },
-  task: string | null,
-  baselineSnap: TestSnapshot | undefined,
-  postWorkSnap: TestSnapshot | undefined,
-  violations: ViolationSummary | undefined,
-): CrashEntry {
-  const { reason, learnings } = synthesizeCrashLearnings(phase, cause);
+/**
+ * Options for {@link crashEntry}. Extends {@link BaseEntryFields} (the same
+ * bundle keep/discard/idle entries carry) with the crash-specific `phase`,
+ * `cause`, and `task`. Named fields instead of a positional list so the two
+ * adjacent `TestSnapshot` params (`baselineSnap`/`postWorkSnap`) can't be
+ * transposed at a call site.
+ */
+interface CrashEntryOptions extends BaseEntryFields {
+  phase: CrashEntry["phase"];
+  cause: CrashCause;
+  task: string | null;
+}
+
+function crashEntry(deps: CycleDeps, o: CrashEntryOptions): CrashEntry {
+  const { reason, learnings } = synthesizeCrashLearnings(o.phase, o.cause);
   return {
-    ...commonFields(deps, {
-      startedAt,
-      tokenTotals,
-      baselineSnap,
-      postWorkSnap,
-      violations,
-    }),
+    ...commonFields(deps, o),
     status: "crash",
-    task,
-    phase,
+    task: o.task,
+    phase: o.phase,
     crashReason: reason,
-    error: causeToErrorMessage(cause, phase),
+    error: causeToErrorMessage(o.cause, o.phase),
     learnings,
   };
 }
@@ -1281,28 +1271,13 @@ function crashEntry(
  */
 function crashEntryFromException(
   deps: CycleDeps,
-  phase: CrashEntry["phase"],
-  err: unknown,
-  startedAt: number,
-  tokenTotals: { scout: number; worker: number; gatekeeper: number },
-  task: string | null,
-  baselineSnap: TestSnapshot | undefined,
-  postWorkSnap: TestSnapshot | undefined,
-  violations: ViolationSummary | undefined,
+  o: Omit<CrashEntryOptions, "cause"> & { err: unknown },
 ): CrashEntry {
-  const message = errorMessage(err);
-  const cause: CrashCause = { kind: "runtime_error", message };
-  return crashEntry(
-    deps,
-    phase,
-    cause,
-    startedAt,
-    tokenTotals,
-    task,
-    baselineSnap,
-    postWorkSnap,
-    violations,
-  );
+  const { err, ...rest } = o;
+  return crashEntry(deps, {
+    ...rest,
+    cause: { kind: "runtime_error", message: errorMessage(err) },
+  });
 }
 
 /**
@@ -1334,8 +1309,7 @@ async function crashFromAgent(
   // Resolve violations *after* cleanup runs — the reset itself may emit
   // events worth surfacing in the crash entry.
   const violations = resolveViolationsFn();
-  return crashEntry(
-    deps,
+  return crashEntry(deps, {
     phase,
     cause,
     startedAt,
@@ -1344,7 +1318,7 @@ async function crashFromAgent(
     baselineSnap,
     postWorkSnap,
     violations,
-  );
+  });
 }
 
 function agentResultToCause(
