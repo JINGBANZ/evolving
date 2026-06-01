@@ -1592,7 +1592,7 @@ describe("prCommand", () => {
     const captured: string[] = [];
     const io = { print: (l: string) => captured.push(l) };
     // 30ms idle, 5ms poll — keeps the test fast.
-    const heartbeat = startHeartbeat(io, 30, 5);
+    const heartbeat = startHeartbeat(io, undefined, 30, 5);
     try {
       // Empty assistant-text → `formatActivityLine` returns "" → MUST NOT
       // bump the idle clock. If the bug regresses (the wrapper bumps on
@@ -1616,7 +1616,7 @@ describe("prCommand", () => {
   test("heartbeat suppressed by visible events; resumes after they stop", async () => {
     const captured: string[] = [];
     const io = { print: (l: string) => captured.push(l) };
-    const heartbeat = startHeartbeat(io, 50, 5);
+    const heartbeat = startHeartbeat(io, undefined, 50, 5);
     try {
       // Stream a visible event every ~10ms for 80ms — no heartbeat should
       // fire because lastVisible keeps bumping inside the 50ms threshold.

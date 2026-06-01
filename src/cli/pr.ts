@@ -365,7 +365,7 @@ export async function prCommand(opts: PrCommandOptions, io: PrCommandIO): Promis
         : `${postRebase.lines.length} commits on this run.`;
 
     io.print("  → pr-writer (drafting PR — calling agent)");
-    const prWriterHeartbeat = startHeartbeat(io);
+    const prWriterHeartbeat = startHeartbeat(io, layout.worktreeRoot);
     try {
       agentResult = await runPrWriter(
         {
@@ -516,17 +516,20 @@ interface HeartbeatHandle {
  * The heartbeat owns the activity formatting (`formatActivityLine`) so
  * the visibility check and the timer-reset are guaranteed to agree on
  * what "visible" means — callers consume the returned `onActivity`
- * verbatim and pass it to the runtime.
+ * verbatim and pass it to the runtime. `workingDir` is the worktree root
+ * both pr-writer and conflict-resolver agents run in; passing it relativizes
+ * file paths in the activity stream just as the `evolving run` loop does.
  */
 export function startHeartbeat(
   io: PrCommandIO,
+  workingDir?: string,
   idleMs: number = HEARTBEAT_IDLE_MS,
   pollMs: number = HEARTBEAT_POLL_MS,
 ): HeartbeatHandle {
   const startedAt = Date.now();
   let lastVisible = startedAt;
   const onActivity = (event: AgentActivityEvent) => {
-    const line = formatActivityLine(event);
+    const line = formatActivityLine(event, workingDir);
     if (!line) return;
     lastVisible = Date.now();
     io.print(`      ${line}`);
@@ -659,7 +662,7 @@ async function rebaseWithConflictResolution(opts: RebaseLoopOpts): Promise<Rebas
   // user gets no signal between the agent finishing and the next iter's
   // `git rebase --continue` returning — exactly the gap that hid the
   // editor-hang incident this comment documents.
-  const heartbeat = startHeartbeat(opts.io, opts.heartbeatIntervalMs);
+  const heartbeat = startHeartbeat(opts.io, opts.worktreeRoot, opts.heartbeatIntervalMs);
   try {
     let firstAttempt = true;
     for (let iter = 0; iter < REBASE_MAX_ITERATIONS; iter++) {

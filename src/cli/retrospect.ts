@@ -145,7 +145,7 @@ export async function retrospectCommand(
       // the preamble. cycleNumber 0 + empty history are inert placeholders.
       preamble: { cycleNumber: 0, historySummary: "" },
       onActivity: (event) => {
-        const line = formatActivityLine(event);
+        const line = formatActivityLine(event, opts.cwd);
         if (line) io.print(`      ${line}`);
       },
     },

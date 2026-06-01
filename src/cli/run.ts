@@ -439,7 +439,7 @@ export async function runCommand(
           io.print(`  → ${phaseLabel(phase)}`);
         },
         onActivity: (_phase, event) => {
-          const line = formatActivityLine(event);
+          const line = formatActivityLine(event, cycleCwd);
           if (line) io.print(`      ${line}`);
         },
       });
@@ -619,14 +619,26 @@ function formatCycleSummary(entry: {
  * any future custom palette without a hardcoded registry. Everything is
  * truncated to {@link ACTIVITY_LINE_MAX} characters so a long tool input
  * or chatty narration doesn't dominate the terminal.
+ *
+ * When `workingDir` is given, a tool detail drawn from a path-typed input
+ * key ({@link PATH_INPUT_KEYS}) that is an absolute path under that
+ * directory is shown relative to it — so a worker editing
+ * `<worktree>/src/orchestrator/run-cycle.ts` logs `· Edit:
+ * src/orchestrator/run-cycle.ts` instead of leaking the opaque, ephemeral
+ * worktree-hash prefix the user never navigates to. Only path-typed keys
+ * are relativized: a `command` (Bash) that happens to begin with the
+ * worktree path is left intact, since stripping it would disguise a shell
+ * invocation as a file path. A path outside `workingDir` is left absolute
+ * (no `../..` rewriting). The `assistant-text` branch carries no path, so
+ * relativization doesn't apply to it.
  */
-export function formatActivityLine(event: AgentActivityEvent): string {
+export function formatActivityLine(event: AgentActivityEvent, workingDir?: string): string {
   if (event.kind === "assistant-text") {
     const summary = firstLine(event.text);
     if (summary.length === 0) return "";
     return `· ${truncate(summary, ACTIVITY_LINE_MAX)}`;
   }
-  const detail = toolInputSummary(event.input);
+  const detail = toolInputSummary(event.input, workingDir);
   return detail ? `· ${event.tool}: ${truncate(detail, ACTIVITY_LINE_MAX)}` : `· ${event.tool}`;
 }
 
@@ -651,16 +663,26 @@ const PRIMARY_INPUT_KEYS = [
   "name", // generic identifier-style field
 ];
 
+/**
+ * Subset of {@link PRIMARY_INPUT_KEYS} whose value is a filesystem path.
+ * Only these are relativized against `workingDir` — a `command` or `query`
+ * is left verbatim even if it happens to begin with the worktree path.
+ */
+const PATH_INPUT_KEYS = new Set(["file_path", "path"]);
+
 function firstLine(text: string): string {
   const idx = text.indexOf("\n");
   const head = idx === -1 ? text : text.slice(0, idx);
   return head.trim();
 }
 
-function toolInputSummary(input: Record<string, unknown>): string {
+function toolInputSummary(input: Record<string, unknown>, workingDir?: string): string {
   for (const key of PRIMARY_INPUT_KEYS) {
     const v = input[key];
-    if (typeof v === "string" && v.length > 0) return firstLine(v);
+    if (typeof v === "string" && v.length > 0) {
+      const head = firstLine(v);
+      return PATH_INPUT_KEYS.has(key) ? relativizeToWorkingDir(head, workingDir) : head;
+    }
   }
   // Last-resort sweep: pick the first non-empty string value in declaration
   // order. Catches tools whose primary field has an unexpected name.
@@ -669,6 +691,18 @@ function toolInputSummary(input: Record<string, unknown>): string {
   }
   const json = safeJson(input);
   return json.length > 0 && json !== "{}" ? json : "";
+}
+
+/**
+ * If `path` is an absolute path nested under `workingDir`, strip the
+ * `workingDir/` prefix; otherwise return it unchanged. Tolerates a trailing
+ * slash on `workingDir`. A bare match (`path === workingDir`) is left alone —
+ * it isn't a sub-path and stripping it would yield an empty detail.
+ */
+function relativizeToWorkingDir(path: string, workingDir?: string): string {
+  if (!workingDir) return path;
+  const base = workingDir.endsWith("/") ? workingDir : `${workingDir}/`;
+  return path.startsWith(base) ? path.slice(base.length) : path;
 }
 
 function safeJson(value: unknown): string {
