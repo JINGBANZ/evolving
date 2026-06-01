@@ -439,7 +439,7 @@ export async function runCommand(
           io.print(`  → ${phaseLabel(phase)}`);
         },
         onActivity: (_phase, event) => {
-          const line = formatActivityLine(event);
+          const line = formatActivityLine(event, cycleCwd);
           if (line) io.print(`      ${line}`);
         },
       });
@@ -619,15 +619,34 @@ function formatCycleSummary(entry: {
  * any future custom palette without a hardcoded registry. Everything is
  * truncated to {@link ACTIVITY_LINE_MAX} characters so a long tool input
  * or chatty narration doesn't dominate the terminal.
+ *
+ * When `workingDir` is given, a tool detail that is an absolute path under
+ * that directory is shown relative to it — so a worker editing
+ * `<worktree>/src/orchestrator/run-cycle.ts` logs `· Edit:
+ * src/orchestrator/run-cycle.ts` instead of leaking the opaque, ephemeral
+ * worktree-hash prefix the user never navigates to. A path outside
+ * `workingDir` is left absolute (no `../..` rewriting).
  */
-export function formatActivityLine(event: AgentActivityEvent): string {
+export function formatActivityLine(event: AgentActivityEvent, workingDir?: string): string {
   if (event.kind === "assistant-text") {
     const summary = firstLine(event.text);
     if (summary.length === 0) return "";
     return `· ${truncate(summary, ACTIVITY_LINE_MAX)}`;
   }
-  const detail = toolInputSummary(event.input);
+  const detail = relativizeToWorkingDir(toolInputSummary(event.input), workingDir);
   return detail ? `· ${event.tool}: ${truncate(detail, ACTIVITY_LINE_MAX)}` : `· ${event.tool}`;
+}
+
+/**
+ * If `detail` is an absolute path nested under `workingDir`, strip the
+ * `workingDir/` prefix; otherwise return it unchanged. Tolerates a trailing
+ * slash on `workingDir`. A bare match (`detail === workingDir`) is left
+ * alone — it isn't a sub-path and stripping it would yield an empty detail.
+ */
+function relativizeToWorkingDir(detail: string, workingDir?: string): string {
+  if (!workingDir) return detail;
+  const base = workingDir.endsWith("/") ? workingDir : `${workingDir}/`;
+  return detail.startsWith(base) ? detail.slice(base.length) : detail;
 }
 
 const ACTIVITY_LINE_MAX = 100;

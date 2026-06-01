@@ -81,6 +81,57 @@ describe("formatActivityLine", () => {
     ).toBe("· Bash: bun test");
   });
 
+  test("relativizes a file_path under the given working dir", () => {
+    expect(
+      formatActivityLine(
+        {
+          kind: "tool-use",
+          tool: "Edit",
+          input: { file_path: "/repo/.evolving/worktrees/8ac5efd1/src/orchestrator/run-cycle.ts" },
+        },
+        "/repo/.evolving/worktrees/8ac5efd1",
+      ),
+    ).toBe("· Edit: src/orchestrator/run-cycle.ts");
+  });
+
+  test("tolerates a working dir with a trailing slash", () => {
+    expect(
+      formatActivityLine(
+        { kind: "tool-use", tool: "Read", input: { file_path: "/wt/a/b.ts" } },
+        "/wt/",
+      ),
+    ).toBe("· Read: a/b.ts");
+  });
+
+  test("leaves a path outside the working dir untouched", () => {
+    // A file edited outside the worktree stays absolute rather than turning
+    // into `../../..` noise — the prefix-strip degrades gracefully.
+    expect(
+      formatActivityLine(
+        { kind: "tool-use", tool: "Read", input: { file_path: "/elsewhere/a.ts" } },
+        "/wt",
+      ),
+    ).toBe("· Read: /elsewhere/a.ts");
+  });
+
+  test("leaves the detail untouched when no working dir is given", () => {
+    expect(
+      formatActivityLine({
+        kind: "tool-use",
+        tool: "Edit",
+        input: { file_path: "/repo/src/foo.ts" },
+      }),
+    ).toBe("· Edit: /repo/src/foo.ts");
+  });
+
+  test("does not strip a bare working-dir match that is not a path prefix", () => {
+    // The working dir itself, with no trailing separator + child, isn't a
+    // sub-path — leave it alone rather than collapsing it to an empty detail.
+    expect(
+      formatActivityLine({ kind: "tool-use", tool: "Read", input: { file_path: "/wt" } }, "/wt"),
+    ).toBe("· Read: /wt");
+  });
+
   test("formats assistant-text with its first line", () => {
     expect(
       formatActivityLine({
