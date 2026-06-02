@@ -43,14 +43,24 @@ export async function runBuiltinLoc(opts: RunBuiltinLocOptions): Promise<LocResu
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const env = opts.env;
 
-  const tokei = await tryTool("tokei", ["--output", "json"], opts.cwd, timeoutMs, env, (s) =>
-    parseCodeCount(s, "Total"),
-  );
+  const tokei = await tryTool({
+    program: "tokei",
+    args: ["--output", "json"],
+    cwd: opts.cwd,
+    timeoutMs,
+    env,
+    parse: (s) => parseCodeCount(s, "Total"),
+  });
   if (tokei.value !== null) return { value: tokei.value, source: "tokei" };
 
-  const cloc = await tryTool("cloc", ["--json", "."], opts.cwd, timeoutMs, env, (s) =>
-    parseCodeCount(s, "SUM"),
-  );
+  const cloc = await tryTool({
+    program: "cloc",
+    args: ["--json", "."],
+    cwd: opts.cwd,
+    timeoutMs,
+    env,
+    parse: (s) => parseCodeCount(s, "SUM"),
+  });
   if (cloc.value !== null) return { value: cloc.value, source: "cloc" };
 
   if (!tokei.onPath && !cloc.onPath) return { value: null, source: null };
@@ -62,18 +72,24 @@ interface ToolAttempt {
   onPath: boolean;
 }
 
-async function tryTool(
-  program: string,
-  args: string[],
-  cwd: string,
-  timeoutMs: number,
-  env: NodeJS.ProcessEnv | undefined,
-  parse: (stdout: string) => number | null,
-): Promise<ToolAttempt> {
-  const result = await runOnce(program, args, cwd, timeoutMs, env);
+/** Parameters shared by every spawned tool attempt. */
+interface SpawnOptions {
+  program: string;
+  args: string[];
+  cwd: string;
+  timeoutMs: number;
+  env: NodeJS.ProcessEnv | undefined;
+}
+
+interface TryToolOptions extends SpawnOptions {
+  parse: (stdout: string) => number | null;
+}
+
+async function tryTool(opts: TryToolOptions): Promise<ToolAttempt> {
+  const result = await runOnce(opts);
   if (!result.onPath) return { value: null, onPath: false };
   if (result.exitCode !== 0) return { value: null, onPath: true };
-  return { value: parse(result.stdout), onPath: true };
+  return { value: opts.parse(result.stdout), onPath: true };
 }
 
 function parseCodeCount(stdout: string, key: "Total" | "SUM"): number | null {
@@ -94,13 +110,8 @@ interface SpawnOutcome {
   stdout: string;
 }
 
-function runOnce(
-  program: string,
-  args: string[],
-  cwd: string,
-  timeoutMs: number,
-  env: NodeJS.ProcessEnv | undefined,
-): Promise<SpawnOutcome> {
+function runOnce(opts: SpawnOptions): Promise<SpawnOutcome> {
+  const { program, args, cwd, timeoutMs, env } = opts;
   return new Promise((resolve) => {
     const child: ChildProcess = spawn(program, args, { cwd, shell: false, env });
     let stdout = "";
