@@ -141,6 +141,19 @@ describe("createCodexRuntime — argv assembly", () => {
     await runtime.run(baseOpts());
     expect(captured).toBe("/usr/local/bin/codex");
   });
+
+  test("omits --model when no model is configured, letting codex pick its default", async () => {
+    let captured: readonly string[] = [];
+    const spawnFn: SpawnFn = (_cmd, args) => {
+      captured = args;
+      const child = makeFakeChild();
+      queueMicrotask(() => child.emitClose(0));
+      return child as unknown as ReturnType<SpawnFn>;
+    };
+    const runtime = createCodexRuntime({ spawnFn });
+    await runtime.run(baseOpts());
+    expect(captured).not.toContain("--model");
+  });
 });
 
 describe("createCodexRuntime — output extraction", () => {

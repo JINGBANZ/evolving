@@ -70,6 +70,19 @@ describe("runtimeFromConfig", () => {
     const runtime = runtimeFromConfig(config);
     expect(typeof runtime.run).toBe("function");
   });
+
+  test("returns a Codex runtime when backend is codex and model is omitted", () => {
+    const config: Config = {
+      ...baseConfig,
+      runtime: {
+        backend: "codex",
+        timeoutMinutes: 5,
+        timeBudget: { scout: 1, worker: 3, gatekeeper: 1 },
+      },
+    };
+    const runtime = runtimeFromConfig(config);
+    expect(typeof runtime.run).toBe("function");
+  });
 });
 
 // Minimal fake child shape — enough for the claude-cli adapter to drive

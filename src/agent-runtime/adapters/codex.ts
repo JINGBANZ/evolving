@@ -36,8 +36,13 @@ import { defaultSpawn, type SpawnFn, StdoutLineBuffer } from "./spawn.js";
 export type { SpawnFn };
 
 export interface CodexRuntimeOptions {
-  /** Codex model id (e.g. `"gpt-5-codex"`, `"gpt-5.4"`). */
-  model: string;
+  /**
+   * Codex model id (e.g. `"gpt-5-codex"`, `"gpt-5.4"`). Optional: when
+   * omitted, the adapter doesn't pass `--model` and codex falls back to
+   * whatever model it's configured to use by default — mirroring how the
+   * claude-cli backend defers model choice to the CLI.
+   */
+  model?: string;
   /** Override the spawn function for tests. */
   spawnFn?: SpawnFn;
   /**
@@ -56,7 +61,7 @@ export function createCodexRuntime(opts: CodexRuntimeOptions): AgentRuntime {
 async function runOnceCodex(
   spawnFn: SpawnFn,
   binary: string,
-  model: string,
+  model: string | undefined,
   run: AgentRunOptions,
 ): Promise<AgentResult> {
   const sandbox = sandboxFor(run.role);
@@ -67,8 +72,9 @@ async function runOnceCodex(
     "exec",
     "--cd",
     run.workingDir,
-    "--model",
-    model,
+    // `--model` is only passed when configured; omitting it lets codex use
+    // its own default model.
+    ...(model ? ["--model", model] : []),
     "--sandbox",
     sandbox,
     "--ephemeral",

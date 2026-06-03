@@ -164,7 +164,8 @@ Each phase spawns a fresh `codex exec --json` subprocess. Codex brings its own t
 ```
 codex exec
   --cd <workingDir>
-  --model <model>             # e.g. gpt-5-codex
+  --model <model>             # e.g. gpt-5-codex; omitted when runtime.model is
+                               # unset, so codex uses its own default model
   --sandbox <mode>             # read-only for scout/gatekeeper/retrospector;
                                # workspace-write for worker
   --ephemeral                  # do not persist a session rollout file
@@ -196,7 +197,7 @@ Other event types (`thread.started`, `turn.started`, `item.started` for text-sty
 
 ### Authentication
 
-The adapter assumes the user has already configured codex; `evolving init` prompts only for the model id and does not capture or persist credentials. See [Codex's own docs](https://github.com/openai/codex) for the supported auth mechanisms (ChatGPT-account login, env-var-based API keys, etc.) — codex is the source of truth for what it accepts, and evolving deliberately stays out of that loop.
+`runtime.model` is optional. When omitted, the adapter drops `--model` and codex falls back to its own configured default model — the same deferral the claude-cli backend makes. The adapter assumes the user has already configured codex; `evolving init` prompts for a model id (the picker's selection is persisted) and does not capture or persist credentials. See [Codex's own docs](https://github.com/openai/codex) for the supported auth mechanisms (ChatGPT-account login, env-var-based API keys, etc.) — codex is the source of truth for what it accepts, and evolving deliberately stays out of that loop.
 
 ### Maintenance invariants
 

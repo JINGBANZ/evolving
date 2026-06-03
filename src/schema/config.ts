@@ -102,11 +102,13 @@ const codexRuntime = z.object({
   backend: z.literal("codex"),
   /**
    * Codex model id (e.g. "gpt-5-codex", "gpt-5.4"). Passed verbatim to
-   * `codex exec --model`. Authentication is the user's responsibility; the
-   * adapter assumes a working codex install (see codex's own docs for the
-   * supported auth mechanisms).
+   * `codex exec --model`. Optional: when omitted, the adapter drops the
+   * `--model` flag and codex uses its own configured default model (like
+   * the claude-cli backend, which never takes a model). Authentication is
+   * the user's responsibility; the adapter assumes a working codex install
+   * (see codex's own docs for the supported auth mechanisms).
    */
-  model: z.string().min(1),
+  model: z.string().min(1).optional(),
   timeoutMinutes: z.number().positive(),
   timeBudget,
   network: RuntimeNetworkSchema.optional(),

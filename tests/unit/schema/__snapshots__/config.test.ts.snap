@@ -295,7 +295,6 @@ exports[`config schema exports a JSON Schema snapshot 1`] = `
           },
           "required": [
             "backend",
-            "model",
             "timeoutMinutes",
             "timeBudget",
           ],
