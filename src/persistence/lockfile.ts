@@ -28,14 +28,17 @@
 
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { z } from "zod";
 import { errnoCode } from "../util/errors.js";
 
-export interface LockData {
-  pid: number;
-  startedAt: string;
+export const lockData = z.object({
+  pid: z.number(),
+  startedAt: z.string(),
   /** The opaque 8-hex run identifier this lock guards. */
-  runId: string;
-}
+  runId: z.string(),
+});
+
+export type LockData = z.infer<typeof lockData>;
 
 export interface AcquireResult {
   /** Stale lock from a dead process was replaced; surface to the user. */
@@ -101,17 +104,8 @@ export async function readLock(lockPath: string): Promise<LockData | null> {
     throw err;
   }
   try {
-    const parsed = JSON.parse(raw.trim());
-    if (
-      typeof parsed === "object" &&
-      parsed !== null &&
-      typeof parsed.pid === "number" &&
-      typeof parsed.startedAt === "string" &&
-      typeof parsed.runId === "string"
-    ) {
-      return parsed as LockData;
-    }
-    return null;
+    const result = lockData.safeParse(JSON.parse(raw.trim()));
+    return result.success ? result.data : null;
   } catch {
     return null;
   }
