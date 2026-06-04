@@ -35,14 +35,14 @@ describe("renderRetrospective", () => {
       meta: {
         generatedAt: "2026-04-26T12:00:00.000Z",
         cycleRange: { first: 1, last: 20 },
-        counts: { keep: 9, discard: 7, crash: 3, idle: 1 },
+        counts: { keep: 9, discard: 10, idle: 1 },
       },
     });
     expect(out).toContain("# Retrospective");
     expect(out).toContain("Generated: 2026-04-26T12:00:00.000Z");
     expect(out).toContain("Window: 20 cycles");
     expect(out).toContain("Cycle range: 1–20");
-    expect(out).toContain("Counts: keeps 9 · discards 7 · crashes 3 · idles 1");
+    expect(out).toContain("Counts: keeps 9 · discards 10 · idles 1");
   });
 
   test("renders Observed Patterns section as a numbered list with cited cycles", () => {
@@ -51,7 +51,7 @@ describe("renderRetrospective", () => {
       meta: {
         generatedAt: "2026-04-26T12:00:00.000Z",
         cycleRange: { first: 1, last: 20 },
-        counts: { keep: 9, discard: 7, crash: 3, idle: 1 },
+        counts: { keep: 9, discard: 10, idle: 1 },
       },
     });
     expect(out).toContain("## Observed Patterns");
@@ -67,7 +67,7 @@ describe("renderRetrospective", () => {
       meta: {
         generatedAt: "2026-04-26T12:00:00.000Z",
         cycleRange: { first: 1, last: 20 },
-        counts: { keep: 9, discard: 7, crash: 3, idle: 1 },
+        counts: { keep: 9, discard: 10, idle: 1 },
       },
     });
     expect(out).toContain("## Suggested Prompt Edits");
@@ -86,7 +86,7 @@ describe("renderRetrospective", () => {
       meta: {
         generatedAt: "2026-04-26T12:00:00.000Z",
         cycleRange: { first: 1, last: 5 },
-        counts: { keep: 5, discard: 0, crash: 0, idle: 0 },
+        counts: { keep: 5, discard: 0, idle: 0 },
       },
     });
     expect(out).toContain("## Observed Patterns");
@@ -117,7 +117,7 @@ describe("renderRetrospective", () => {
       meta: {
         generatedAt: "2026-04-26T12:00:00.000Z",
         cycleRange: null,
-        counts: { keep: 0, discard: 0, crash: 0, idle: 0 },
+        counts: { keep: 0, discard: 0, idle: 0 },
       },
     });
     // Only one `### scout.md` heading even with two suggestions.
@@ -133,7 +133,7 @@ describe("renderRetrospective", () => {
       meta: {
         generatedAt: "2026-04-26T12:00:00.000Z",
         cycleRange: null,
-        counts: { keep: 0, discard: 0, crash: 0, idle: 0 },
+        counts: { keep: 0, discard: 0, idle: 0 },
       },
     });
     // No "Cycle range:" line when there's no range to report.

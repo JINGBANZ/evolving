@@ -2,9 +2,9 @@
  * Baseline preflight — verify the user's `testing.command` passes once
  * before opening the cycle loop.
  *
- * Without this, a broken test command silently crashes every cycle at
+ * Without this, a broken test command silently fails every cycle at
  * `baseline → runtime_error` until `safety.maxCyclesWithoutProgress`
- * trips (default: 5). The user sees N lines of `cycle K: crash · Xs ·
+ * trips (default: 5). The user sees N lines of `cycle K: discard · Xs ·
  * 0 tokens` and a log full of truncated stderr, with no clear pointer
  * to "your test command itself is the problem, not the agent." The
  * preflight collapses that to a single message and a non-zero exit.

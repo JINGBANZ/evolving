@@ -1,7 +1,8 @@
 /**
  * Cycle-checkpoint git primitives. The orchestrator captures the
  * current commit hash at the start of every cycle (`getCurrentCommitHash`)
- * and resets to it on `discard` / `crash` (`resetToCommit`).
+ * and resets to it on any `discard` — a Gatekeeper verdict or a
+ * failure-origin discard (`resetToCommit`).
  *
  * `resetToCommit` runs `git reset --hard <hash>` — restoring tracked files
  * only, never touching untracked ones. That split matters because the same

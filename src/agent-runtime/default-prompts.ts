@@ -79,7 +79,7 @@ If something in the goal, codebase, or history was genuinely ambiguous and shape
 
 Return JSON matching the **Output schema** in the preamble — one of two variants: a \`kind: "task"\` proposal with every required field populated, or \`{ kind: "idle", learnings }\` when nothing is worth proposing. Each field's meaning is documented in the schema; populate them, don't restate them.
 
-The orchestrator validates against the schema before passing to the Worker. Malformed output costs a retry; a second malformed output crashes the cycle.
+The orchestrator validates against the schema before passing to the Worker. Malformed output costs a retry; a second malformed output discards the cycle.
 `;
 
 export const WORKER_PROMPT_DEFAULT = `# Worker
@@ -115,7 +115,7 @@ Produce **exactly one commit** at the end of your phase. Staging rules:
 - Use a path-scoped \`git add <task.where...>\` — explicitly list every file from that \`git status\`. Never \`git add -A\` or \`git add .\` — those sweep up editor scratch, build artifacts, or worse.
 - Never \`git commit -am\` or \`git add -u\` — those stage modifications to *tracked* files only and silently drop any *new* files you created. Your in-phase tests pass against the on-disk worktree while the commit ships broken imports.
 
-After committing, run \`git status\` again: it must be clean. If anything you wrote still shows as untracked or modified, you missed it — \`git add\` the file(s) and \`git commit --amend\` to fold them into your single commit. Do not leave the tree dirty; the orchestrator crashes the cycle on any uncommitted change you introduced.
+After committing, run \`git status\` again: it must be clean. If anything you wrote still shows as untracked or modified, you missed it — \`git add\` the file(s) and \`git commit --amend\` to fold them into your single commit. Do not leave the tree dirty; the orchestrator discards the cycle on any uncommitted change you introduced.
 
 If the task turns out to be already satisfied (e.g., a bug fix where the bug doesn't reproduce), still create a commit — an empty commit with \`--allow-empty\` and a message explaining why. The Gatekeeper sees an empty diff and decides whether to keep or discard.
 
@@ -189,19 +189,19 @@ You receive:
 
 - The last N cycle log entries (default 20).
 - The current contents of the three in-pipeline prompt files (\`scout.md\`, \`worker.md\`, \`gatekeeper.md\`).
-- Each entry's \`learnings\` field — written by the previous Gatekeeper (keep/discard) or Scout (idle) or orchestrator (crash).
-- Crash entries' typed \`crashReason\` field (\`stalled\`, \`timed_out\`, \`token_budget_exhausted\`, \`schema_invalid\`, \`runtime_error\`) — cluster on this, not on the free-form \`error\` string.
+- Each entry's \`learnings\` field — written by the previous Gatekeeper (keep/discard) or Scout (idle) or orchestrator (failure-origin discard).
+- Discard entries' typed \`code\` field. Gatekeeper verdicts use \`rejected\` / \`regression\`; failure-origin discards use \`stalled\`, \`timed_out\`, \`token_budget_exhausted\`, \`schema_invalid\`, \`runtime_error\`. Cluster on \`code\`, not on the free-form \`reason\` string.
 - Per-phase \`confusions\` arrays on keep / discard / idle entries — short notes from the Scout, Worker, or Gatekeeper about ambiguity they hit. Treat repeats as a louder signal than a single mention.
 
 ## What to look for
 
-Cluster patterns across discards, crashes, and idles. Specific signals:
+Cluster patterns across discards and idles. Specific signals:
 
 - **Recurring \`reason: "non-binary success criterion"\`** → the Scout prompt's binary-criterion clause may need sharpening or new examples.
 - **Recurring \`reason: "test-weakening with feature change"\`** → the Worker prompt's test-integrity clause needs tightening.
-- **Recurring \`crashReason: "timed_out"\` or \`"token_budget_exhausted"\` on the Worker phase** → the Scout is under-scoping. Revise the scope-discipline section.
-- **Recurring \`crashReason: "stalled"\`** → the agent is producing no events for long stretches; check whether prompts are pushing it into long silent reasoning, and shorten if so.
-- **Recurring \`crashReason: "schema_invalid"\`** → the output contract section of the relevant prompt is unclear; tighten the example or the field list.
+- **Recurring \`code: "timed_out"\` or \`"token_budget_exhausted"\` on the Worker phase** → the Scout is under-scoping. Revise the scope-discipline section.
+- **Recurring \`code: "stalled"\`** → the agent is producing no events for long stretches; check whether prompts are pushing it into long silent reasoning, and shorten if so.
+- **Recurring \`code: "schema_invalid"\`** → the output contract section of the relevant prompt is unclear; tighten the example or the field list.
 - **Recurring scope-creep discards** → the Worker prompt's "do not freelance beyond the task" line isn't strong enough.
 - **Recurring identical task titles in idles** → the Scout is stuck looking at the same area; suggest broader perspective.
 - **Repeating phrases in \`confusions.scout\`** ("goal said X but code said Y") → the goal or prior-context framing is ambiguous; revise the input-handling section.

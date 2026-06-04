@@ -58,7 +58,7 @@ export function parseAsrtEvent(raw: AsrtRawEvent): ViolationEvent {
   const path = extractPath(line, category);
   // The syscall slot carries the macOS action keyword when present (e.g.
   // `file-read-data`), or the sniffed category otherwise — readers cluster
-  // on `crashReason` / `category`, so this is informational.
+  // on the discard `code` / `category`, so this is informational.
   const syscall = extractAction(line) ?? category;
   const event: ViolationEvent = { syscall, path, category, ts };
   if (raw.command) {

@@ -76,104 +76,97 @@ describe("KeepEntry", () => {
 });
 
 describe("DiscardEntry", () => {
-  test("parses and narrows", () => {
-    const entry = {
-      ...baseCommon,
-      status: "discard" as const,
-      task: "Refactor",
-      reason: "scope creep",
-      diffStats: exampleDiffStats,
-    };
-    const parsed = cycleEntry.parse(entry);
-    expect(parsed.status).toBe("discard");
-  });
-});
+  const gatekeeperDiscard = {
+    ...baseCommon,
+    status: "discard" as const,
+    code: "rejected" as const,
+    task: "Refactor",
+    reason: "scope creep",
+    phase: "gatekeeper" as const,
+    diffStats: exampleDiffStats,
+  };
 
-describe("CrashEntry", () => {
-  test.each([
-    "preflight",
-    "setup",
-    "baseline",
-    "scout",
-    "worker",
-    "test",
-    "diff-classifier",
-    "gatekeeper",
-  ] as const)("accepts phase=%s", (phase) => {
-    const entry = {
-      ...baseCommon,
-      status: "crash" as const,
-      task: null,
-      phase,
-      crashReason: "runtime_error" as const,
-      error: "boom",
-    };
-    expect(cycleEntry.safeParse(entry).success).toBe(true);
-  });
-
-  test("rejects unknown phase", () => {
-    const entry = {
-      ...baseCommon,
-      status: "crash" as const,
-      task: null,
-      phase: "teardown",
-      crashReason: "runtime_error" as const,
-      error: "boom",
-    };
-    expect(cycleEntry.safeParse(entry).success).toBe(false);
+  test("parses and narrows a Gatekeeper-origin discard", () => {
+    const parsed = cycleEntry.parse(gatekeeperDiscard);
+    if (parsed.status !== "discard") throw new Error("narrowing failed");
+    expect(parsed.code).toBe("rejected");
+    expect(parsed.task).toBe("Refactor");
   });
 
   test.each([
+    "rejected",
+    "regression",
     "stalled",
     "timed_out",
     "token_budget_exhausted",
     "schema_invalid",
     "runtime_error",
-  ] as const)("accepts crashReason=%s", (crashReason) => {
+  ] as const)("accepts code=%s", (code) => {
+    expect(cycleEntry.safeParse({ ...gatekeeperDiscard, code }).success).toBe(true);
+  });
+
+  test("rejects unknown code", () => {
+    expect(cycleEntry.safeParse({ ...gatekeeperDiscard, code: "made-up" }).success).toBe(false);
+  });
+
+  test("requires the code field", () => {
+    const { code: _drop, ...withoutCode } = gatekeeperDiscard;
+    expect(cycleEntry.safeParse(withoutCode).success).toBe(false);
+  });
+
+  test("failure-origin discard: null task, no diffStats", () => {
     const entry = {
       ...baseCommon,
-      status: "crash" as const,
+      status: "discard" as const,
+      code: "runtime_error" as const,
       task: null,
+      reason: "Worker phase crashed (boom)",
       phase: "worker" as const,
-      crashReason,
-      error: "boom",
+    };
+    const parsed = cycleEntry.parse(entry);
+    if (parsed.status !== "discard") throw new Error("narrowing failed");
+    expect(parsed.task).toBeNull();
+    expect(parsed.diffStats).toBeUndefined();
+  });
+
+  test("failure-origin discard may still carry a task (e.g. schema_invalid on gatekeeper)", () => {
+    const entry = {
+      ...baseCommon,
+      status: "discard" as const,
+      code: "schema_invalid" as const,
+      task: "Add regression test",
+      reason: "Gatekeeper produced malformed output",
+      phase: "gatekeeper" as const,
     };
     expect(cycleEntry.safeParse(entry).success).toBe(true);
   });
 
-  test("rejects unknown crashReason", () => {
+  test("diffStats is optional", () => {
+    const { diffStats: _drop, ...withoutDiff } = gatekeeperDiscard;
+    expect(cycleEntry.safeParse(withoutDiff).success).toBe(true);
+  });
+
+  test("phase is required", () => {
+    const { phase: _drop, ...withoutPhase } = gatekeeperDiscard;
+    expect(cycleEntry.safeParse(withoutPhase).success).toBe(false);
+  });
+
+  test("rejects unknown phase", () => {
+    expect(cycleEntry.safeParse({ ...gatekeeperDiscard, phase: "teardown" }).success).toBe(false);
+  });
+});
+
+describe("crash status is removed", () => {
+  test("the union rejects status: crash", () => {
     const entry = {
       ...baseCommon,
       status: "crash" as const,
       task: null,
       phase: "worker" as const,
-      crashReason: "made-up",
+      crashReason: "runtime_error" as const,
       error: "boom",
     };
     expect(cycleEntry.safeParse(entry).success).toBe(false);
-  });
-
-  test("requires crashReason field", () => {
-    const entry = {
-      ...baseCommon,
-      status: "crash" as const,
-      task: null,
-      phase: "worker" as const,
-      error: "boom",
-    };
-    expect(cycleEntry.safeParse(entry).success).toBe(false);
-  });
-
-  test("task may be null", () => {
-    const entry = {
-      ...baseCommon,
-      status: "crash" as const,
-      task: null,
-      phase: "scout" as const,
-      crashReason: "schema_invalid" as const,
-      error: "schema fail",
-    };
-    expect(cycleEntry.safeParse(entry).success).toBe(true);
   });
 });
 
@@ -336,22 +329,24 @@ describe("violations field on every entry variant", () => {
     const entry = {
       ...baseCommon,
       status: "discard" as const,
+      code: "rejected" as const,
       task: "Refactor",
       reason: "scope creep",
+      phase: "gatekeeper" as const,
       diffStats: exampleDiffStats,
       violations: exampleViolations,
     };
     expect(cycleEntry.safeParse(entry).success).toBe(true);
   });
 
-  test("crash entry accepts violations", () => {
+  test("failure-origin discard entry accepts violations", () => {
     const entry = {
       ...baseCommon,
-      status: "crash" as const,
+      status: "discard" as const,
+      code: "runtime_error" as const,
       task: null,
+      reason: "boom",
       phase: "setup" as const,
-      crashReason: "runtime_error" as const,
-      error: "boom",
       violations: exampleViolations,
     };
     expect(cycleEntry.safeParse(entry).success).toBe(true);

@@ -79,7 +79,7 @@ Plus `codex exec resume [--last|<session-id>] "<prompt>"` for multi-turn (see fo
 
 Event taxonomy: `thread.started` → `turn.started` → repeated `item.started` / `item.completed` (item types: `agent_message`, `reasoning`, `command_execution`, `file_change`, `mcp_tool_call`, `web_search`, `plan_update`) → `turn.completed` (carries usage) → `error` on failure.
 
-For Evolving's Gatekeeper specifically, `--output-schema` constrains the final agent message to a JSON Schema (the adapter generates one from the same Zod schema the orchestrator parses against), and `--output-last-message <path>` writes the constrained JSON to a known file. That maps almost 1:1 onto Evolving's "validate against schema, retry once on failure, crash on second failure" flow — Codex performs the validation server-side and refuses to emit non-conforming output.
+For Evolving's Gatekeeper specifically, `--output-schema` constrains the final agent message to a JSON Schema (the adapter generates one from the same Zod schema the orchestrator parses against), and `--output-last-message <path>` writes the constrained JSON to a known file. That maps almost 1:1 onto Evolving's "validate against schema, retry once on failure, discard on second failure" flow — Codex performs the validation server-side and refuses to emit non-conforming output.
 
 **Footguns:**
 

@@ -291,7 +291,7 @@ export async function runCommand(
           "received SIGINT — finishing current cycle then exiting (press Ctrl+C again to abort now)",
         );
         // Do NOT abort runAbort: the in-flight cycle should run to
-        // completion on its own (keep / discard / idle / crash) and the
+        // completion on its own (keep / discard / idle) and the
         // `while (!interrupted)` boundary check will exit the loop. The
         // fallback timer must NOT arm here — otherwise an 8-second
         // grace-period would force-exit a cycle still legitimately running.
@@ -601,11 +601,6 @@ function formatCycleSummary(entry: {
   return `cycle ${entry.cycle}: ${entry.status} · ${sec}s · ${tok} tokens`;
 }
 
-/**
- * Map a CrashEntry["phase"] tag to a one-line human description for the
- * inline progress stream. Names mirror the spec phases so log entries
- * remain easy to correlate with what the user saw on stdout.
- */
 /**
  * Renders an agent activity event as a one-line progress entry. Returns
  * an empty string for events that should be skipped (e.g. an

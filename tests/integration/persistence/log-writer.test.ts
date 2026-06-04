@@ -99,10 +99,12 @@ describe("appendCycleEntry", () => {
       const discard: CycleEntry = {
         ...baseFields,
         status: "discard",
+        code: "rejected",
         cycle: 1,
         timestamp: new Date(2026, 0, 1).toISOString(),
         task: "Refactor X",
         reason: "test regression",
+        phase: "gatekeeper",
         diffStats: {
           codeFilesChanged: [],
           testFilesChanged: [],
@@ -121,22 +123,22 @@ describe("appendCycleEntry", () => {
     });
   });
 
-  test("accepts a crash entry and rejects unknown phase", async () => {
+  test("accepts a failure-origin discard and rejects unknown phase", async () => {
     await withTempDir(async (dir) => {
       const logPath = join(dir, "log.jsonl");
-      const crash: CycleEntry = {
+      const failure: CycleEntry = {
         ...baseFields,
-        status: "crash",
+        status: "discard",
+        code: "runtime_error",
         cycle: 1,
         timestamp: new Date(2026, 0, 1).toISOString(),
         task: null,
+        reason: "boom",
         phase: "worker",
-        crashReason: "runtime_error",
-        error: "boom",
       };
-      await appendCycleEntry(logPath, crash);
+      await appendCycleEntry(logPath, failure);
       // Unknown phase rejected.
-      const bad = { ...crash, phase: "made-up" } as unknown as CycleEntry;
+      const bad = { ...failure, phase: "made-up" } as unknown as CycleEntry;
       expect(appendCycleEntry(logPath, bad)).rejects.toThrow();
     });
   });

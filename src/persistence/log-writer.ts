@@ -1,6 +1,6 @@
 /**
  * Append-only writer for `evolving.log.jsonl`. Each cycle resolution
- * (keep / discard / crash / idle) writes exactly one line. Validates
+ * (keep / discard / idle) writes exactly one line. Validates
  * the entry against the Zod schema first — a malformed entry should
  * fail loudly at the orchestrator boundary, never make it onto disk.
  *

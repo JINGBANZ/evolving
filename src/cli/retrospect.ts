@@ -276,10 +276,9 @@ function cycleRange(window: CycleEntry[]): { first: number; last: number } | nul
 function countByStatus(window: CycleEntry[]): {
   keep: number;
   discard: number;
-  crash: number;
   idle: number;
 } {
-  const counts = { keep: 0, discard: 0, crash: 0, idle: 0 };
+  const counts = { keep: 0, discard: 0, idle: 0 };
   for (const e of window) counts[e.status]++;
   return counts;
 }
