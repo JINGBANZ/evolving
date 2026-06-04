@@ -473,7 +473,7 @@ const REBASE_MAX_ITERATIONS = 10;
  * so the heartbeat only fires when the agent has gone quiet — e.g. it has
  * finished its tool calls and is silently generating a long text block,
  * or doing extended thinking between visible outputs. Distinct from the
- * adapter's own stall timeout (`claude-cli.ts` STALL_TIMEOUT_MS = 2 min),
+ * adapter's own stall timeout (`claude-code.ts` STALL_TIMEOUT_MS = 2 min),
  * which is a hard abort; the heartbeat is a UX cue that nothing is stuck.
  */
 const HEARTBEAT_IDLE_MS = 15_000;

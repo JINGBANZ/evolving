@@ -6,7 +6,7 @@
 
 ## Context
 
-An earlier draft of [specification.md §3](../specification.md#3-tool-permissions-per-agent) required the Worker's runner to inspect every tool call and text block as the Worker produced them, and to trip the phase on a sliding-window repetition detector (`src/agent-runtime/loop-detector.ts`) at roughly turn 3 of a tight loop. That required the `claude-cli` backend to parse Claude Code's `--output-format stream-json` NDJSON events.
+An earlier draft of [specification.md §3](../specification.md#3-tool-permissions-per-agent) required the Worker's runner to inspect every tool call and text block as the Worker produced them, and to trip the phase on a sliding-window repetition detector (`src/agent-runtime/loop-detector.ts`) at roughly turn 3 of a tight loop. That required the `claude-code` backend to parse Claude Code's `--output-format stream-json` NDJSON events.
 
 Two concerns surfaced:
 
@@ -27,7 +27,7 @@ V1 does not parse streaming tool events and does not run a Worker loop detector.
 ## Consequences
 
 **Easier:**
-- The `claude-cli` adapter consumes a single final JSON object per phase. No NDJSON parser, no partial-event handling, no version-drift surface on the stream schema.
+- The `claude-code` adapter consumes a single final JSON object per phase. No NDJSON parser, no partial-event handling, no version-drift surface on the stream schema.
 
 **Harder:**
 - A Worker stuck in a tight loop burns up to its full wall-clock budget before the orchestrator notices (~9 min by default), instead of tripping at ~3 turns. Token economics absorb the waste.

@@ -2,7 +2,7 @@
 
 The runtime is the component that drives each agent session — pipeline phases (Scout, Worker, Gatekeeper, Retrospector) and off-pipeline roles (PR Writer, Retrospector). Given a system prompt, an input, a role, and a working directory, it runs the agent to completion and returns the final structured output.
 
-It is a pluggable boundary. Three backends ship: `claude-cli` (drives a Claude Code subprocess), `ai-sdk` (in-process Vercel AI SDK call against any provider, defaulting to AI Gateway), and `codex` (drives the OpenAI Codex CLI as a subprocess). Users pick via `runtime.backend` in `.evolving/config.json`. The interface admits more backends without orchestrator changes — see [runtime-backend-survey.md](./runtime-backend-survey.md) for evaluations of candidate backends not yet implemented.
+It is a pluggable boundary. Three backends ship: `claude-code` (drives a Claude Code subprocess), `ai-sdk` (in-process Vercel AI SDK call against any provider, defaulting to AI Gateway), and `codex` (drives the OpenAI Codex CLI as a subprocess). Users pick via `runtime.backend` in `.evolving/config.json`. The interface admits more backends without orchestrator changes — see [runtime-backend-survey.md](./runtime-backend-survey.md) for evaluations of candidate backends not yet implemented.
 
 ## Interface
 
@@ -20,11 +20,11 @@ The orchestrator calls `run()` once per phase. It never nests runtime calls or r
 
 The dispatcher uses TypeScript exhaustiveness (`const _exhaustive: never = r`) so adding a backend variant to `src/schema/config.ts` without updating the switch fails to compile.
 
-## Backend: `claude-cli`
+## Backend: `claude-code`
 
 ### Per-phase fresh subprocess
 
-Each agent invocation spawns a fresh `claude` CLI subprocess directly via `node:child_process.spawn`. Scout, Worker, Gatekeeper, Retrospector, and PR Writer each get their own process, exit, and measured tokens. The orchestrator does not reuse one long-lived Claude Code session across invocations. The adapter lifecycle lives in [`src/agent-runtime/adapters/claude-cli.ts`](../src/agent-runtime/adapters/claude-cli.ts).
+Each agent invocation spawns a fresh `claude` CLI subprocess directly via `node:child_process.spawn`. Scout, Worker, Gatekeeper, Retrospector, and PR Writer each get their own process, exit, and measured tokens. The orchestrator does not reuse one long-lived Claude Code session across invocations. The adapter lifecycle lives in [`src/agent-runtime/adapters/claude-code.ts`](../src/agent-runtime/adapters/claude-code.ts).
 
 Per-role OS isolation and the agent's tool palette come from the Claude Code host itself: built-in `Read`, `Edit`, `Write`, `Glob`, `Grep`, and `Bash` are gated by the host's permission rules and (for `Bash`) confined by an OS-level sandbox — Seatbelt on macOS, [bubblewrap](https://github.com/containers/bubblewrap) on Linux. See [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md) for the rationale and the [Claude Code sandboxing docs](https://code.claude.com/docs/en/sandboxing) for the host-side mechanism.
 
@@ -82,7 +82,7 @@ Per [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md), eve
 Four mechanisms can terminate a phase:
 
 - **Per-phase wall-clock budget** — `runtime.timeBudget.<phase>` from config (see [specification.md §7](./specification.md#7-time-budget-allocation-defaults)). The runtime owns this — a `setTimeout` aborts the `AbortController` passed to `spawn`, the child is torn down, and the runtime returns `status: "timeout"`. The orchestrator translates that into a `crash` cycle with `phase: <name>` and `crashReason: timed_out`.
-- **Event-stream stall detection** — the adapter tracks the timestamp of the most recent non-empty stdout line (parsed or not) and aborts when the gap exceeds an inactivity threshold (120s, defined as `STALL_TIMEOUT_MS` in [`src/agent-runtime/adapters/claude-cli.ts`](../src/agent-runtime/adapters/claude-cli.ts); no config knob exposed). Distinct from the wall-clock budget: stall fires when the agent stops emitting *any* output (a hung inference, a stuck tool call, a gateway-side hang); wall-clock fires when the budget elapses regardless of activity. Treating unparsed lines as proof of life prevents false stalls during pure tool-use loops, whose `tool_use` / `tool_result` JSON the parser drops from the typed event stream. Returns `status: "stalled"`, surfaced as `crashReason: stalled`. A constructor-time `stallTimeoutMs` override exists for tests only.
+- **Event-stream stall detection** — the adapter tracks the timestamp of the most recent non-empty stdout line (parsed or not) and aborts when the gap exceeds an inactivity threshold (120s, defined as `STALL_TIMEOUT_MS` in [`src/agent-runtime/adapters/claude-code.ts`](../src/agent-runtime/adapters/claude-code.ts); no config knob exposed). Distinct from the wall-clock budget: stall fires when the agent stops emitting *any* output (a hung inference, a stuck tool call, a gateway-side hang); wall-clock fires when the budget elapses regardless of activity. Treating unparsed lines as proof of life prevents false stalls during pure tool-use loops, whose `tool_use` / `tool_result` JSON the parser drops from the typed event stream. Returns `status: "stalled"`, surfaced as `crashReason: stalled`. A constructor-time `stallTimeoutMs` override exists for tests only.
 - **Caller-supplied `AgentRunOptions.signal`** — the adapter chains this into its race-guarded `AbortController` alongside the per-phase timer. When the signal fires (e.g., second SIGINT hard-abort from the CLI — see [specification.md §9](./specification.md#9-concurrency--locking)), the child is torn down and the adapter returns `status: "aborted"`. Pre-aborted signals short-circuit before spawning. Distinct from `timeout` / `stalled`, which are owned by the adapter's internal timers. The agent child is spawned **`detached`** (its own process group, via `src/agent-runtime/adapters/spawn.ts`) so a terminal Ctrl+C does not reach it directly — only this explicit abort signal tears it down, which is what makes the CLI's two-stage first-SIGINT "let the cycle finish" path work ([ADR 023](./decisions/023-idle-status-for-interrupted-cycles.md)).
 - **Cumulative token cap** — `safety.maxTokensPerCycle`. Evaluated after each phase returns. If the running total exceeds the cap, the cycle resolves as `crash` with `crashReason: token_budget_exhausted`.
 - **Whole-cycle timeout** — `runtime.timeoutMinutes`. The outer cap; kills anything still running when the cycle exceeds it.
@@ -136,12 +136,12 @@ The adapter passes an empty `ToolSet` to `generateText`. Pending a deferred foll
 ### Status mapping
 
 - `finishReason === "stop"` → `status: "ok"`, `output: result.text`.
-- Any other `finishReason` (`tool-calls` from step-cap exhaustion, `length` from truncated output, `error`, etc.) → `status: "error"` with `output: "agent ended with finishReason=<reason>: <text>"`. The diagnostic shape parallels the `claude-cli` backend's `errorOutputOf` so crash-learnings consumes a uniform format.
+- Any other `finishReason` (`tool-calls` from step-cap exhaustion, `length` from truncated output, `error`, etc.) → `status: "error"` with `output: "agent ended with finishReason=<reason>: <text>"`. The diagnostic shape parallels the `claude-code` backend's `errorOutputOf` so crash-learnings consumes a uniform format.
 - `abortSignal` aborted by the timeout timer → `status: "timeout"`.
 - `abortSignal` aborted by the caller-supplied `AgentRunOptions.signal` → `status: "aborted"` (distinguished from timeout at the adapter level; the race-guarded `AbortController` merges both signals).
 - `generateText` itself throwing (auth, network) → `status: "error"` with the error message as output.
 
-Stall detection is **not** implemented for this backend. AI SDK's `generateText` is a single Promise resolution with no intermediate event channel; mid-call inactivity is not observable without switching to `streamText`. A hung provider request thus surfaces as a wall-clock `timeout` rather than a `stalled` signal. If stall granularity becomes important here, the path is `generateText` → `streamText` plus a chunk-arrival timestamp — same shape as the `claude-cli` backend tracks today.
+Stall detection is **not** implemented for this backend. AI SDK's `generateText` is a single Promise resolution with no intermediate event channel; mid-call inactivity is not observable without switching to `streamText`. A hung provider request thus surfaces as a wall-clock `timeout` rather than a `stalled` signal. If stall granularity becomes important here, the path is `generateText` → `streamText` plus a chunk-arrival timestamp — same shape as the `claude-code` backend tracks today.
 
 ### Token accounting
 
@@ -181,7 +181,7 @@ Codex's `--json` flag emits a structured event stream on stdout. The adapter sca
 
 - **`item.completed` with `item.type === "agent_message"`** — the agent's text. The most recent one is taken as the final answer.
 - **`item.completed` with `item.type === "reasoning"`** — forwarded to `AgentRunOptions.onActivity` as `assistant-text` so the CLI can surface mid-stream narration alongside tool calls. Not used for the final answer.
-- **`item.started` for tool-style items** (`command_execution`, `file_change`, `mcp_tool_call`, `web_search`, `plan_update`) — forwarded to `onActivity` as `tool-use` with the item's payload stripped of bookkeeping fields (`id`, `status`, `type`). Firing on `started` (not `completed`) matches the claude-cli adapter's tool-use-on-emit semantics so the CLI shows work as it begins, not after.
+- **`item.started` for tool-style items** (`command_execution`, `file_change`, `mcp_tool_call`, `web_search`, `plan_update`) — forwarded to `onActivity` as `tool-use` with the item's payload stripped of bookkeeping fields (`id`, `status`, `type`). Firing on `started` (not `completed`) matches the claude-code adapter's tool-use-on-emit semantics so the CLI shows work as it begins, not after.
 - **`turn.completed` with `usage`** — `input_tokens + output_tokens` are summed across all turns for the per-cycle token cap.
 - **`error`** — any error events are joined into the diagnostic returned on non-zero exit.
 
@@ -192,12 +192,12 @@ Other event types (`thread.started`, `turn.started`, `item.started` for text-sty
 - Exit `0` → `status: "ok"`, `output: <final agent_message text>`.
 - Non-zero exit → `status: "error"`, `output: codex exec exited <code>: <error events; or "no error event"> [stderr: <last 3 lines>]`.
 - Timeout (`AbortController` fires) → `status: "timeout"`.
-- Caller-supplied `AgentRunOptions.signal` fired → `status: "aborted"` (chain into the adapter's internal controller; pre-aborted signals short-circuit before spawn). Like claude-cli, the codex child is spawned `detached` via the shared `defaultSpawn` seam, so a terminal Ctrl+C doesn't reach it directly and the two-stage first-SIGINT path applies here too — see the [claude-cli signal tripwire](#backend-claude-cli) above and [ADR 023](./decisions/023-idle-status-for-interrupted-cycles.md).
+- Caller-supplied `AgentRunOptions.signal` fired → `status: "aborted"` (chain into the adapter's internal controller; pre-aborted signals short-circuit before spawn). Like `claude-code`, the codex child is spawned `detached` via the shared `defaultSpawn` seam, so a terminal Ctrl+C doesn't reach it directly and the two-stage first-SIGINT path applies here too — see the [claude-code signal tripwire](#backend-claude-code) above and [ADR 023](./decisions/023-idle-status-for-interrupted-cycles.md).
 - Synchronous spawn throw or child `'error'` event → `status: "error"`.
 
 ### Authentication
 
-`runtime.model` is optional. When omitted, the adapter drops `--model` and codex falls back to its own configured default model — the same deferral the claude-cli backend makes. The adapter assumes the user has already configured codex; `evolving init` prompts for a model id (the picker's selection is persisted) and does not capture or persist credentials. See [Codex's own docs](https://github.com/openai/codex) for the supported auth mechanisms (ChatGPT-account login, env-var-based API keys, etc.) — codex is the source of truth for what it accepts, and evolving deliberately stays out of that loop.
+`runtime.model` is optional. When omitted, the adapter drops `--model` and codex falls back to its own configured default model — the same deferral the claude-code backend makes. The adapter assumes the user has already configured codex; `evolving init` prompts for a model id (the picker's selection is persisted) and does not capture or persist credentials. See [Codex's own docs](https://github.com/openai/codex) for the supported auth mechanisms (ChatGPT-account login, env-var-based API keys, etc.) — codex is the source of truth for what it accepts, and evolving deliberately stays out of that loop.
 
 ### Maintenance invariants
 

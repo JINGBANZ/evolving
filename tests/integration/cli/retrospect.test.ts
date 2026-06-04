@@ -68,7 +68,7 @@ function writeBaseConfig(cwd: string, windowSize = 10): void {
     goal: "test goal",
     testing: { command: "bun test" },
     runtime: {
-      backend: "claude-cli",
+      backend: "claude-code",
       timeoutMinutes: 30,
       timeBudget: { scout: 1, worker: 2, gatekeeper: 1 },
     },

@@ -1,5 +1,5 @@
 /**
- * Per-role inline-settings JSON builder for the claude-cli adapter.
+ * Per-role inline-settings JSON builder for the claude-code adapter.
  * Pure function; no I/O. The adapter passes the resulting object to
  * `claude --settings='<json>'` so Claude Code's host sandbox enforces
  * per-role OS isolation (Bash kernel-level via Seatbelt/bubblewrap;

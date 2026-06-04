@@ -1,5 +1,5 @@
 /**
- * Shared subprocess seam for the `codex` and `claude-cli` adapters. Both
+ * Shared subprocess seam for the `codex` and `claude-code` adapters. Both
  * adapters drive a CLI binary via `node:child_process`'s `spawn` and accept
  * the same injectable `SpawnFn` shape so tests can substitute a fake that
  * yields a synthetic event stream without a real binary on PATH.
@@ -52,7 +52,7 @@ export const defaultSpawn: SpawnFn = makeDefaultSpawn();
  *
  * A subprocess `data` event can split a JSONL line across chunk boundaries,
  * so a partial trailing line must be buffered until the next chunk completes
- * it. Both CLI adapters (`codex`, `claude-cli`) parse JSONL stdout the same
+ * it. Both CLI adapters (`codex`, `claude-code`) parse JSONL stdout the same
  * way: feed each chunk through {@link push} to get the lines it completed,
  * then call {@link flush} after the child closes to recover any final line
  * that never ended with a newline. Encapsulating the residue bookkeeping

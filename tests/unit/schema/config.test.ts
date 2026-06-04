@@ -11,7 +11,7 @@ const valid = {
   goal: "Improve UX",
   testing: { command: "npm test" },
   runtime: {
-    backend: "claude-cli" as const,
+    backend: "claude-code" as const,
     timeoutMinutes: 15,
     timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
   },
@@ -39,7 +39,7 @@ describe("config schema", () => {
 
   test("rejects unknown runtime.backend", () => {
     const bad = structuredClone(valid);
-    bad.runtime.backend = "gpt-cli" as unknown as "claude-cli";
+    bad.runtime.backend = "gpt-cli" as unknown as "claude-code";
     expect(config.safeParse(bad).success).toBe(false);
   });
 
@@ -176,7 +176,7 @@ describe("config schema", () => {
   test("rev 5: runtime.network accepts 'allow'", () => {
     const ok = structuredClone(valid) as unknown as Record<string, unknown>;
     ok.runtime = {
-      backend: "claude-cli" as const,
+      backend: "claude-code" as const,
       timeoutMinutes: 15,
       timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
       network: "allow",
@@ -189,7 +189,7 @@ describe("config schema", () => {
   test("rev 5: runtime.network accepts 'deny'", () => {
     const ok = structuredClone(valid) as unknown as Record<string, unknown>;
     ok.runtime = {
-      backend: "claude-cli" as const,
+      backend: "claude-code" as const,
       timeoutMinutes: 15,
       timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
       network: "deny",
@@ -202,7 +202,7 @@ describe("config schema", () => {
   test("rev 5: runtime.network rejects unknown values", () => {
     const bad = structuredClone(valid) as unknown as Record<string, unknown>;
     bad.runtime = {
-      backend: "claude-cli" as const,
+      backend: "claude-code" as const,
       timeoutMinutes: 15,
       timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
       network: "maybe",
@@ -309,25 +309,25 @@ describe("config schema", () => {
     expect(getTestFilePatterns({ diff: undefined })).toEqual([...LEGACY_TEST_FILE_PATTERNS]);
   });
 
-  test("claude-cli runtime.allowedDomains is optional and absent when omitted", () => {
+  test("claude-code runtime.allowedDomains is optional and absent when omitted", () => {
     const result = config.safeParse(valid);
     expect(result.success).toBe(true);
-    if (result.success && result.data.runtime.backend === "claude-cli") {
+    if (result.success && result.data.runtime.backend === "claude-code") {
       expect(result.data.runtime.allowedDomains).toBeUndefined();
     }
   });
 
-  test("claude-cli runtime.allowedDomains accepts an array of strings", () => {
+  test("claude-code runtime.allowedDomains accepts an array of strings", () => {
     const ok = structuredClone(valid) as unknown as Record<string, unknown>;
     ok.runtime = {
-      backend: "claude-cli" as const,
+      backend: "claude-code" as const,
       timeoutMinutes: 15,
       timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
       allowedDomains: ["api.anthropic.com", "registry.npmjs.org"],
     };
     const result = config.safeParse(ok);
     expect(result.success).toBe(true);
-    if (result.success && result.data.runtime.backend === "claude-cli") {
+    if (result.success && result.data.runtime.backend === "claude-code") {
       expect(result.data.runtime.allowedDomains).toEqual([
         "api.anthropic.com",
         "registry.npmjs.org",
@@ -335,10 +335,10 @@ describe("config schema", () => {
     }
   });
 
-  test("claude-cli runtime.allowedDomains rejects non-string entries", () => {
+  test("claude-code runtime.allowedDomains rejects non-string entries", () => {
     const bad = structuredClone(valid) as unknown as Record<string, unknown>;
     bad.runtime = {
-      backend: "claude-cli" as const,
+      backend: "claude-code" as const,
       timeoutMinutes: 15,
       timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
       allowedDomains: ["ok", 123],

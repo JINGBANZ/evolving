@@ -1,5 +1,5 @@
 /**
- * Helpers the CLI-spawning adapters (`codex`, `claude-cli`) use to turn a
+ * Helpers the CLI-spawning adapters (`codex`, `claude-code`) use to turn a
  * finished subprocess into an {@link AgentResult} or a failure message.
  * Both live here so the `durationMs: Date.now() - startedAt` shape and the
  * stderr-tail formatting each have a single home.

@@ -56,7 +56,7 @@ function fixedPrompts(
 ): InitPrompts {
   return {
     goal: () => Promise.resolve(answers.goal ?? "Test goal."),
-    backend: () => Promise.resolve(answers.backend ?? "claude-cli"),
+    backend: () => Promise.resolve(answers.backend ?? "claude-code"),
     text: (q) =>
       answers.text
         ? Promise.resolve(answers.text(q))
@@ -131,7 +131,7 @@ describe("initCommand", () => {
       // Config exists with the expected version literal.
       const cfg = JSON.parse(readFileSync(join(cwd, ".evolving/config.json"), "utf8"));
       expect(cfg.version).toBe(1);
-      expect(cfg.runtime.backend).toBe("claude-cli");
+      expect(cfg.runtime.backend).toBe("claude-code");
 
       // Prompts scaffolded.
       expect(existsSync(join(cwd, ".evolving/prompts/scout.md"))).toBe(true);
@@ -654,7 +654,7 @@ describe("initCommand", () => {
         const { io } = captureIO();
         const prompts: InitPrompts = {
           goal: () => Promise.resolve("   "),
-          backend: () => Promise.resolve("claude-cli"),
+          backend: () => Promise.resolve("claude-code"),
           text: () => Promise.resolve(""),
           select: () => Promise.resolve(""),
         };
@@ -675,10 +675,10 @@ describe("initCommand", () => {
       });
     });
 
-    test("uses the selected backend (claude-cli)", async () => {
+    test("uses the selected backend (claude-code)", async () => {
       await withRepo(async (cwd) => {
         const { io } = captureIO();
-        const prompts = fixedPrompts({ backend: "claude-cli" });
+        const prompts = fixedPrompts({ backend: "claude-code" });
         await initCommand(
           {
             cwd,
@@ -690,7 +690,7 @@ describe("initCommand", () => {
         );
 
         const cfg = JSON.parse(readFileSync(join(cwd, ".evolving/config.json"), "utf8"));
-        expect(cfg.runtime.backend).toBe("claude-cli");
+        expect(cfg.runtime.backend).toBe("claude-code");
         expect(cfg.runtime.model).toBeUndefined();
       });
     });
@@ -835,7 +835,7 @@ describe("initCommand", () => {
     const backend = await backendPromise;
 
     expect(goal).toBe("Make tests faster.");
-    expect(backend).toBe("claude-cli");
+    expect(backend).toBe("claude-code");
     prompts.dispose?.();
   });
 
@@ -850,7 +850,7 @@ describe("initCommand", () => {
 
     const backendPromise = prompts.backend();
     // `ai-sdk` is hidden from the init picker (see HIDDEN_AT_INIT in init.ts),
-    // so index 1 is `claude-cli` and index 2 is `codex`.
+    // so index 1 is `claude-code` and index 2 is `codex`.
     input.write("2\n");
     expect(await backendPromise).toBe("codex");
     prompts.dispose?.();

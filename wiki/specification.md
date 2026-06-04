@@ -158,7 +158,7 @@ interface AgentResult {
    *               threshold and aborted. Distinct from `timeout`: stall =
    *               "agent stopped emitting events"; timeout = "wall-clock
    *               budget elapsed regardless of activity." Currently produced
-   *               by the `claude-cli` backend only.
+   *               by the `claude-code` backend only.
    * - `timeout` — the wall-clock budget timer fired.
    * - `error`   — anything else (SDK error, non-stop finishReason, etc.).
    * - `aborted` — the caller-supplied `signal` fired; the child was killed
@@ -173,7 +173,7 @@ interface AgentResult {
 
 Three backends ship; the user picks via `runtime.backend` in `.evolving/config.json`:
 
-- **`claude-cli`** — shells out to the `claude` CLI as a fresh subprocess per phase. Uses the existing Claude subscription; no API key required.
+- **`claude-code`** — shells out to the `claude` CLI as a fresh subprocess per phase. Uses the existing Claude subscription; no API key required.
 - **`ai-sdk`** — bring-your-own-API-key. Calls AI SDK v6's `generateText` in-process against a provider-native package (e.g. `@ai-sdk/deepseek`). Takes `model: "<provider>/<model>"` (e.g. `"deepseek/deepseek-v4"`); the runtime resolves the prefix to a wired provider and reads the provider's own key from the environment (`DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, etc.). `evolving init` captures the key at setup time and writes it to `<repo>/.env` (gitignored).
 - **`codex`** — drives the OpenAI Codex CLI as a fresh subprocess per phase via `codex exec --json`. Codex brings its own tool palette (shell + edit) and OS-level sandbox (Seatbelt on macOS, Landlock on Linux); the adapter sets `--sandbox=read-only` for Scout/Gatekeeper/Retrospector and `--sandbox=workspace-write` for Worker. The adapter assumes the user has already configured codex (e.g. via `codex login`); evolving does not capture or persist credentials. Per [ADR 018](./decisions/018-adapters-bring-their-own-tools.md).
 
@@ -238,7 +238,7 @@ The worktree is the agent's writable scope: the Worker writes inside it; Scout, 
 
 The shape of the configuration is adapter-specific. The same role-to-permissions mapping flows through different surfaces depending on which backend is in use:
 
-- **`claude-cli`** — Bash runs in Claude Code's OS sandbox (Seatbelt on macOS, [bubblewrap](https://github.com/containers/bubblewrap) on Linux) at the kernel level; `Read`, `Edit`, `Write`, `Glob`, and `Grep` are gated by Claude Code's permission rules in-process. Both surfaces consume the same `sandbox.filesystem.{allow,deny}{Read,Write}` + `sandbox.network.allowedDomains` + `permissions.{allow,deny}` settings the adapter emits per role. See the [Claude Code sandboxing docs](https://code.claude.com/docs/en/sandboxing) for the host-side mechanism and [runtime.md](./runtime.md#backend-claude-cli) for the role-to-settings mapping.
+- **`claude-code`** — Bash runs in Claude Code's OS sandbox (Seatbelt on macOS, [bubblewrap](https://github.com/containers/bubblewrap) on Linux) at the kernel level; `Read`, `Edit`, `Write`, `Glob`, and `Grep` are gated by Claude Code's permission rules in-process. Both surfaces consume the same `sandbox.filesystem.{allow,deny}{Read,Write}` + `sandbox.network.allowedDomains` + `permissions.{allow,deny}` settings the adapter emits per role. See the [Claude Code sandboxing docs](https://code.claude.com/docs/en/sandboxing) for the host-side mechanism and [runtime.md](./runtime.md#backend-claude-code) for the role-to-settings mapping.
 - **`codex`** — All tools run inside the Codex host's OS sandbox: Seatbelt on macOS, Landlock on Linux. The adapter sets `--sandbox=read-only` for Scout, Gatekeeper, and Retrospector and `--sandbox=workspace-write` for Worker — a single kernel-level confinement covers shell and file edits uniformly. See [runtime.md](./runtime.md#backend-codex).
 - **`ai-sdk`** — No host sandbox is available. The adapter ships an empty `ToolSet`; it remains wired for power users who edit `.evolving/config.json` by hand but is hidden from `evolving init`'s interactive picker per the deferred-decision pattern in [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md).
 
@@ -716,11 +716,11 @@ Only one evolving process can run **per run** at a time. Different runs can run 
     "command": "npm test -- --coverage"
   },
   // Pick one of:
-  //   { "backend": "claude-cli", ... }                 — Claude Code subprocess
+  //   { "backend": "claude-code", ... }                 — Claude Code subprocess
   //   { "backend": "ai-sdk", "model": "<provider>/<model>", "maxSteps"?: <int>, ... }
   //                                                    — in-process AI SDK call (AI Gateway)
   "runtime": {
-    "backend": "claude-cli",
+    "backend": "claude-code",
     "timeoutMinutes": 15,
     "timeBudget": {
       "scout": 5,
@@ -729,7 +729,7 @@ Only one evolving process can run **per run** at a time. Different runs can run 
     },
     "network": "allow",            // "allow" | "deny" — sandbox network policy. Optional; default "allow".
     "allowedDomains": ["api.anthropic.com", "registry.npmjs.org"],
-                                   // Hosts the agent's bash sandbox can reach, threaded into claude-cli's
+                                   // Hosts the agent's bash sandbox can reach, threaded into claude-code's
                                    // inline --settings as sandbox.network.allowedDomains. Optional;
                                    // dispatcher falls back to ["api.anthropic.com"] when omitted.
                                    // See [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md).
@@ -782,10 +782,10 @@ The agent path and the orchestrator path are confined by separate sandbox layers
 
 | What                                         | Enforced by                | How                                              |
 |----------------------------------------------|----------------------------|--------------------------------------------------|
-| Path stays inside cwd (agent path)           | Adapter sandbox            | claude-cli: `sandbox.filesystem.allow{Read,Write}` rules feed both Claude Code's permission gate (`Read`/`Edit`/`Write`/`Glob`/`Grep`) and the OS sandbox confining `Bash`. codex: `--sandbox=read-only|workspace-write` confines every tool via Seatbelt (macOS) or Landlock (Linux). See [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md). |
-| `.git/` write protection (agent path)        | Adapter sandbox            | claude-cli: `sandbox.filesystem.denyWrite` includes `<worktree>/.git`. codex: `workspace-write` doesn't extend write capability outside the worktree. |
+| Path stays inside cwd (agent path)           | Adapter sandbox            | claude-code: `sandbox.filesystem.allow{Read,Write}` rules feed both Claude Code's permission gate (`Read`/`Edit`/`Write`/`Glob`/`Grep`) and the OS sandbox confining `Bash`. codex: `--sandbox=read-only|workspace-write` confines every tool via Seatbelt (macOS) or Landlock (Linux). See [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md). |
+| `.git/` write protection (agent path)        | Adapter sandbox            | claude-code: `sandbox.filesystem.denyWrite` includes `<worktree>/.git`. codex: `workspace-write` doesn't extend write capability outside the worktree. |
 | Path stays inside cwd (orchestrator path)    | ASRT                       | `runTests`, `runMetrics`, and `setup` spawn through `SandboxManager.spawn()`; bwrap (Linux) / sandbox-exec (macOS) confines writes to the worktree. [ADR 017](./decisions/017-asrt-process-sandbox.md). |
-| Process isolation (agent bash)               | Adapter sandbox            | claude-cli: Claude Code's host sandbox (Seatbelt on macOS, bubblewrap on Linux), kernel-level. codex: `--sandbox=workspace-write` (Seatbelt/Landlock), kernel-level. [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md). |
+| Process isolation (agent bash)               | Adapter sandbox            | claude-code: Claude Code's host sandbox (Seatbelt on macOS, bubblewrap on Linux), kernel-level. codex: `--sandbox=workspace-write` (Seatbelt/Landlock), kernel-level. [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md). |
 | Process isolation (orchestrator spawns)      | ASRT                       | bwrap (Linux) / sandbox-exec (macOS) for `runTests`, `runMetrics`, and `setup`. |
 | Timeout / abort                              | Orchestrator               | Per-phase + whole-cycle timers; `AbortController` on the agent subprocess. `SandboxManager.spawn` accepts an optional `signal?: AbortSignal` that chains into its per-call timeout controller — an external abort kills the spawned child immediately (same result shape as a wall-clock timeout). The cycle threads its `CycleDeps.signal` through all `spawn` calls so SIGINT tears down test-runner / metrics / bash-tool subprocesses alongside the agent. |
 | Verdict regression gate                      | Orchestrator               | Overrides a Gatekeeper `keep` when post-work worsens the test command's exit verdict vs the baseline ([ADR 030](./decisions/030-exit-code-authoritative-regression-gate.md)). |
@@ -804,7 +804,7 @@ Multiple layers can answer "is this tool call allowed?" The layers apply stricte
 
 | Order | Layer | Source | Can be overridden? |
 |-------|-------|--------|-------|
-| 1 | Adapter sandbox (agent path) | Per-role configuration the adapter emits — claude-cli's inline `--settings` JSON (`sandbox.filesystem.{allow,deny}{Read,Write}`, `sandbox.network.allowedDomains`, `permissions.{allow,deny}`); codex's `--sandbox=read-only|workspace-write` flag. Confines the agent process at the kernel level (`Bash` for claude-cli; all tools for codex) and via the host's permission gate for claude-cli's file tools. | By editing the role-to-config mapping in the adapter (see [runtime.md](./runtime.md)). |
+| 1 | Adapter sandbox (agent path) | Per-role configuration the adapter emits — claude-code's inline `--settings` JSON (`sandbox.filesystem.{allow,deny}{Read,Write}`, `sandbox.network.allowedDomains`, `permissions.{allow,deny}`); codex's `--sandbox=read-only|workspace-write` flag. Confines the agent process at the kernel level (`Bash` for claude-code; all tools for codex) and via the host's permission gate for claude-code's file tools. | By editing the role-to-config mapping in the adapter (see [runtime.md](./runtime.md)). |
 | 2 | ASRT sandbox (orchestrator path) | Per-cycle [`SandboxManager`](./sandbox.md) wrapping `runTests`, `runMetrics`, and `setup`. bwrap on Linux, sandbox-exec on macOS. Disjoint from layer 1 — applies only to orchestrator-spawned processes. [ADR 017](./decisions/017-asrt-process-sandbox.md). | By editing `buildSandboxProfile` inputs. |
 
 The two layers are disjoint by construction: layer 1 governs every byte the agent process can read or write; layer 2 governs every byte the orchestrator's own subprocesses can touch. There is no "framework-disallowed" tier above them — the agent never reaches the orchestrator's filesystem APIs, and the orchestrator never tunnels agent intent through its own spawns. If a contributor finds themselves wanting a third layer to police one of these two, that is a signal the design is wrong.

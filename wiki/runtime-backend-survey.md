@@ -217,7 +217,7 @@ Every Evolving primitive has a first-class match: `--cd` for working directory, 
 
 - `goose run` prints the agent's final message to stdout; structured event log goes to a per-session JSONL file under Goose's state directory (resolves per-OS — run `goose info` for the path on your platform).
 - `goose acp` over ACP is the structured surface: typed `session/update` notifications stream tool calls, intermediate messages, and a final `agent_message`. JSON-RPC `requestPermission` round-trips back to the *client* before any flagged tool call — **this is the per-call hook Evolving wants**, and it lives in TS code, not config.
-- **No native `--output-schema` mode.** The Gatekeeper's Zod-typed verdict has to be obtained the way the Claude CLI backend does it today: prompt-engineered JSON in the final `agent_message`, schema-validated by the orchestrator with one retry on failure.
+- **No native `--output-schema` mode.** The Gatekeeper's Zod-typed verdict has to be obtained the way the Claude Code backend does it today: prompt-engineered JSON in the final `agent_message`, schema-validated by the orchestrator with one retry on failure.
 - Token usage is exposed per session via ACP's `session/update` events (cached + uncached input + output).
 
 ### Tool injection
@@ -324,7 +324,7 @@ export function createGooseRuntime(opts: { mcpServerCommand: string[]; model: st
 
 ### Verdict for Evolving: **doable; the standout feature is the per-call permission hook.**
 
-Goose maps cleanly onto Evolving's interface and adds something none of the other CLI subagents do: a typed JSON-RPC callback into host code on every flagged tool call (`requestPermission`), enabling per-call validation that lives in TS rather than per-extension config. The two real costs are (a) managing the `goose serve` subprocess lifecycle across the run (one process, many sessions), and (b) the missing native `--output-schema` mode — Gatekeeper falls back to prompt-engineered JSON + orchestrator-side validation, the same pattern the `claude-cli` backend already uses.
+Goose maps cleanly onto Evolving's interface and adds something none of the other CLI subagents do: a typed JSON-RPC callback into host code on every flagged tool call (`requestPermission`), enabling per-call validation that lives in TS rather than per-extension config. The two real costs are (a) managing the `goose serve` subprocess lifecycle across the run (one process, many sessions), and (b) the missing native `--output-schema` mode — Gatekeeper falls back to prompt-engineered JSON + orchestrator-side validation, the same pattern the `claude-code` backend already uses.
 
 ---
 

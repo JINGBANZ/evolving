@@ -92,7 +92,7 @@ export interface CycleDeps {
   rolePrompts: Record<AgentRole, string>;
   /**
    * Absolute path to the per-run `evolving.log.jsonl`. Forwarded to
-   * {@link RunAgentBase.logPath} so the claude-cli adapter can widen
+   * {@link RunAgentBase.logPath} so the claude-code adapter can widen
    * `sandbox.filesystem.allowRead` for the Retrospector.
    */
   logPath: string;
@@ -151,7 +151,7 @@ export interface CycleDeps {
    * Worker, Gatekeeper, Retrospector). Carries the current phase so the
    * CLI can attribute each line to the phase that produced it without
    * separately tracking state. Only emitted by adapters whose host
-   * surfaces an intermediate event stream (currently `claude-cli`).
+   * surfaces an intermediate event stream (currently `claude-code`).
    */
   onActivity?: (
     phase: "scout" | "worker" | "gatekeeper" | "retrospector",

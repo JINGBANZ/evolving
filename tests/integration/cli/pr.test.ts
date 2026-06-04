@@ -49,7 +49,7 @@ function writeBaseConfig(cwd: string): void {
     goal: "make the parser robust",
     testing: { command: "bun test" },
     runtime: {
-      backend: "claude-cli",
+      backend: "claude-code",
       timeoutMinutes: 30,
       timeBudget: { scout: 1, worker: 2, gatekeeper: 1 },
     },

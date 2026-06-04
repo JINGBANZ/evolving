@@ -94,7 +94,7 @@ evolving merge --run <runId>
 
 | Backend | Auth | Notes |
 | --- | --- | --- |
-| `claude-cli` (default) | Uses your `claude` CLI subscription. No API key needed. | Recommended for most users. Each phase spawns a fresh `claude` subprocess with role-scoped sandbox + network policies. |
+| `claude-code` (default) | Uses your `claude` CLI subscription. No API key needed. | Recommended for most users. Each phase spawns a fresh `claude` subprocess with role-scoped sandbox + network policies. |
 | `codex` | Run `codex login` once; evolving never sees the token. | Drives `codex exec --json`. Uses Codex's built-in tools and OS sandbox. |
 
 Pick the backend at `evolving init`. To switch later, edit `.evolving/config.json` and re-run `init` if your model/key changed.
