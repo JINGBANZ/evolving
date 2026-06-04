@@ -14,7 +14,7 @@ No concrete downstream consumer has asked for programmatic access. The root `CLA
 
 ## Decision
 
-v1 ships as a **CLI-only ESM package**, unscoped name `evolving`, targeting Node ≥20, built with `tsc`, published manually for initial releases.
+v1 ships as a **CLI-only ESM package**, unscoped name `evolving`, targeting Node ≥20, built with `tsc`, and published from CI via release-please (see [ADR 031](./031-release-please-automation.md)).
 
 Internal architecture keeps its clean interfaces (`AgentRuntime`, tool contract, schemas). Those are public to `src/`, not to consumers.
 

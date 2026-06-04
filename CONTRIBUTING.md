@@ -83,7 +83,23 @@ There's no separate `prettier` or `eslint` — Biome is the single source of tru
 3. **Run `bun run gate`** locally. It must pass cleanly.
 4. **Update the wiki** if your change touches anything the spec documents (agent outputs, log entries, CLI surface, tools, runtime guarantees). The rule from `CLAUDE.md`: `src/` must never contradict the wiki at the contract level. Pure internal helpers and performance tweaks don't need a wiki edit.
 5. **Open a PR.** Describe what changed and why, not how — the diff shows how. If the change is non-obvious, link the relevant wiki section or ADR.
-6. **CI runs the same gate** plus a build verification. Green CI is required before merge.
+6. **CI runs the same gate** plus a build verification on every PR. Green CI is required before merge.
+
+Write [Conventional Commit](https://www.conventionalcommits.org/) messages (`feat:`, `fix:`, `refactor:`, `docs:`, `chore:`, `test:`, `ci:`, optionally scoped like `feat(cli):`). They're not just style — they drive versioning and the changelog (see [Releasing](#releasing)).
+
+## Releasing
+
+Releases are automated with [release-please](https://github.com/googleapis/release-please-action); the rationale is in [ADR 031](./wiki/decisions/031-release-please-automation.md). You never bump a version or push a tag by hand.
+
+**How it works:**
+
+1. Every push to `main` updates a standing **Release PR** titled like `chore(main): release X.Y.Z`. release-please reads the Conventional Commits since the last release and recomputes the next version (`fix:` → patch, `feat:` → minor, `feat!:`/`BREAKING CHANGE:` → major) and `CHANGELOG.md`. `refactor`/`docs`/`chore`/`test` commits appear in the changelog but don't, on their own, force a release.
+2. Commits **accumulate** into that one PR — it's a live preview of the next release. There's no PR per commit, and nothing publishes until you act.
+3. **To cut a release, merge the Release PR.** That is the *only* release path. Merging it tags the commit, creates the GitHub Release, runs the full `gate` on that exact commit, and — only if green — publishes to npm via Trusted Publishing (OIDC, no token secret). A red commit cannot be published.
+
+So the release decision is just "merge the Release PR when the accumulated changes are worth shipping." Everything downstream is automatic.
+
+**One-time bootstrap note:** `release-please-config.json` carries a `bootstrap-sha` pinning the first auto-generated changelog to commits after `v0.1.0`. It's ignored once the first release-please PR merges — delete it then.
 
 ## When to write an ADR
 
