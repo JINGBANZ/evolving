@@ -1,10 +1,64 @@
 name: Release
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+
+# A release runs to completion before the next one starts; never cancel a
+# half-finished publish.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+# Least privilege by default; each job widens only what it needs.
+permissions: {}
 
 jobs:
+  # Runs on every push to main. Reads conventional commits and maintains the
+  # standing Release PR (bumps version + CHANGELOG). It does NOT execute code,
+  # so it is deliberately ungated — the preview stays fresh even on a red main.
+  # release_created flips true only on the push that merges the Release PR.
+  release-please:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - uses: googleapis/release-please-action@v4
+        id: release
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  # The gate guards the irreversible publish, not the Release PR. It spins up
+  # only when a release is actually being cut, re-validating the exact tagged
+  # commit before anything ships. PRs are gated separately by ci.yml.
+  gate:
+    needs: release-please
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: oven-sh/setup-bun@v2
+      - name: Install ripgrep (searchFiles tool) + bubblewrap/socat (sandbox)
+        run: sudo apt-get update && sudo apt-get install -y ripgrep bubblewrap socat
+      - name: Allow unprivileged user namespaces (required by bwrap on Ubuntu 24.04)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: bun install --frozen-lockfile
+      - name: Run gate (lint + typecheck + tests with coverage)
+        run: bun run gate
+        env:
+          EVOLVING_E2E_SANDBOX: "1"
+
+  # Skipped unless the gate ran and passed (a skipped/failed need skips this
+  # job), so a red commit can never be published.
   publish:
+    needs: gate
     runs-on: ubuntu-latest
     permissions:
       # Required for npm Trusted Publishing OIDC token exchange (also enables provenance)
@@ -15,36 +69,12 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           registry-url: https://registry.npmjs.org
-
       - name: Upgrade npm (Trusted Publishing requires npm >= 11.5.1)
         run: npm install -g npm@latest
-
-      - name: Install ripgrep (searchFiles tool) + bubblewrap/socat (sandbox)
-        run: sudo apt-get update && sudo apt-get install -y ripgrep bubblewrap socat
-      - name: Allow unprivileged user namespaces (required by bwrap on Ubuntu 24.04)
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-
       - run: bun install --frozen-lockfile
-
-      - name: Verify tag matches package.json version
-        run: |
-          tag="${GITHUB_REF_NAME#v}"
-          pkg_version=$(node -p "require('./package.json').version")
-          if [ "$tag" != "$pkg_version" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $pkg_version"
-            exit 1
-          fi
-          echo "Tag $GITHUB_REF_NAME matches package.json version $pkg_version"
-
-      - name: Run gate (lint + typecheck + tests with coverage)
-        run: bun run gate
-        env:
-          EVOLVING_E2E_SANDBOX: "1"
-
       - name: Build
         run: bun run build
-
       - name: Publish to npm via Trusted Publisher (OIDC)
-        run: npm publish --access public
+        run: npm publish --provenance --access public

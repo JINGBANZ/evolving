@@ -1,4 +1,8 @@
 name: CI
+# The gate. Runs on every PR (keeps main green at the merge boundary) and on
+# every push to main (validates direct pushes that skip the PR flow). On a
+# release, release.yml re-runs the gate once more on the exact commit it is
+# about to publish (see ADR 031).
 on:
   push:
     branches: [main]

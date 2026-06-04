@@ -153,7 +153,7 @@ See [sandbox.md](./sandbox.md) for the two-layer model and the enforcement princ
 - `tsconfig.test.json` (test-typecheck target; `tsconfig.json` is the production build)
 - `.husky/pre-commit` (lint-staged + typecheck), `.husky/pre-push` (`bun test`)
 - `.github/workflows/ci.yml` (mirrors local gates)
-- `.github/workflows/release.yml` (tag-triggered publish: gate → build → `npm publish` via npm Trusted Publishing OIDC — no stored token. Requires a one-time trusted-publisher link configured on npmjs.com for the `evolving` package; until that exists, OIDC publishes are rejected.)
+- `.github/workflows/release.yml` (branch-triggered via release-please: maintains a standing Release PR from Conventional Commits; merging it runs the full gate and then `npm publish` via npm Trusted Publishing OIDC — no stored token. Requires a one-time trusted-publisher link configured on npmjs.com for the `evolving` package, bound to the `release.yml` filename; until that exists, OIDC publishes are rejected. See [ADR 031](./decisions/031-release-please-automation.md).)
 
 See [ADR 009](./decisions/009-quality-gates.md) for the toolchain rationale.
 
