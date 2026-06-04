@@ -9,7 +9,7 @@
 Each agent must return output matching these schemas. Schemas are defined with [Zod](https://zod.dev) so they exist at runtime, not just compile time. The orchestrator calls `Schema.safeParse()` on every agent response:
 
 - **Valid:** proceed to the next phase with the typed output.
-- **Invalid:** feed the Zod error back to the agent verbatim as retry input ("field `successCriteria` is required"). **One retry only.** Second failure = crash the cycle.
+- **Invalid:** feed the Zod error back to the agent verbatim as retry input ("field `successCriteria` is required"). **One retry only.** Second failure = discard the cycle (`code: "schema_invalid"`).
 
 The JSON Schema exported from each Zod schema is injected into the corresponding agent's system prompt, so agents are given the explicit grammar rather than a prose description. This meaningfully improves reliability — agents follow schemas better than they follow English.
 
@@ -190,7 +190,7 @@ type RunAgentResult<TOutput> =
   | { kind: "aborted"; rawOutput: string; tokensUsed: number; durationMs: number }
   // `aborted` — the caller-supplied signal fired during the run (first call or retry).
   // Distinct from `runtime-failed`: abort is "user requested stop", not a transient
-  // failure worth surfacing as a crash. The cycle does NOT retry an aborted run.
+  // failure worth surfacing as a failure-origin discard. The cycle does NOT retry an aborted run.
 ```
 
 `runAgent` is called through a `RunAgentBase` context object shared by all five role helpers (`runScout`, `runWorker`, `runGatekeeper`, `runRetrospector`, `runPrWriter`). Relevant fields:
@@ -272,21 +272,21 @@ The orchestrator does not classify *why* the command failed here. It reads a non
 interface CycleEntryBase {
   cycle: number                // monotonically increasing
   timestamp: string            // ISO 8601
-  status: "keep" | "discard" | "crash" | "idle"
+  status: "keep" | "discard" | "idle"
   duration_s: number           // wall-clock time for entire cycle
   tokens: {                    // per-agent token usage (0 for agents that didn't run)
     scout: number
     worker: number
     gatekeeper: number
   }
-  tests?: {                    // omitted only if cycle crashed before baseline ran
-    baseline?: TestSnapshot    // always present unless crash happened during baseline itself
+  tests?: {                    // omitted only if the cycle failed before baseline ran
+    baseline?: TestSnapshot    // always present unless the failure happened during baseline itself
     postWork?: TestSnapshot    // present when the Worker phase completed
   }
   learnings: string            // one to two sentences, written for the next cycle's Scout.
                                // Required on every entry type. See decisions/003-unified-learnings-field.md
                                // — producers: Gatekeeper for keep/discard, Scout for idle,
-                               // orchestrator-synthesized for crash.
+                               // orchestrator-synthesized for failure-origin discards.
   metrics?: ScalarStats        // configured scalar metrics captured at baseline and post-work.
                                // Omitted if no metrics are configured and LOC is unavailable.
                                // See decisions/005-scalar-metrics.md.
@@ -333,27 +333,33 @@ interface KeepEntry extends CycleEntryBase {
   diffStats: DiffStats         // from the orchestrator diff classifier
 }
 
+// A discard covers two origins, distinguished by `code`:
+//   - a Gatekeeper verdict (`rejected` / `regression`) — a candidate diff was
+//     produced and the Gatekeeper, or the deterministic regression gate,
+//     declined to keep it. `diffStats` and `task` are present.
+//   - a cycle failure (`stalled` / `timed_out` / `token_budget_exhausted` /
+//     `schema_invalid` / `runtime_error`) — the cycle aborted before reaching a
+//     verdict. `task` may be null (a failure before the Scout) and `diffStats`
+//     is omitted (no candidate survived). See decisions/032-merge-crash-into-discard.md.
 interface DiscardEntry extends CycleEntryBase {
   status: "discard"
-  task: string
-  reason: string               // why the Gatekeeper rejected
-  diffStats: DiffStats         // preserved so the Retrospector can correlate discards with
-                               // diff shape (e.g., test-weakening patterns)
-}
-
-interface CrashEntry extends CycleEntryBase {
-  status: "crash"
-  task: string | null          // null if crash happened before Scout produced a task
+  code: DiscardCode            // machine-readable category — the Retrospector clusters on this
+  task: string | null          // null if the cycle failed before the Scout produced a task
+  reason: string               // free-form context: the Gatekeeper's rejection text, or the failure's error detail
   phase: "preflight" | "setup" | "baseline" | "scout" | "worker" | "test" | "diff-classifier" | "gatekeeper"
-  crashReason: CrashReason     // machine-readable taxonomy — see decisions/014-typed-crash-reason.md
-  error: string                // human-readable detail; useful for debugging, not for clustering
+                               // the phase at which the cycle resolved to discard ("gatekeeper" for a verdict)
+  diffStats?: DiffStats        // present on a Gatekeeper-path discard (preserved so the Retrospector can
+                               // correlate discards with diff shape, e.g. test-weakening); omitted on a failure
 }
 
-// Distinct terminal reasons matter for the Retrospector — clustering by
-// `crashReason` separates "agent prompts are confusing" (schema_invalid)
-// from "the gateway flaked again" (runtime_error) without re-parsing
-// `error` strings.
-type CrashReason =
+// Distinct categories matter for the Retrospector — clustering by `code`
+// separates "agent prompts are confusing" (schema_invalid) from "the gateway
+// flaked again" (runtime_error) and "the change wasn't worth keeping"
+// (rejected) without re-parsing the free-form `reason`.
+// See decisions/014-typed-crash-reason.md and decisions/032-merge-crash-into-discard.md.
+type DiscardCode =
+  | "rejected"                // Gatekeeper judged the change not worth keeping
+  | "regression"              // deterministic regression gate overrode a keep (see decisions/030)
   | "stalled"                 // runtime detected event-stream inactivity past its threshold; aborted
   | "timed_out"               // runtime fired its abort timer (wall-clock budget elapsed)
   | "token_budget_exhausted"  // safety.maxTokensPerCycle crossed after a phase returned
@@ -366,7 +372,7 @@ interface IdleEntry extends CycleEntryBase {
   //   1. Scout returned `kind: "idle"` — nothing actionable this cycle.
   //      The `learnings` field is the Scout's own explanation.
   //   2. A caller-supplied AbortSignal fired mid-phase — the cycle was
-  //      interrupted before it could produce a keep/discard/crash. No commit
+  //      interrupted before it could produce a keep/discard. No commit
   //      was made. The `learnings` field identifies the phase that was
   //      interrupted (e.g., "cycle interrupted by caller during worker phase;
   //      no commit produced."). See [ADR 023](./decisions/023-idle-status-for-interrupted-cycles.md)
@@ -398,7 +404,7 @@ interface ViolationSummary {
   }>                                         // max 5 entries
 }
 
-type CycleEntry = KeepEntry | DiscardEntry | CrashEntry | IdleEntry
+type CycleEntry = KeepEntry | DiscardEntry | IdleEntry
 ```
 
 ---
@@ -452,7 +458,7 @@ async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     // Setup-staleness: if config.setup.command is configured AND either the
     // installedSentinel is missing OR the markerFile's hash differs from the
     // stored stamp, run setup.command through the sandbox. On non-zero exit
-    // (or timeout), throw → caught as a `phase: "setup"` crash.
+    // (or timeout), throw → caught as a `phase: "setup"` failure-origin discard.
     phase = "setup"
     if (await needsReinstall(config.setup, lastInstallStamp)) {
       const r = await sandbox.spawn({ command: config.setup.command, cwd, timeoutMs, signal: deps.signal })
@@ -478,9 +484,9 @@ async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       : await runMetrics(config.metrics, cycleNumber, { signal: deps.signal })
 
     // Baseline verdict (ADR 030). A non-zero exit with no parsed passes means
-    // the suite couldn't run at all — a genuine error (crash). A non-zero exit
-    // that DID run is a red-but-runnable tree: don't crash, enter
-    // climb-toward-green and steer the Scout to restore a clean exit.
+    // the suite couldn't run at all — a genuine error (failure-origin discard,
+    // `code: "runtime_error"`). A non-zero exit that DID run is a red-but-runnable
+    // tree: don't fail, enter climb-toward-green and steer the Scout to restore a clean exit.
     if (!baseline.success && baseline.passed === 0) throw baselineError(baseline)
     const scoutConstraint = baseline.success
       ? null
@@ -582,8 +588,10 @@ async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     } else {
       gitResetTo(checkpoint)
       return discardEntry({
+        code: regression ? "regression" : "rejected",
         task: task.what,
         reason: regression ?? verdict.output.reason,
+        phase: "gatekeeper",
         diffStats,
         metrics: scalarStats,
         learnings: verdict.output.learnings,
@@ -592,11 +600,13 @@ async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     }
   } catch (error) {
     gitResetTo(checkpoint)
-    return crashEntry({
+    // A failure-origin discard: a typed failure `code`, no diffStats.
+    return discardEntry({
+      code: synthesizeCrashLearnings(phase, error).code,
       task: task?.what ?? null,
+      reason: error.message,
       phase,
-      error: error.message,
-      learnings: synthesizeCrashLearnings(phase, error),
+      learnings: synthesizeCrashLearnings(phase, error).learnings,
       ...
     })
   }
@@ -607,12 +617,12 @@ async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
 
 **`gitResetTo(checkpoint)` scope.** Implemented as `git reset --hard <checkpoint>` — restores all tracked files to the checkpoint state. The primitive itself never calls `git clean`; whether a clean is paired with it depends on where the cycle runs:
 
-- **Managed worktree** (the production shape, `.evolving/worktrees/<run>/`): the **preflight** reset (cycle start) is paired with `git clean -fd` (no `-x`, so `.gitignore` is honored — `node_modules/`, `coverage/`, and `.evolving/` survive). This is the single chokepoint that gives every cycle a pristine starting tree no matter how the previous one ended (keep, discard, crash, or idle). It wipes untracked agent residue — a prior cycle's uncommitted Worker writes, or files a post-work test/metric command left behind on a keep — before it can become an *orphan* that fools the next Scout or gets imported by a kept commit. The worktree holds no user scratch, so cleaning it is safe. The crash/discard resets within a cycle do not themselves clean; the next cycle's preflight does. See [ADR 028](./decisions/028-clean-managed-worktree-on-reset.md).
+- **Managed worktree** (the production shape, `.evolving/worktrees/<run>/`): the **preflight** reset (cycle start) is paired with `git clean -fd` (no `-x`, so `.gitignore` is honored — `node_modules/`, `coverage/`, and `.evolving/` survive). This is the single chokepoint that gives every cycle a pristine starting tree no matter how the previous one ended (keep, discard, or idle). It wipes untracked agent residue — a prior cycle's uncommitted Worker writes, or files a post-work test/metric command left behind on a keep — before it can become an *orphan* that fools the next Scout or gets imported by a kept commit. The worktree holds no user scratch, so cleaning it is safe. The discard resets within a cycle do not themselves clean; the next cycle's preflight does. See [ADR 028](./decisions/028-clean-managed-worktree-on-reset.md).
 - **User's own checkout** (non-isolated runs): the reset is **not** paired with a clean. The user's uncommitted work (editor tabs, scratch notes, local configs) lives outside evolving's tracked paths and a cycle's failure must not destroy it.
 
 The lockfile, log, and anything under `.evolving/` that's gitignored survive unchanged in both shapes.
 
-**`synthesizeCrashLearnings(phase, cause)`.** Deterministic classifier keyed on `phase` and a structured `CrashCause` discriminated union. Returns both the machine-readable `reason: CrashReason` and a one-sentence human `learnings` string. See [decisions/003](./decisions/003-unified-learnings-field.md) for the learnings field, [decisions/014](./decisions/014-typed-crash-reason.md) for the reason taxonomy.
+**`synthesizeCrashLearnings(phase, cause)`.** Deterministic classifier keyed on `phase` and a structured `CrashCause` discriminated union. Returns both the machine-readable `code` (the failure subset of `DiscardCode`) and a one-sentence human `learnings` string for the failure-origin discard. See [decisions/003](./decisions/003-unified-learnings-field.md) for the learnings field, [decisions/014](./decisions/014-typed-crash-reason.md) and [decisions/032](./decisions/032-merge-crash-into-discard.md) for the code taxonomy.
 
 `CrashCause` shape (constructed at every orchestrator throw site):
 
@@ -650,7 +660,7 @@ Sentence shape per `(phase, cause.kind)`:
 | Diff classifier  | not capped | Deterministic, runs in milliseconds       |
 | Gatekeeper       | 3 min      | Reading diff + stats, evaluating test results |
 
-**How the budgets are enforced.** Each `timeBudget.<phase>` entry is a **hard per-phase wall-clock cap**: the orchestrator kills the agent process when its phase exceeds the budget, resolves the cycle as `crash` with `phase: <name>`, and moves on. `runtime.timeoutMinutes` is the **whole-cycle cap** (agent phases + tests + classifier); a cycle that somehow outruns the sum of its per-phase budgets (e.g., a pathological test suite) still gets killed by the outer cap.
+**How the budgets are enforced.** Each `timeBudget.<phase>` entry is a **hard per-phase wall-clock cap**: the orchestrator kills the agent process when its phase exceeds the budget, resolves the cycle as a failure-origin discard (`code: "timed_out"`) with `phase: <name>`, and moves on. `runtime.timeoutMinutes` is the **whole-cycle cap** (agent phases + tests + classifier); a cycle that somehow outruns the sum of its per-phase budgets (e.g., a pathological test suite) still gets killed by the outer cap.
 
 ---
 
@@ -658,8 +668,8 @@ Sentence shape per `(phase, cause.kind)`:
 
 The cycle history (`evolving.log.jsonl`) can grow large over many cycles. The orchestrator summarizes it before passing to the Scout:
 
-- **Last 20 entries:** passed in full, **including the `learnings` field on every entry** (keep, discard, crash, idle — see [decisions/003](./decisions/003-unified-learnings-field.md)). This is the primary narrative memory — every cycle contributes one directed lesson for the next Scout.
-- **Older entries:** compressed to a summary — counts by status, list of kept task titles, list of tasks that were discarded twice (so Scout knows what to avoid), and a bulleted "things to remember" list drawn from the `learnings` of older cycles (mixing discards, keeps, and crashes — whichever produced reusable lessons). Double-discards are computed within the older block; recent-block discards are visible in full and need not be aggregated.
+- **Last 20 entries:** passed in full, **including the `learnings` field on every entry** (keep, discard, idle — see [decisions/003](./decisions/003-unified-learnings-field.md)). This is the primary narrative memory — every cycle contributes one directed lesson for the next Scout.
+- **Older entries:** compressed to a summary — counts by status, list of kept task titles, list of tasks that were discarded twice (so Scout knows what to avoid), and a bulleted "things to remember" list drawn from the `learnings` of older cycles (mixing discards and keeps — whichever produced reusable lessons). Double-discards are computed from Gatekeeper-path discards within the older block; recent-block discards are visible in full and need not be aggregated.
 - **If even the summary exceeds a token threshold** (configurable, default 4000 tokens): truncate oldest summaries first. The "things to remember" list is preserved preferentially — it is the highest-signal-per-token part of the history. As a final defense-in-depth fallback, if recent + remembrance still exceeds the cap, only the recent block survives — the directed lessons in the recent block are the primary signal the next Scout needs.
 
 The Scout never reads the raw log file directly. The orchestrator always mediates.
@@ -681,7 +691,7 @@ Only one evolving process can run **per run** at a time. Different runs can run 
 **First SIGINT (graceful):**
 
 - Prints: `"received SIGINT — finishing current cycle then exiting (press Ctrl+C again to abort now)"`
-- Sets an `interrupted` flag. The in-flight cycle runs to completion on its own (keep / discard / idle / crash). This is only possible because the agent CLI is spawned in its own process group (`detached`), so the terminal's SIGINT — delivered by the OS to evolving's whole foreground group — does not reach the agent directly; see [ADR 023](./decisions/023-idle-status-for-interrupted-cycles.md).
+- Sets an `interrupted` flag. The in-flight cycle runs to completion on its own (keep / discard / idle). This is only possible because the agent CLI is spawned in its own process group (`detached`), so the terminal's SIGINT — delivered by the OS to evolving's whole foreground group — does not reach the agent directly; see [ADR 023](./decisions/023-idle-status-for-interrupted-cycles.md).
 - The loop boundary check exits naturally after the cycle finishes.
 - The worktree is **not** reset — the cycle completed legitimately.
 - The lock is released in the natural `finally` path.
@@ -789,13 +799,13 @@ The agent path and the orchestrator path are confined by separate sandbox layers
 | Process isolation (orchestrator spawns)      | ASRT                       | bwrap (Linux) / sandbox-exec (macOS) for `runTests`, `runMetrics`, and `setup`. |
 | Timeout / abort                              | Orchestrator               | Per-phase + whole-cycle timers; `AbortController` on the agent subprocess. `SandboxManager.spawn` accepts an optional `signal?: AbortSignal` that chains into its per-call timeout controller — an external abort kills the spawned child immediately (same result shape as a wall-clock timeout). The cycle threads its `CycleDeps.signal` through all `spawn` calls so SIGINT tears down test-runner / metrics / bash-tool subprocesses alongside the agent. |
 | Verdict regression gate                      | Orchestrator               | Overrides a Gatekeeper `keep` when post-work worsens the test command's exit verdict vs the baseline ([ADR 030](./decisions/030-exit-code-authoritative-regression-gate.md)). |
-| Climb-toward-green                           | Orchestrator               | A red-but-runnable baseline steers the Scout to restore a clean exit instead of crashing the cycle. |
+| Climb-toward-green                           | Orchestrator               | A red-but-runnable baseline steers the Scout to restore a clean exit instead of failing the cycle. |
 | Test command                                 | Orchestrator + ASRT        | Orchestrator runs authoritative tests via `SandboxManager.spawn()`; Worker may also run tests in-cycle for self-correction (confined by the adapter sandbox). |
 | Token budget                                 | Orchestrator               | Kills cycle if token ceiling exceeded. Counts uncached input + cache-creation + cache-read + output — cache-read tokens are billed less than uncached input but still consume rate-limit volume against the user's subscription. |
 | No-progress limit                            | Orchestrator               | Exits loop with warning if last N cycles produce no `keep`. |
 | Branch safety                                | Orchestrator               | Verifies the run's `evolving/<runId>` branch before and after each phase. |
 | Test-weakening guard                         | Orchestrator (diff classifier) + Gatekeeper prompt | Classifier produces `DiffStats`; Gatekeeper treats `assertionsRemoved > 0` or `testsDeleted > 0` alongside added code as suspect. |
-| Scalar metric commands                       | Orchestrator + ASRT        | Metric commands spawn through `SandboxManager.spawn()`; failures record `null`, never crash the cycle. |
+| Scalar metric commands                       | Orchestrator + ASRT        | Metric commands spawn through `SandboxManager.spawn()`; failures record `null`, never fail the cycle. |
 | Goal                                         | Agent prompt               | Injected into Scout's system prompt. |
 
 ### Tool Filter Precedence
@@ -875,7 +885,7 @@ Cycle  Status   Start                End                  Duration  Tokens  Cove
 -----  -------  -------------------  -------------------  --------  ------  --------  --------------------------------------------
   41   keep     2026-05-19 09:14:02  2026-05-19 09:20:14  6m 12s    48k    78 → 79   Add regression test for empty-input parser
   42   discard  2026-05-19 09:20:14  2026-05-19 09:24:47  4m 33s    32k    79 → 79   Refactor auth middleware for clarity
-  43   crash    2026-05-19 09:24:47  2026-05-19 09:25:49  1m 02s     5k    —         (worker phase: runtime_error — ECONNRESET)
+  43   discard  2026-05-19 09:24:47  2026-05-19 09:25:49  1m 02s     5k    —         (worker phase: runtime_error — ECONNRESET)
   44   idle     2026-05-19 09:25:49  2026-05-19 09:25:57  0m 08s      3k   79        —
 ```
 
@@ -884,7 +894,7 @@ Cycle  Status   Start                End                  Duration  Tokens  Cove
 **Summary footer + sparklines:**
 
 ```
-20 cycles shown · keeps 9 · discards 7 · crashes 3 · idles 1
+20 cycles shown · keeps 9 · discards 10 · idles 1
 keep rate 45% · avg duration 5m 21s · cumulative tokens 612k
 coverage trend 62 → 79 (+17)
 
@@ -899,9 +909,9 @@ One sparkline per configured scalar metric (coverage + anything in `config.metri
 
 **Rules:**
 
-- Coverage column shows `before → after` for `keep`/`discard`; just `before` for `idle`; `—` if no baseline ran (crash before baseline).
+- Coverage column shows `before → after` for `keep` and Gatekeeper-path `discard`; just `before` for `idle` and a failure-origin discard that ran a baseline; `—` if no baseline ran (a failure before baseline).
 - Tokens are summed across agents per cycle; the detailed breakdown is in the raw log.
-- Task column is the Scout's `what` for keep/discard, `null` for idle, and a parenthesized error summary for crash.
+- Task column is the Scout's `what` for keep and Gatekeeper-path discards, `—` for idle, and a parenthesized failure summary `(<phase> phase: <code> — <reason>)` for failure-origin discards.
 - Sparklines use Unicode block characters; each char covers an equal-sized window of the shown range.
 - Default shows the last 50 cycles; `--all` shows everything; `--since <cycle>` filters from a cycle number.
 - `--run <runId>` or `--label <name>` selects which run's log to read; with no selector, auto-resolves the single-run case and prints all options when ambiguous.
@@ -959,7 +969,7 @@ The per-agent subsections below describe only what each prompt *file* must conta
 - **Pre-write reasoning preamble.** Before any edit: list the files you will touch, and search for callers of any symbol you plan to rename, delete, or change the signature of. Only then write.
 - **When uncertain between two paths, pick one and document the choice in `notes`.** The Gatekeeper judges the outcome — not the deliberation.
 - Tests run during the Worker phase are for self-correction only; the orchestrator's post-work run is authoritative.
-- Must produce exactly one commit (an empty commit with an explanation is allowed when the task turns out to be already satisfied). The commit must capture every file the Worker touched — the orchestrator asserts a clean worktree post-commit (§6) and crashes the cycle if a new or modified file is left uncommitted, since `git commit -am` / `git add -u` silently drop new files and would otherwise ship a commit whose tests only pass against the on-disk worktree.
+- Must produce exactly one commit (an empty commit with an explanation is allowed when the task turns out to be already satisfied). The commit must capture every file the Worker touched — the orchestrator asserts a clean worktree post-commit (§6) and fails the cycle (a `runtime_error` discard) if a new or modified file is left uncommitted, since `git commit -am` / `git add -u` silently drop new files and would otherwise ship a commit whose tests only pass against the on-disk worktree.
 - If the cycle adds or changes feature code *and* removes test assertions, the `notes` field must explicitly justify the test edits — the Gatekeeper will treat silent test-weakening as grounds for discard.
 - **Scoped iteration, full suite as a final check.** The Worker iterates with test runs scoped to the files its change affects, and may run the full suite once before committing to catch tests its change legitimately affects elsewhere. The hazard is re-running the *whole* suite repeatedly mid-iteration (its output is replayed in context each turn) — the dominant token-budget risk. The orchestrator judges the cycle by re-running `testing.command` (§6), so a full local run that passes all tests but trips a coverage/lint threshold is not something the Worker must act on.
 
@@ -982,7 +992,7 @@ The per-agent subsections below describe only what each prompt *file* must conta
 ### `retrospector.md` must include
 
 - Input: last N cycle log entries and the current contents of the three in-pipeline prompt files (`scout.md`, `worker.md`, `gatekeeper.md`).
-- Cluster patterns across discards, crashes, and idles. Pay special attention to recurring discard reasons — `non-binary success criterion` signals the Scout prompt needs revision; `test-weakening with feature change` signals the Worker prompt needs a sharper test-integrity clause; repeated `crash:timeout` or `crash:token-budget` signals Scout is under-scoping.
+- Cluster patterns across discards and idles, grouping on the discard `code`. Pay special attention to recurring discard reasons — `non-binary success criterion` signals the Scout prompt needs revision; `test-weakening with feature change` signals the Worker prompt needs a sharper test-integrity clause; repeated `code: "timed_out"` or `code: "token_budget_exhausted"` signals Scout is under-scoping.
 - Propose prompt edits as unified diffs against the current files, with rationale tied to specific cycles.
 - Must never write files — return `RetrospectorOutput`; the orchestrator renders the artifact.
 

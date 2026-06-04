@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { renderHistory } from "../../../src/cli/render-history.js";
-import type { CrashEntry, CycleEntry } from "../../../src/schema/log-entry.js";
+import type { CycleEntry, CyclePhase } from "../../../src/schema/log-entry.js";
 
 const emptyDiff = {
   codeFilesChanged: [],
@@ -62,6 +62,7 @@ function discard(args: {
   duration_s?: number;
   tokens?: number;
   task: string;
+  code?: "rejected" | "regression";
   reason?: string;
   baselineCov?: number;
   postWorkCov?: number;
@@ -70,10 +71,12 @@ function discard(args: {
     cycle: args.cycle,
     timestamp: ts(args.cycle),
     status: "discard",
+    code: args.code ?? "rejected",
     duration_s: args.duration_s ?? 60,
     tokens: tokens(args.tokens ?? 1000),
     task: args.task,
     reason: args.reason ?? "rejected",
+    phase: "gatekeeper",
     diffStats: emptyDiff,
     learnings: "",
     tests: {
@@ -83,11 +86,12 @@ function discard(args: {
   };
 }
 
-function crash(args: {
+/** A failure-origin discard (formerly a crash): no diff, typed failure `code`. */
+function failure(args: {
   cycle: number;
   duration_s?: number;
   tokens?: number;
-  phase: CrashEntry["phase"];
+  phase: CyclePhase;
   error: string;
   task?: string | null;
   baselineCov?: number;
@@ -95,13 +99,13 @@ function crash(args: {
   return {
     cycle: args.cycle,
     timestamp: ts(args.cycle),
-    status: "crash",
+    status: "discard",
+    code: "runtime_error",
     duration_s: args.duration_s ?? 60,
     tokens: tokens(args.tokens ?? 1000),
     task: args.task ?? null,
+    reason: args.error,
     phase: args.phase,
-    crashReason: "runtime_error",
-    error: args.error,
     learnings: "",
     tests: args.baselineCov !== undefined ? { baseline: snap(args.baselineCov) } : undefined,
   };
@@ -178,9 +182,9 @@ describe("renderHistory — table rows", () => {
     expect(out).toContain("—");
   });
 
-  test("crash before baseline shows `—` for coverage and parenthesized error in task", () => {
+  test("failure-origin discard shows `—` for coverage and parenthesized failure detail in task", () => {
     const entries = [
-      crash({
+      failure({
         cycle: 43,
         duration_s: 62,
         tokens: 5_000,
@@ -189,14 +193,24 @@ describe("renderHistory — table rows", () => {
       }),
     ];
     const out = renderHistory(entries, {});
-    expect(out).toContain("crash");
+    expect(out).toContain("discard");
     expect(out).toContain("1m 02s");
     expect(out).toContain("5k");
-    // Typed crashReason renders alongside the free-form error so dashboards
-    // can cluster on the stable taxonomy without parsing prose.
+    // The typed failure `code` renders alongside the free-form reason so
+    // dashboards can cluster on the stable taxonomy without parsing prose.
     expect(out).toMatch(/\(worker phase: runtime_error — writeFile rejected path\)/);
-    // The Coverage column should show `—` for crash without baseline.
-    expect(out).toMatch(/crash[^\n]*—/);
+    // The Coverage column should show `—` for a failure without a baseline.
+    expect(out).toMatch(/discard[^\n]*—/);
+  });
+
+  test("failure-origin discard renders the failure detail even when it carries a task", () => {
+    // e.g. schema_invalid on the gatekeeper — the Scout produced a task, but the
+    // failure `code`/`phase` is the useful signal, so it still renders.
+    const entries = [
+      failure({ cycle: 9, phase: "gatekeeper", error: "malformed output", task: "Refactor X" }),
+    ];
+    const out = renderHistory(entries, {});
+    expect(out).toMatch(/\(gatekeeper phase: runtime_error — malformed output\)/);
   });
 
   test("discard row shows before→after coverage and Scout's task", () => {
@@ -252,7 +266,6 @@ describe("renderHistory — summary footer", () => {
     expect(out).toContain("4 cycles shown");
     expect(out).toContain("keeps 2");
     expect(out).toContain("discards 1");
-    expect(out).toContain("crashes 0");
     expect(out).toContain("idles 1");
     expect(out).toContain("keep rate 50%");
     // cumulative tokens 4500 -> "4k" or "4.5k". Allow either spelling.
@@ -260,10 +273,21 @@ describe("renderHistory — summary footer", () => {
     expect(out).toContain("coverage trend 60 → 70 (+10)");
   });
 
-  test("coverage trend skips leading entries with no baseline", () => {
-    // First entry crashes before baseline; trend should anchor on cycle 2's baseline.
+  test("failure-origin discards count toward the discard total", () => {
     const entries: CycleEntry[] = [
-      crash({ cycle: 1, phase: "baseline", error: "exec failed" }), // no tests at all
+      keep({ cycle: 1, task: "t1", baselineCov: 60, postWorkCov: 65 }),
+      discard({ cycle: 2, task: "t2" }),
+      failure({ cycle: 3, phase: "worker", error: "boom" }),
+    ];
+    const out = renderHistory(entries, {});
+    expect(out).toContain("keeps 1");
+    expect(out).toContain("discards 2");
+  });
+
+  test("coverage trend skips leading entries with no baseline", () => {
+    // First entry fails before baseline; trend should anchor on cycle 2's baseline.
+    const entries: CycleEntry[] = [
+      failure({ cycle: 1, phase: "baseline", error: "exec failed" }), // no tests at all
       keep({ cycle: 2, task: "t", baselineCov: 60, postWorkCov: 70 }),
     ];
     const out = renderHistory(entries, {});

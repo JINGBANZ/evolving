@@ -1,6 +1,6 @@
 # 014. Typed `crashReason` taxonomy alongside human `error` and `learnings`
 
-**Status:** accepted
+**Status:** accepted (amended by [032](./032-merge-crash-into-discard.md) — the taxonomy now lives on `DiscardEntry` as `code`, after `crash` was merged into `discard`)
 
 ## Context
 

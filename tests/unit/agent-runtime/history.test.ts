@@ -41,25 +41,28 @@ function discard(cycle: number, task: string, reason: string, learnings: string)
   return {
     ...baseFields,
     status: "discard",
+    code: "rejected",
     cycle,
     timestamp: ts(cycle),
     task,
     reason,
+    phase: "gatekeeper",
     diffStats: emptyDiff,
     learnings,
   };
 }
 
-function crash(cycle: number, error: string, learnings: string): CycleEntry {
+/** A failure-origin discard (formerly a crash). */
+function failure(cycle: number, error: string, learnings: string): CycleEntry {
   return {
     ...baseFields,
-    status: "crash",
+    status: "discard",
+    code: "runtime_error",
     cycle,
     timestamp: ts(cycle),
     task: null,
+    reason: error,
     phase: "worker",
-    crashReason: "runtime_error",
-    error,
     learnings,
   };
 }
@@ -109,13 +112,14 @@ describe("summarizeHistory", () => {
     const entries: CycleEntry[] = [
       keep(1, "K1", "x"),
       discard(2, "D1", "r", "x"),
-      crash(3, "boom", "x"),
+      failure(3, "boom", "x"),
       idle(4, "x"),
       // recent block (forces the above into older):
       ...Array.from({ length: 5 }, (_, i) => keep(10 + i, `R${i}`, "x")),
     ];
     const out = summarizeHistory(entries, { recentCount: 5 });
-    expect(out).toContain("keep=1 · discard=1 · crash=1 · idle=1");
+    // The failure-origin discard folds into the discard count (no crash bucket).
+    expect(out).toContain("keep=1 · discard=2 · idle=1");
   });
 
   test("flags tasks discarded twice in the older summary", () => {
@@ -179,17 +183,17 @@ describe("summarizeHistory", () => {
     expect(out).toContain("Task X — test regression");
   });
 
-  test("renders a crash entry's phase + error in the recent block", () => {
+  test("renders a failure-origin discard's phase + reason in the recent block", () => {
     const entries: CycleEntry[] = [
       {
         ...baseFields,
-        status: "crash",
+        status: "discard",
+        code: "schema_invalid",
         cycle: 1,
         timestamp: ts(1),
         task: null,
         phase: "scout",
-        crashReason: "schema_invalid",
-        error: "schema mismatch",
+        reason: "schema mismatch",
         learnings: "next time validate input",
       },
     ];

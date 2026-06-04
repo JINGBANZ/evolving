@@ -6,7 +6,7 @@
  * the returned string.
  */
 
-import type { CycleEntry, ViolationSummary } from "../schema/log-entry.js";
+import { type CycleEntry, isCycleCompleted, type ViolationSummary } from "../schema/log-entry.js";
 
 export interface RenderHistoryOptions {
   /** Show every cycle. Overrides the default 50-cycle window. */
@@ -125,11 +125,17 @@ function renderCoverage(e: CycleEntry): string {
   const postWork = e.tests?.postWork?.coverage;
   switch (e.status) {
     case "keep":
-    case "discard":
       if (baseline === undefined || postWork === undefined) return "—";
       return `${fmtCov(baseline)} → ${fmtCov(postWork)}`;
+    case "discard":
+      // A Gatekeeper-path discard has both samples (before→after); a
+      // failure-origin discard may have only the baseline (or neither),
+      // so fall back to baseline-only rather than dropping to `—`.
+      if (baseline !== undefined && postWork !== undefined) {
+        return `${fmtCov(baseline)} → ${fmtCov(postWork)}`;
+      }
+      return baseline === undefined ? "—" : fmtCov(baseline);
     case "idle":
-    case "crash":
       return baseline === undefined ? "—" : fmtCov(baseline);
     default: {
       const _exhaustive: never = e;
@@ -145,12 +151,17 @@ function fmtCov(n: number): string {
 function renderTask(e: CycleEntry): string {
   switch (e.status) {
     case "keep":
-    case "discard":
       return e.task;
+    case "discard":
+      // A cycle that broke before a verdict surfaces the phase/code/reason —
+      // the useful signal — even when the Scout had produced a task. A null
+      // task forces the same label. A completed cycle (Gatekeeper verdict)
+      // renders the Scout's task.
+      return !isCycleCompleted(e.code) || e.task === null
+        ? `(${e.phase} phase: ${e.code} — ${e.reason})`
+        : e.task;
     case "idle":
       return "—";
-    case "crash":
-      return `(${e.phase} phase: ${e.crashReason} — ${e.error})`;
     default: {
       const _exhaustive: never = e;
       return _exhaustive;
@@ -159,7 +170,7 @@ function renderTask(e: CycleEntry): string {
 }
 
 function renderFooter(entries: CycleEntry[]): string {
-  const counts = { keep: 0, discard: 0, crash: 0, idle: 0 };
+  const counts = { keep: 0, discard: 0, idle: 0 };
   let totalDuration = 0;
   let cumulativeTokens = 0;
   for (const e of entries) {
@@ -175,8 +186,7 @@ function renderFooter(entries: CycleEntry[]): string {
 
   const line1 =
     `${entries.length} cycles shown · ` +
-    `keeps ${counts.keep} · discards ${counts.discard} · ` +
-    `crashes ${counts.crash} · idles ${counts.idle}`;
+    `keeps ${counts.keep} · discards ${counts.discard} · idles ${counts.idle}`;
   const line2 =
     `keep rate ${keepRatePct}% · ` +
     `avg duration ${avgDuration} · ` +

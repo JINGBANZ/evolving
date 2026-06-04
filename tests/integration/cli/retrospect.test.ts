@@ -53,10 +53,12 @@ function discardEntry(cycle: number, reason: string): CycleEntry {
     cycle,
     timestamp: new Date(2026, 0, cycle).toISOString(),
     status: "discard",
+    code: "rejected",
     duration_s: 60,
     tokens: { scout: 100, worker: 800, gatekeeper: 100 },
     task: `task ${cycle}`,
     reason,
+    phase: "gatekeeper",
     diffStats: emptyDiff,
     learnings: "n/a",
   };

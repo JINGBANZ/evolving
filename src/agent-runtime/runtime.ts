@@ -81,7 +81,7 @@ export interface RuntimeFromConfigOverrides {
  * Note: for `backend: "ai-sdk"`, construction resolves the model id to a
  * provider package (failing fast on an unknown prefix) but does not validate
  * the provider's API key (e.g. `DEEPSEEK_API_KEY`). A missing key surfaces
- * as a `cycle 1: crash` with the auth error in the log — caught by the
+ * as a `cycle 1: discard` with the auth error in the log — caught by the
  * adapter's try/catch around `generateText`.
  */
 export function runtimeFromConfig(
