@@ -36,7 +36,7 @@ Every commit subject MUST follow [Conventional Commits](https://www.conventional
 
 This is not cosmetic. Releases are automated with release-please ([ADR 031](./wiki/decisions/031-release-please-automation.md)), which **parses commit subjects** to compute the next version and generate `CHANGELOG.md`. Consequences you must respect:
 
-- `feat:` and `fix:` are the only types that trigger a release (both bump the patch digit while the project is pre-1.0). `refactor`/`docs`/`chore`/`test`/etc. appear in the changelog but never cut a release on their own.
+- `feat:` and `fix:` are the only types that trigger a release (both bump the patch digit while the project is pre-1.0). `refactor`/`docs`/`chore`/`test`/etc. are hidden by release-please's defaults — they neither bump the version nor appear in the changelog (so a Release PR won't visibly update until a `feat:`/`fix:` lands), though the commits still ride along in whatever release ships.
 - A **breaking change** must be marked with `!` after the type (`feat!:`) or a `BREAKING CHANGE:` footer — that's what bumps the minor digit pre-1.0. Never ship a breaking change under a plain `feat:`.
 - A subject that doesn't parse as a Conventional Commit is **silently dropped** from the changelog and the version calculation. A malformed release-relevant commit is therefore worse than a verbose one.
 
