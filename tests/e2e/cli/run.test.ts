@@ -65,7 +65,7 @@ async function withInitedRepo(
         randomRunId: () => runId,
         prompts: {
           goal: () => Promise.resolve("test goal"),
-          backend: () => Promise.resolve("claude-cli"),
+          backend: () => Promise.resolve("claude-code"),
           text: () => Promise.resolve(""),
           select: () => Promise.resolve(""),
         },

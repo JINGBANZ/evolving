@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import {
   type AgentRunOptions,
-  type ClaudeCliSpawnFn,
-  createClaudeCliRuntime,
+  type ClaudeCodeSpawnFn,
+  createClaudeCodeRuntime,
 } from "../../../src/agent-runtime/runtime.js";
 
 // Minimal fake of the slice of ChildProcess the adapter uses: stdout, stderr,
@@ -96,10 +96,10 @@ const baseOpts = (overrides: Partial<AgentRunOptions> = {}): AgentRunOptions => 
   ...overrides,
 });
 
-describe("createClaudeCliRuntime — argv assembly", () => {
+describe("createClaudeCodeRuntime — argv assembly", () => {
   test("passes -p, stream-json formats, role-derived settings, and system prompt", async () => {
     let captured: { command: string; args: readonly string[]; cwd: string } | null = null;
-    const spawnFn: ClaudeCliSpawnFn = (command, args, options) => {
+    const spawnFn: ClaudeCodeSpawnFn = (command, args, options) => {
       captured = { command, args, cwd: options.cwd };
       const child = makeFakeChild();
       queueMicrotask(() => {
@@ -107,10 +107,10 @@ describe("createClaudeCliRuntime — argv assembly", () => {
         child.stdout.emit("data", resultLine("answer"));
         child.emitClose(0);
       });
-      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+      return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
     };
 
-    const runtime = createClaudeCliRuntime({
+    const runtime = createClaudeCodeRuntime({
       spawnFn,
       allowedDomains: ["api.anthropic.com"],
     });
@@ -144,7 +144,7 @@ describe("createClaudeCliRuntime — argv assembly", () => {
   test("scout/gatekeeper roles produce read-only settings (allowWrite: [], deny Edit/Write/Bash)", async () => {
     for (const role of ["scout", "gatekeeper"] as const) {
       let captured: readonly string[] = [];
-      const spawnFn: ClaudeCliSpawnFn = (_cmd, args) => {
+      const spawnFn: ClaudeCodeSpawnFn = (_cmd, args) => {
         captured = args;
         const child = makeFakeChild();
         queueMicrotask(() => {
@@ -152,9 +152,9 @@ describe("createClaudeCliRuntime — argv assembly", () => {
           child.stdout.emit("data", resultLine("ok"));
           child.emitClose(0);
         });
-        return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+        return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
       };
-      const runtime = createClaudeCliRuntime({
+      const runtime = createClaudeCodeRuntime({
         spawnFn,
         allowedDomains: ["api.anthropic.com"],
       });
@@ -174,7 +174,7 @@ describe("createClaudeCliRuntime — argv assembly", () => {
 
   test("worker role allows Edit/Write/Bash in permissions.allow", async () => {
     let captured: readonly string[] = [];
-    const spawnFn: ClaudeCliSpawnFn = (_cmd, args) => {
+    const spawnFn: ClaudeCodeSpawnFn = (_cmd, args) => {
       captured = args;
       const child = makeFakeChild();
       queueMicrotask(() => {
@@ -182,9 +182,9 @@ describe("createClaudeCliRuntime — argv assembly", () => {
         child.stdout.emit("data", resultLine("ok"));
         child.emitClose(0);
       });
-      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+      return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
     };
-    const runtime = createClaudeCliRuntime({
+    const runtime = createClaudeCodeRuntime({
       spawnFn,
       allowedDomains: ["api.anthropic.com"],
     });
@@ -200,7 +200,7 @@ describe("createClaudeCliRuntime — argv assembly", () => {
 
   test("writes the user input as a stream-json user message on stdin", async () => {
     let stdinWrites: string[] = [];
-    const spawnFn: ClaudeCliSpawnFn = () => {
+    const spawnFn: ClaudeCodeSpawnFn = () => {
       const child = makeFakeChild();
       stdinWrites = child.stdin.written;
       queueMicrotask(() => {
@@ -208,9 +208,9 @@ describe("createClaudeCliRuntime — argv assembly", () => {
         child.stdout.emit("data", resultLine("ok"));
         child.emitClose(0);
       });
-      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+      return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
     };
-    const runtime = createClaudeCliRuntime({
+    const runtime = createClaudeCodeRuntime({
       spawnFn,
       allowedDomains: ["api.anthropic.com"],
     });
@@ -228,7 +228,7 @@ describe("createClaudeCliRuntime — argv assembly", () => {
 
   test("honors a custom binary path", async () => {
     let capturedCmd = "";
-    const spawnFn: ClaudeCliSpawnFn = (cmd) => {
+    const spawnFn: ClaudeCodeSpawnFn = (cmd) => {
       capturedCmd = cmd;
       const child = makeFakeChild();
       queueMicrotask(() => {
@@ -236,9 +236,9 @@ describe("createClaudeCliRuntime — argv assembly", () => {
         child.stdout.emit("data", resultLine("ok"));
         child.emitClose(0);
       });
-      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+      return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
     };
-    const runtime = createClaudeCliRuntime({
+    const runtime = createClaudeCodeRuntime({
       spawnFn,
       binary: "/usr/local/bin/claude",
       allowedDomains: ["api.anthropic.com"],
@@ -248,12 +248,12 @@ describe("createClaudeCliRuntime — argv assembly", () => {
   });
 
   test("throws when role is missing — production callers must always set it", async () => {
-    const spawnFn: ClaudeCliSpawnFn = () => {
+    const spawnFn: ClaudeCodeSpawnFn = () => {
       const child = makeFakeChild();
       queueMicrotask(() => child.emitClose(0));
-      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+      return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
     };
-    const runtime = createClaudeCliRuntime({
+    const runtime = createClaudeCodeRuntime({
       spawnFn,
       allowedDomains: ["api.anthropic.com"],
     });
@@ -263,9 +263,9 @@ describe("createClaudeCliRuntime — argv assembly", () => {
   });
 });
 
-describe("createClaudeCliRuntime — output extraction", () => {
+describe("createClaudeCodeRuntime — output extraction", () => {
   test("ok status returns the result string + summed token usage (cache-aware)", async () => {
-    const spawnFn: ClaudeCliSpawnFn = () => {
+    const spawnFn: ClaudeCodeSpawnFn = () => {
       const child = makeFakeChild();
       queueMicrotask(() => {
         child.stdout.emit("data", systemInitLine());
@@ -275,9 +275,9 @@ describe("createClaudeCliRuntime — output extraction", () => {
         );
         child.emitClose(0);
       });
-      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+      return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
     };
-    const runtime = createClaudeCliRuntime({
+    const runtime = createClaudeCodeRuntime({
       spawnFn,
       allowedDomains: ["api.anthropic.com"],
     });
@@ -290,7 +290,7 @@ describe("createClaudeCliRuntime — output extraction", () => {
   });
 
   test("error result subtype maps to status: error with diagnostic output", async () => {
-    const spawnFn: ClaudeCliSpawnFn = () => {
+    const spawnFn: ClaudeCodeSpawnFn = () => {
       const child = makeFakeChild();
       queueMicrotask(() => {
         child.stdout.emit("data", systemInitLine());
@@ -298,9 +298,9 @@ describe("createClaudeCliRuntime — output extraction", () => {
         child.stderr.emit("data", "tail of stderr line\n");
         child.emitClose(1);
       });
-      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+      return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
     };
-    const runtime = createClaudeCliRuntime({
+    const runtime = createClaudeCodeRuntime({
       spawnFn,
       allowedDomains: ["api.anthropic.com"],
     });
@@ -313,15 +313,15 @@ describe("createClaudeCliRuntime — output extraction", () => {
   });
 
   test("missing result message maps to status: error with empty output", async () => {
-    const spawnFn: ClaudeCliSpawnFn = () => {
+    const spawnFn: ClaudeCodeSpawnFn = () => {
       const child = makeFakeChild();
       queueMicrotask(() => {
         child.stdout.emit("data", systemInitLine());
         child.emitClose(0);
       });
-      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+      return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
     };
-    const runtime = createClaudeCliRuntime({
+    const runtime = createClaudeCodeRuntime({
       spawnFn,
       allowedDomains: ["api.anthropic.com"],
     });
@@ -334,7 +334,7 @@ describe("createClaudeCliRuntime — output extraction", () => {
   });
 
   test("sandbox-violation events are surfaced in the error diagnostic", async () => {
-    const spawnFn: ClaudeCliSpawnFn = () => {
+    const spawnFn: ClaudeCodeSpawnFn = () => {
       const child = makeFakeChild();
       queueMicrotask(() => {
         child.stdout.emit("data", systemInitLine());
@@ -349,9 +349,9 @@ describe("createClaudeCliRuntime — output extraction", () => {
         );
         child.emitClose(2);
       });
-      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+      return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
     };
-    const runtime = createClaudeCliRuntime({
+    const runtime = createClaudeCodeRuntime({
       spawnFn,
       allowedDomains: ["api.anthropic.com"],
     });
@@ -361,7 +361,7 @@ describe("createClaudeCliRuntime — output extraction", () => {
   });
 
   test("residue line without trailing newline is parsed on close", async () => {
-    const spawnFn: ClaudeCliSpawnFn = () => {
+    const spawnFn: ClaudeCodeSpawnFn = () => {
       const child = makeFakeChild();
       queueMicrotask(() => {
         child.stdout.emit("data", systemInitLine());
@@ -377,9 +377,9 @@ describe("createClaudeCliRuntime — output extraction", () => {
         );
         child.emitClose(0);
       });
-      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+      return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
     };
-    const runtime = createClaudeCliRuntime({
+    const runtime = createClaudeCodeRuntime({
       spawnFn,
       allowedDomains: ["api.anthropic.com"],
     });
@@ -389,7 +389,7 @@ describe("createClaudeCliRuntime — output extraction", () => {
   });
 
   test("malformed lines on stdout are tolerated", async () => {
-    const spawnFn: ClaudeCliSpawnFn = () => {
+    const spawnFn: ClaudeCodeSpawnFn = () => {
       const child = makeFakeChild();
       queueMicrotask(() => {
         child.stdout.emit("data", "not json at all\n");
@@ -397,9 +397,9 @@ describe("createClaudeCliRuntime — output extraction", () => {
         child.stdout.emit("data", resultLine("survived garbage"));
         child.emitClose(0);
       });
-      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+      return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
     };
-    const runtime = createClaudeCliRuntime({
+    const runtime = createClaudeCodeRuntime({
       spawnFn,
       allowedDomains: ["api.anthropic.com"],
     });
@@ -409,12 +409,12 @@ describe("createClaudeCliRuntime — output extraction", () => {
   });
 
   test("emit('error') on the child surfaces as status: error", async () => {
-    const spawnFn: ClaudeCliSpawnFn = () => {
+    const spawnFn: ClaudeCodeSpawnFn = () => {
       const child = makeFakeChild();
       queueMicrotask(() => child.emitError(new Error("ENOENT: claude not on PATH")));
-      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+      return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
     };
-    const runtime = createClaudeCliRuntime({
+    const runtime = createClaudeCodeRuntime({
       spawnFn,
       allowedDomains: ["api.anthropic.com"],
     });
@@ -423,10 +423,10 @@ describe("createClaudeCliRuntime — output extraction", () => {
   });
 
   test("a synchronous spawn() throw maps to status: error", async () => {
-    const spawnFn: ClaudeCliSpawnFn = () => {
+    const spawnFn: ClaudeCodeSpawnFn = () => {
       throw new Error("spawn ENOENT: claude");
     };
-    const runtime = createClaudeCliRuntime({
+    const runtime = createClaudeCodeRuntime({
       spawnFn,
       allowedDomains: ["api.anthropic.com"],
     });
@@ -436,9 +436,9 @@ describe("createClaudeCliRuntime — output extraction", () => {
   });
 });
 
-describe("createClaudeCliRuntime — timeout", () => {
+describe("createClaudeCodeRuntime — timeout", () => {
   test("trips the AbortController and maps to status: timeout", async () => {
-    const spawnFn: ClaudeCliSpawnFn = (_cmd, _args, options) => {
+    const spawnFn: ClaudeCodeSpawnFn = (_cmd, _args, options) => {
       const child = makeFakeChild();
       // Forward the abort to the child's close so the adapter's lifecycle wait
       // resolves once the timer fires.
@@ -446,9 +446,9 @@ describe("createClaudeCliRuntime — timeout", () => {
         child.emitClose(null);
       });
       // Never emits its own close — the timeout is what ends the run.
-      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+      return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
     };
-    const runtime = createClaudeCliRuntime({
+    const runtime = createClaudeCodeRuntime({
       spawnFn,
       allowedDomains: ["api.anthropic.com"],
     });
@@ -458,16 +458,16 @@ describe("createClaudeCliRuntime — timeout", () => {
   });
 
   test("a timer firing after a successful close does not clobber the result", async () => {
-    const spawnFn: ClaudeCliSpawnFn = () => {
+    const spawnFn: ClaudeCodeSpawnFn = () => {
       const child = makeFakeChild();
       queueMicrotask(() => {
         child.stdout.emit("data", systemInitLine());
         child.stdout.emit("data", resultLine("ok"));
         child.emitClose(0);
       });
-      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+      return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
     };
-    const runtime = createClaudeCliRuntime({
+    const runtime = createClaudeCodeRuntime({
       spawnFn,
       allowedDomains: ["api.anthropic.com"],
     });
@@ -477,10 +477,10 @@ describe("createClaudeCliRuntime — timeout", () => {
   });
 });
 
-describe("createClaudeCliRuntime — external abort", () => {
+describe("createClaudeCodeRuntime — external abort", () => {
   test("aborting the caller-supplied signal mid-flight maps to status: aborted", async () => {
     let observedSignal: AbortSignal | undefined;
-    const spawnFn: ClaudeCliSpawnFn = (_cmd, _args, options) => {
+    const spawnFn: ClaudeCodeSpawnFn = (_cmd, _args, options) => {
       observedSignal = options.signal;
       const child = makeFakeChild();
       // Adapter's internal abortController is what `options.signal` points
@@ -492,9 +492,9 @@ describe("createClaudeCliRuntime — external abort", () => {
       queueMicrotask(() => {
         child.stdout.emit("data", systemInitLine());
       });
-      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+      return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
     };
-    const runtime = createClaudeCliRuntime({
+    const runtime = createClaudeCodeRuntime({
       spawnFn,
       allowedDomains: ["api.anthropic.com"],
     });
@@ -511,13 +511,13 @@ describe("createClaudeCliRuntime — external abort", () => {
 
   test("entry with an already-aborted signal short-circuits without spawning", async () => {
     let spawnCalled = false;
-    const spawnFn: ClaudeCliSpawnFn = () => {
+    const spawnFn: ClaudeCodeSpawnFn = () => {
       spawnCalled = true;
       const child = makeFakeChild();
       queueMicrotask(() => child.emitClose(0));
-      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+      return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
     };
-    const runtime = createClaudeCliRuntime({
+    const runtime = createClaudeCodeRuntime({
       spawnFn,
       allowedDomains: ["api.anthropic.com"],
     });
@@ -541,13 +541,13 @@ describe("createClaudeCliRuntime — external abort", () => {
     // signal's own `addEventListener` override — guaranteed to fire after
     // registration but before the recheck reads `signal.aborted`.
     let spawnCalled = false;
-    const spawnFn: ClaudeCliSpawnFn = () => {
+    const spawnFn: ClaudeCodeSpawnFn = () => {
       spawnCalled = true;
       const child = makeFakeChild();
       queueMicrotask(() => child.emitClose(0));
-      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+      return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
     };
-    const runtime = createClaudeCliRuntime({
+    const runtime = createClaudeCodeRuntime({
       spawnFn,
       allowedDomains: ["api.anthropic.com"],
     });
@@ -573,9 +573,9 @@ describe("createClaudeCliRuntime — external abort", () => {
   });
 });
 
-describe("createClaudeCliRuntime — stall detection", () => {
+describe("createClaudeCodeRuntime — stall detection", () => {
   test("event-stream inactivity past stallTimeoutMs maps to status: stalled", async () => {
-    const spawnFn: ClaudeCliSpawnFn = (_cmd, _args, options) => {
+    const spawnFn: ClaudeCodeSpawnFn = (_cmd, _args, options) => {
       const child = makeFakeChild();
       // One system-init event then idle. The stall checker should fire.
       queueMicrotask(() => {
@@ -584,10 +584,10 @@ describe("createClaudeCliRuntime — stall detection", () => {
       options.signal?.addEventListener("abort", () => {
         child.emitClose(null);
       });
-      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+      return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
     };
     // stallTimeoutMs=40 < timeoutMs=2000 — the stall checker fires first.
-    const runtime = createClaudeCliRuntime({
+    const runtime = createClaudeCodeRuntime({
       spawnFn,
       allowedDomains: ["api.anthropic.com"],
       stallTimeoutMs: 40,
@@ -603,7 +603,7 @@ describe("createClaudeCliRuntime — stall detection", () => {
   });
 
   test("a stream that keeps emitting events does not trip the stall checker", async () => {
-    const spawnFn: ClaudeCliSpawnFn = () => {
+    const spawnFn: ClaudeCodeSpawnFn = () => {
       const child = makeFakeChild();
       // Six heartbeat init events at 15ms intervals (~90ms total) under a
       // 50ms stall threshold, then a result. No gap exceeds the threshold.
@@ -615,9 +615,9 @@ describe("createClaudeCliRuntime — stall detection", () => {
         child.stdout.emit("data", resultLine("answer"));
         child.emitClose(0);
       })();
-      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+      return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
     };
-    const runtime = createClaudeCliRuntime({
+    const runtime = createClaudeCodeRuntime({
       spawnFn,
       allowedDomains: ["api.anthropic.com"],
       stallTimeoutMs: 50,
@@ -633,7 +633,7 @@ describe("createClaudeCliRuntime — stall detection", () => {
     // The adapter must still treat those lines as proof of life — otherwise an
     // agent in a pure tool-use loop trips the inactivity timer despite stdout
     // being active. Six tool_use heartbeats under a 50ms threshold then a result.
-    const spawnFn: ClaudeCliSpawnFn = () => {
+    const spawnFn: ClaudeCodeSpawnFn = () => {
       const child = makeFakeChild();
       (async () => {
         for (let i = 0; i < 6; i++) {
@@ -653,9 +653,9 @@ describe("createClaudeCliRuntime — stall detection", () => {
         child.stdout.emit("data", resultLine("answer"));
         child.emitClose(0);
       })();
-      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+      return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
     };
-    const runtime = createClaudeCliRuntime({
+    const runtime = createClaudeCodeRuntime({
       spawnFn,
       allowedDomains: ["api.anthropic.com"],
       stallTimeoutMs: 50,
@@ -666,9 +666,9 @@ describe("createClaudeCliRuntime — stall detection", () => {
   });
 });
 
-describe("createClaudeCliRuntime — activity streaming", () => {
+describe("createClaudeCodeRuntime — activity streaming", () => {
   test("emits assistant-text and tool-use events through onActivity", async () => {
-    const spawnFn: ClaudeCliSpawnFn = () => {
+    const spawnFn: ClaudeCodeSpawnFn = () => {
       const child = makeFakeChild();
       queueMicrotask(() => {
         child.stdout.emit("data", systemInitLine());
@@ -692,9 +692,9 @@ describe("createClaudeCliRuntime — activity streaming", () => {
         child.stdout.emit("data", resultLine("done"));
         child.emitClose(0);
       });
-      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+      return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
     };
-    const runtime = createClaudeCliRuntime({
+    const runtime = createClaudeCodeRuntime({
       spawnFn,
       allowedDomains: ["api.anthropic.com"],
     });
@@ -718,7 +718,7 @@ describe("createClaudeCliRuntime — activity streaming", () => {
   });
 
   test("system-init, system-violation, and result events stay off the activity channel", async () => {
-    const spawnFn: ClaudeCliSpawnFn = () => {
+    const spawnFn: ClaudeCodeSpawnFn = () => {
       const child = makeFakeChild();
       queueMicrotask(() => {
         child.stdout.emit("data", systemInitLine());
@@ -734,9 +734,9 @@ describe("createClaudeCliRuntime — activity streaming", () => {
         child.stdout.emit("data", resultLine("done"));
         child.emitClose(0);
       });
-      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+      return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
     };
-    const runtime = createClaudeCliRuntime({
+    const runtime = createClaudeCodeRuntime({
       spawnFn,
       allowedDomains: ["api.anthropic.com"],
     });
@@ -746,7 +746,7 @@ describe("createClaudeCliRuntime — activity streaming", () => {
   });
 
   test("absence of onActivity is a no-op (adapter does not crash)", async () => {
-    const spawnFn: ClaudeCliSpawnFn = () => {
+    const spawnFn: ClaudeCodeSpawnFn = () => {
       const child = makeFakeChild();
       queueMicrotask(() => {
         child.stdout.emit("data", systemInitLine());
@@ -762,9 +762,9 @@ describe("createClaudeCliRuntime — activity streaming", () => {
         child.stdout.emit("data", resultLine("done"));
         child.emitClose(0);
       });
-      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+      return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
     };
-    const runtime = createClaudeCliRuntime({
+    const runtime = createClaudeCodeRuntime({
       spawnFn,
       allowedDomains: ["api.anthropic.com"],
     });
@@ -773,10 +773,10 @@ describe("createClaudeCliRuntime — activity streaming", () => {
   });
 });
 
-describe("createClaudeCliRuntime — retrospector role + logPath", () => {
+describe("createClaudeCodeRuntime — retrospector role + logPath", () => {
   test("retrospector run threads logPath into sandbox.filesystem.allowRead", async () => {
     let captured: readonly string[] = [];
-    const spawnFn: ClaudeCliSpawnFn = (_cmd, args) => {
+    const spawnFn: ClaudeCodeSpawnFn = (_cmd, args) => {
       captured = args;
       const child = makeFakeChild();
       queueMicrotask(() => {
@@ -784,9 +784,9 @@ describe("createClaudeCliRuntime — retrospector role + logPath", () => {
         child.stdout.emit("data", resultLine("retro out"));
         child.emitClose(0);
       });
-      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+      return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
     };
-    const runtime = createClaudeCliRuntime({
+    const runtime = createClaudeCodeRuntime({
       spawnFn,
       allowedDomains: ["api.anthropic.com"],
     });
@@ -812,13 +812,13 @@ describe("createClaudeCliRuntime — retrospector role + logPath", () => {
 
   test("retrospector run with missing logPath maps to status: error (not unhandled rejection)", async () => {
     let spawnCalled = false;
-    const spawnFn: ClaudeCliSpawnFn = () => {
+    const spawnFn: ClaudeCodeSpawnFn = () => {
       spawnCalled = true;
       const child = makeFakeChild();
       queueMicrotask(() => child.emitClose(0));
-      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+      return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
     };
-    const runtime = createClaudeCliRuntime({
+    const runtime = createClaudeCodeRuntime({
       spawnFn,
       allowedDomains: ["api.anthropic.com"],
     });
@@ -831,11 +831,11 @@ describe("createClaudeCliRuntime — retrospector role + logPath", () => {
   });
 });
 
-describe("createClaudeCliRuntime — default spawn seam", () => {
+describe("createClaudeCodeRuntime — default spawn seam", () => {
   test("falls back to node:child_process spawn when no spawnFn is provided", async () => {
     // Point at a binary that won't exist. The default spawn function is what
     // we're exercising — the adapter maps the ENOENT error to status: error.
-    const runtime = createClaudeCliRuntime({
+    const runtime = createClaudeCodeRuntime({
       binary: "/nonexistent/claude-binary-for-test",
       allowedDomains: ["api.anthropic.com"],
     });

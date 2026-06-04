@@ -1,7 +1,7 @@
 /**
  * Parser for Claude Code CLI's `--output-format=stream-json` envelope.
  * Pure functions — no I/O, no side effects. The adapter
- * (`claude-cli.ts`) feeds raw stdout lines through `parseClaudeStreamLine`
+ * (`claude-code.ts`) feeds raw stdout lines through `parseClaudeStreamLine`
  * one at a time, then calls `extractFinalResult` on the accumulated
  * events to produce the adapter's final output. Both exports are pure
  * stream-shaping helpers.

@@ -72,7 +72,7 @@ When a decision is reversed, write a new ADR that supersedes the old one. Update
 - [016 — Random-suffixed worktree branches for parallel runs (supersedes 004)](./016-random-suffixed-runs.md)
 - [017 — `@anthropic-ai/sandbox-runtime` for OS process isolation](./017-asrt-process-sandbox.md)
 - [018 — Agent adapters bring their own tools; orchestrator scopes via invocation flags](./018-adapters-bring-their-own-tools.md)
-- [019 — claude-cli adapter relies on Claude Code's host tools and sandbox; drops the Agent SDK](./019-claude-code-sandbox-supersedes-runcommand.md)
+- [019 — claude-code adapter relies on Claude Code's host tools and sandbox; drops the Agent SDK](./019-claude-code-sandbox-supersedes-runcommand.md)
 - [020 — Sandbox `$HOME` and `$TMPDIR` live outside the worktree (per-run state dir)](./020-sandbox-home-tmp-outside-worktree.md)
 - [021 — Set `allowGitConfig: true` on the ASRT profile so test-suite `git init` works under sandbox](./021-allow-git-config-relax-asrt-default.md)
 - [022 — `TestResult.success` tolerates non-zero exit when no tests actually failed](./022-test-runner-success-tolerates-secondary-gates.md) (superseded by 030)

@@ -40,7 +40,7 @@ export interface CodexRuntimeOptions {
    * Codex model id (e.g. `"gpt-5-codex"`, `"gpt-5.4"`). Optional: when
    * omitted, the adapter doesn't pass `--model` and codex falls back to
    * whatever model it's configured to use by default — mirroring how the
-   * claude-cli backend defers model choice to the CLI.
+   * claude-code backend defers model choice to the CLI.
    */
   model?: string;
   /** Override the spawn function for tests. */
@@ -164,7 +164,7 @@ interface CollectedEvents {
  *     text, forwarded to `onActivity` so the CLI can stream "what is the
  *     agent doing" lines. Tool-style items fire on `started` (not
  *     `completed`) so the user sees work as it begins, matching the
- *     claude-cli adapter's `tool_use`-on-emit semantics.
+ *     claude-code adapter's `tool_use`-on-emit semantics.
  */
 function consumeJsonlLine(
   line: string,

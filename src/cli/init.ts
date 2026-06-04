@@ -179,7 +179,7 @@ const MODEL_PRESETS: SelectOption[] = [
  * remain in place — so a user who wants to drive a non-Anthropic, non-Codex
  * provider can still set `runtime.backend = "ai-sdk"` (with the matching
  * `model` and `<PROVIDER>_API_KEY`) by editing `.evolving/config.json` by
- * hand. The init flow simply doesn't lead them there: claude-cli and codex
+ * hand. The init flow simply doesn't lead them there: claude-code and codex
  * are the two paths we actively support.
  *
  * To re-surface ai-sdk, drop it from this list.
@@ -187,12 +187,12 @@ const MODEL_PRESETS: SelectOption[] = [
 const HIDDEN_AT_INIT: readonly BackendName[] = ["ai-sdk"];
 
 const BACKEND_INIT: BackendInitMap = {
-  "claude-cli": {
+  "claude-code": {
     label: "Claude Code (uses your Claude subscription; no API key required)",
     async promptRuntime() {
       return {
         runtime: {
-          backend: "claude-cli",
+          backend: "claude-code",
           timeoutMinutes: DEFAULT_TIMEOUT_MINUTES,
           timeBudget: { ...DEFAULT_TIME_BUDGET },
         },
@@ -721,7 +721,7 @@ export function defaultPrompts(
         // power users can opt in by editing `.evolving/config.json` directly
         // (`runtime.backend = "ai-sdk"` + `model = "<provider>/<model>"`),
         // but the canonical init paths surface only the two backends we
-        // actively support: claude-cli and codex.
+        // actively support: claude-code and codex.
         options: BACKEND_NAMES.filter((name) => !HIDDEN_AT_INIT.includes(name)).map((name) => ({
           value: name,
           label: BACKEND_INIT[name].label,

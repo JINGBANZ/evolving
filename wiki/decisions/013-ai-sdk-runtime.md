@@ -6,7 +6,7 @@
 
 ## Context
 
-The `claude-cli` backend ([ADR 006](./006-runtime-adapter.md)) is locked to Anthropic's subscription. To support OpenAI, Google, local models, and to let users pick a provider via config, Evolving needed a second `AgentRuntime` backend. The candidates fell into two shapes:
+The `claude-code` backend ([ADR 006](./006-runtime-adapter.md)) is locked to Anthropic's subscription. To support OpenAI, Google, local models, and to let users pick a provider via config, Evolving needed a second `AgentRuntime` backend. The candidates fell into two shapes:
 
 - **In-process tool-calling SDKs** — call a multi-provider SDK like `ai` (Vercel AI SDK), LangChain.js, or a per-provider SDK directly. The runtime's outer `AbortController` and the inner tool-calling loop both live in TS, in the same process as the orchestrator.
 - **Standalone coding agents driven as subagents** — spawn an open-source coding agent (Goose, Codex CLI, OpenCode, Crush, …) as a subprocess and talk to it over a protocol (ACP, JSON-RPC, JSONL events). The agent runs its own inner loop; Evolving wraps the lifecycle.
@@ -34,12 +34,12 @@ Evolving's existing `Tool<T>[]` palette adapts to AI SDK's `ToolSet` rather than
 - One AI SDK adapter unlocks Anthropic, OpenAI, Google, Bedrock, Vertex, Ollama, and ~10 more providers via AI Gateway model strings — Evolving's config gets one knob (`runtime.model`) for switching.
 - Evolving's outer Scout → Worker → Gatekeeper loop stays unchanged. The new backend implements the same `AgentRuntime` interface; `runtimeFromConfig` dispatches at the seam.
 - The same `Tool<T>` instances drive both backends. Tool changes land once and apply to both runtimes; tool-layer tests don't fork.
-- Per-call tool validation lives in TS (the `Tool.execute` body), exactly as it does for `claude-cli`. No second permission system to reason about.
+- Per-call tool validation lives in TS (the `Tool.execute` body), exactly as it does for `claude-code`. No second permission system to reason about.
 
 **Harder:**
 - A second SDK to track. Major releases break the surface (e.g. v4 → v5 renamed `parameters` → `inputSchema` and `maxSteps` → `stopWhen`); adopting v7 will need a similar audit. Pin the version in `package.json` and budget for a periodic upgrade.
 - AI SDK's defaults bite: `stopWhen` defaults to `stepCountIs(1)` (no tool loop) and `tools` is heavily overloaded so test seams need explicit shape wrangling. The runtime sets `stepCountIs(maxSteps)` explicitly and the maintenance invariant in [runtime.md §Backend: `ai-sdk`](../runtime.md#backend-ai-sdk) calls this out.
-- `result.finishReason` carries more states than `claude-cli`'s `subtype` does. The runtime maps any non-`stop` reason (`tool-calls`, `length`, `error`, …) to `status: "error"` with a diagnostic, which is correct for Evolving's "schema-parse, retry once, crash on second failure" pattern but discards a nuance: a `tool-calls` finish is the runtime's own step cap firing, not a model fault. A future improvement could distinguish them.
+- `result.finishReason` carries more states than `claude-code`'s `subtype` does. The runtime maps any non-`stop` reason (`tool-calls`, `length`, `error`, …) to `status: "error"` with a diagnostic, which is correct for Evolving's "schema-parse, retry once, crash on second failure" pattern but discards a nuance: a `tool-calls` finish is the runtime's own step cap firing, not a model fault. A future improvement could distinguish them.
 
 **What would invalidate this:**
 - If AI SDK abandons multi-provider support or pivots to a shape that no longer expresses Evolving's tool-calling needs (e.g. removes `stopWhen` overrides), Evolving migrates to direct provider SDKs and re-introduces an N-provider factory layer.

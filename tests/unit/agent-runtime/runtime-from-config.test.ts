@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import { type ClaudeCliSpawnFn, runtimeFromConfig } from "../../../src/agent-runtime/runtime.js";
+import { type ClaudeCodeSpawnFn, runtimeFromConfig } from "../../../src/agent-runtime/runtime.js";
 import type { Config } from "../../../src/schema/config.js";
 
 const baseConfig = {
@@ -17,11 +17,11 @@ const baseConfig = {
 // enough that a swap is caught by code review, and adding a spy seam would
 // balloon the API of a 6-line helper.
 describe("runtimeFromConfig", () => {
-  test("returns a Claude CLI runtime when backend is claude-cli", () => {
+  test("returns a Claude Code runtime when backend is claude-code", () => {
     const config: Config = {
       ...baseConfig,
       runtime: {
-        backend: "claude-cli",
+        backend: "claude-code",
         timeoutMinutes: 5,
         timeBudget: { scout: 1, worker: 3, gatekeeper: 1 },
       },
@@ -85,7 +85,7 @@ describe("runtimeFromConfig", () => {
   });
 });
 
-// Minimal fake child shape — enough for the claude-cli adapter to drive
+// Minimal fake child shape — enough for the claude-code adapter to drive
 // argv assembly + stream parsing to a successful close without a real
 // `claude` binary.
 function makeFakeChild() {
@@ -125,10 +125,10 @@ function resultLine(text: string): string {
   })}\n`;
 }
 
-describe("runtimeFromConfig — claude-cli allowedDomains threading", () => {
+describe("runtimeFromConfig — claude-code allowedDomains threading", () => {
   test("threads runtime.allowedDomains from config into --settings JSON", async () => {
     let capturedArgs: readonly string[] = [];
-    const spawnFn: ClaudeCliSpawnFn = (_cmd, args) => {
+    const spawnFn: ClaudeCodeSpawnFn = (_cmd, args) => {
       capturedArgs = args;
       const child = makeFakeChild();
       queueMicrotask(() => {
@@ -136,18 +136,18 @@ describe("runtimeFromConfig — claude-cli allowedDomains threading", () => {
         child.stdout.emit("data", resultLine("ok"));
         child.emit("close", 0);
       });
-      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+      return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
     };
     const config: Config = {
       ...baseConfig,
       runtime: {
-        backend: "claude-cli",
+        backend: "claude-code",
         timeoutMinutes: 5,
         timeBudget: { scout: 1, worker: 3, gatekeeper: 1 },
         allowedDomains: ["api.anthropic.com", "example.com"],
       },
     };
-    const runtime = runtimeFromConfig(config, { claudeCliSpawn: spawnFn });
+    const runtime = runtimeFromConfig(config, { claudeCodeSpawn: spawnFn });
     const result = await runtime.run({
       role: "scout",
       systemPrompt: "sp",
@@ -167,7 +167,7 @@ describe("runtimeFromConfig — claude-cli allowedDomains threading", () => {
 
   test("falls back to ['api.anthropic.com'] when config omits allowedDomains", async () => {
     let capturedArgs: readonly string[] = [];
-    const spawnFn: ClaudeCliSpawnFn = (_cmd, args) => {
+    const spawnFn: ClaudeCodeSpawnFn = (_cmd, args) => {
       capturedArgs = args;
       const child = makeFakeChild();
       queueMicrotask(() => {
@@ -175,17 +175,17 @@ describe("runtimeFromConfig — claude-cli allowedDomains threading", () => {
         child.stdout.emit("data", resultLine("ok"));
         child.emit("close", 0);
       });
-      return child as unknown as ReturnType<ClaudeCliSpawnFn>;
+      return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
     };
     const config: Config = {
       ...baseConfig,
       runtime: {
-        backend: "claude-cli",
+        backend: "claude-code",
         timeoutMinutes: 5,
         timeBudget: { scout: 1, worker: 3, gatekeeper: 1 },
       },
     };
-    const runtime = runtimeFromConfig(config, { claudeCliSpawn: spawnFn });
+    const runtime = runtimeFromConfig(config, { claudeCodeSpawn: spawnFn });
     await runtime.run({
       role: "scout",
       systemPrompt: "sp",

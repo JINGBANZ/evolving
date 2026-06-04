@@ -4,7 +4,7 @@
 
 ## Context
 
-[ADR 006](./006-runtime-adapter.md) and [ADR 013](./013-ai-sdk-runtime.md) together established the v1 runtime model: the orchestrator owns a `Tool<T>[]` palette (`src/tool/*`), filters it per role (`scout: [readFile, ...]`, `worker: [..., runCommand]`, etc.), and injects it into the agent through an adapter — an in-process MCP server for `claude-cli`, an AI-SDK `ToolSet` for `ai-sdk`. ADR 006 disabled Claude Code's built-in tools because they conflicted with the spec's Tool Layer Contract (truncation strategies, ASRT-routed spawns, structured `ToolResult`). ADR 013 chose AI SDK in-process specifically to preserve that same palette across providers.
+[ADR 006](./006-runtime-adapter.md) and [ADR 013](./013-ai-sdk-runtime.md) together established the v1 runtime model: the orchestrator owns a `Tool<T>[]` palette (`src/tool/*`), filters it per role (`scout: [readFile, ...]`, `worker: [..., runCommand]`, etc.), and injects it into the agent through an adapter — an in-process MCP server for `claude-code`, an AI-SDK `ToolSet` for `ai-sdk`. ADR 006 disabled Claude Code's built-in tools because they conflicted with the spec's Tool Layer Contract (truncation strategies, ASRT-routed spawns, structured `ToolResult`). ADR 013 chose AI SDK in-process specifically to preserve that same palette across providers.
 
 Two things have shifted since.
 
@@ -26,7 +26,7 @@ The orchestrator **stops materializing a tool palette per role**. Each adapter d
 
 ```ts
 interface AgentDef {
-  id: "claude-cli" | "codex" | ...
+  id: "claude-code" | "codex" | ...
   bringsTools: true              // every supported adapter brings tools
   bringsSandbox: boolean         // true for Codex (Seatbelt/Landlock), Claude SDK
                                  // (additionalDirectories + own bash policy)
@@ -44,10 +44,10 @@ interface AgentDef {
 Concrete consequences for each piece of the current contract:
 
 - **Role permissions** (spec §3): "the role determines invocation flags" replaces "the role determines the palette." Scout/Gatekeeper run with the adapter's read-only mode; Worker with its writable-worktree mode; Retrospector with read-only plus an additional read path for the cycle log it must inspect.
-- **Worker sandbox** is per adapter. Codex `--sandbox=workspace-write` enforces OS-level isolation natively (Seatbelt/Landlock), so the Codex adapter needs no orchestrator-supplied bash sandbox. Claude Agent SDK has no equivalent — its `permissionMode` / `canUseTool` callbacks are policy hooks, not OS isolation — so the claude-cli adapter disables Claude Code's built-in `Bash` tool and continues to inject Evolving's `runCommand` via MCP, preserving the ASRT wrapping. Either path produces an OS-sandboxed bash for the agent. ASRT remains the gate for *orchestrator-side* spawns — `runTests`, `runMetrics`, `setup` — which never go through any adapter.
-- **Tool implementations** (`src/tool/*`): the file/search/log tools — `readFile`, `writeFile`, `listFiles`, `searchFiles`, `deleteFile`, `readLog`, `scopedReadFile` — retire. Both adapters get these from their host (Codex's shell + edit; Claude Code's `Read`/`Edit`/`Write`/`Glob`/`Grep`). The `runCommand` tool and its supporting helpers (`path-scope`, `mutation-policy`, `truncate-command-output`) remain as the claude-cli adapter's bash bridge.
+- **Worker sandbox** is per adapter. Codex `--sandbox=workspace-write` enforces OS-level isolation natively (Seatbelt/Landlock), so the Codex adapter needs no orchestrator-supplied bash sandbox. Claude Agent SDK has no equivalent — its `permissionMode` / `canUseTool` callbacks are policy hooks, not OS isolation — so the claude-code adapter disables Claude Code's built-in `Bash` tool and continues to inject Evolving's `runCommand` via MCP, preserving the ASRT wrapping. Either path produces an OS-sandboxed bash for the agent. ASRT remains the gate for *orchestrator-side* spawns — `runTests`, `runMetrics`, `setup` — which never go through any adapter.
+- **Tool implementations** (`src/tool/*`): the file/search/log tools — `readFile`, `writeFile`, `listFiles`, `searchFiles`, `deleteFile`, `readLog`, `scopedReadFile` — retire. Both adapters get these from their host (Codex's shell + edit; Claude Code's `Read`/`Edit`/`Write`/`Glob`/`Grep`). The `runCommand` tool and its supporting helpers (`path-scope`, `mutation-policy`, `truncate-command-output`) remain as the claude-code adapter's bash bridge.
 - **Tool Layer Contract** (spec §3 — truncation strategies, structured `ToolResult`, hard backstop): retires for the file/search tools. The residual `runCommand` keeps its head+marker+spill output handling because nothing else in the stack provides it.
-- **Cycle log violations**: ASRT violations continue to populate `ViolationSummary` for orchestrator-side spawns and — under the claude-cli adapter — for the agent's `runCommand` invocations as well, since those still flow through ASRT. For adapters whose bash skips ASRT (Codex), violation events come through the adapter's stream parser; Codex emits them in its JSONL `error` channel and the per-adapter parser normalizes them into the same `ViolationSummary` shape.
+- **Cycle log violations**: ASRT violations continue to populate `ViolationSummary` for orchestrator-side spawns and — under the claude-code adapter — for the agent's `runCommand` invocations as well, since those still flow through ASRT. For adapters whose bash skips ASRT (Codex), violation events come through the adapter's stream parser; Codex emits them in its JSONL `error` channel and the per-adapter parser normalizes them into the same `ViolationSummary` shape.
 - **Retrospector log access**: the orchestrator passes the log path as input and configures the adapter to grant a read-only widening for that path. The agent reads the log with its own tools, instead of via a bespoke `readLog` tool.
 - **`ai-sdk` backend**: dropped. AI SDK ships only tool *schemas* for some providers, not executors — keeping it would require keeping the file/search tools purely to back the schemas, defeating the simplification. The user-facing replacement for "BYOK against any provider" is to add an OpenAI-compatible CLI adapter when a credible one ships, or to lean on Codex's own `--oss` / OpenAI-compatible provider routing.
 
@@ -72,7 +72,7 @@ The "how it works" details — the `AgentDef` interface, per-format stream parse
 **Harder:**
 
 - Adapter-side violation events vary in shape (Codex JSONL `error` events; Claude Code SDK has no first-class violation channel). Cycle log uniformity at the violation layer is reduced; either we normalize at the stream-parser layer or accept that adapter-phase violations are sparser than ASRT-instrumented orchestrator-side spawns.
-- Stream parsers are now load-bearing — schema drift on Codex's JSONL event taxonomy or Claude Code SDK's `SDKResultMessage` shape becomes a runtime concern, not a tool-call concern. Mitigation: pinned versions, tripwire smoke tests of the kind already in place for `claude-cli`.
+- Stream parsers are now load-bearing — schema drift on Codex's JSONL event taxonomy or Claude Code SDK's `SDKResultMessage` shape becomes a runtime concern, not a tool-call concern. Mitigation: pinned versions, tripwire smoke tests of the kind already in place for `claude-code`.
 - Loss of fine-grained per-tool palettes per role. Codex's `--sandbox` is binary at the role level (read-only vs. workspace-write); the current model could trim Worker tools beyond just bash + edit. In practice we never used that finer-grained control — Worker's palette has always been "the full set" in spec §3.
 
 **What would invalidate this:**

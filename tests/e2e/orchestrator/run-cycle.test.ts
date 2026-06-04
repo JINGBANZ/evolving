@@ -120,7 +120,7 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
     goal: "Improve UX of the app",
     testing: { command: "sh test.sh" },
     runtime: {
-      backend: "claude-cli",
+      backend: "claude-code",
       timeoutMinutes: 15,
       timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
     },
