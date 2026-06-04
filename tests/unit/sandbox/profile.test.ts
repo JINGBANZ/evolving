@@ -90,12 +90,11 @@ describe("buildSandboxProfile", () => {
     // own `fsWrite.deny` still protects the user repo's `.git/config`.
     expect(buildSandboxProfile(inputs).allowGitConfig).toBe(true);
   });
-  test("env scrub drops AWS_*, *_TOKEN, GITHUB_TOKEN by default", () => {
-    const p = buildSandboxProfile(inputs);
-    expect(p.env.scrubPatterns).toContain("AWS_*");
-    expect(p.env.scrubPatterns).toContain("*_TOKEN");
-    expect(p.env.scrubPatterns).toContain("GITHUB_TOKEN");
-    expect(p.env.passthrough).toContain("FOO_BAR");
+  test("env passthrough carries the configured opt-in vars", () => {
+    // Env isolation is allowlist-by-default (see `filterEnv` in manager.ts):
+    // the profile carries no secret-scrub denylist, only the user's explicit
+    // passthrough set, which the manager adds on top of the managed keys.
+    expect(buildSandboxProfile(inputs).env.passthrough).toContain("FOO_BAR");
   });
   test("HOME rewritten to the per-run sandbox-home dir", () => {
     expect(buildSandboxProfile(inputs).env.home).toBe(

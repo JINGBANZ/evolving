@@ -90,16 +90,11 @@ Implementation: read-only bind-mounts on Linux (kernel-level, symlink-race resis
 
 `$HOME` is rewritten to `<userRepo>/.evolving/runs/<runId>/sandbox-home/` — a fresh empty directory created at `evolving init` time, before the first sandboxed spawn. The agent's child processes see an empty home, so configuration discovery (`~/.config/...`, `~/.cache/...`) lands in the per-run state dir, not the user's real home. The directory lives alongside the rest of per-run state (lock, log.jsonl, last-install, violations) — outside the worktree by design, so toolchain caches written via `$HOME` never appear in the worktree's `git status`. See [decisions/020](./decisions/020-sandbox-home-tmp-outside-worktree.md) for the rationale.
 
-The default env allow-set is `PATH`, `LANG`, `LC_*`, `TERM`. Plus, on macOS only, `TMPDIR` is set to `<userRepo>/.evolving/runs/<runId>/sandbox-tmp/` (also pre-created at init) so toolchains that consult `$TMPDIR` instead of `/tmp` keep their temp files in the per-run state dir. Both directories are in the filesystem write-allow set above.
+Env isolation is **allowlist-by-default**: the sandboxed child starts from an empty environment and receives only an explicit set of managed keys, never the orchestrator's inherited `process.env` (`filterEnv` in [`src/sandbox/manager.ts`](../src/sandbox/manager.ts)). The managed keys are `PATH`, `LANG`, `TERM`, the rewritten `HOME` (above), and every present `LC_*` locale variable. On macOS only, `TMPDIR` is also set to `<userRepo>/.evolving/runs/<runId>/sandbox-tmp/` (pre-created at init) so toolchains that consult `$TMPDIR` instead of `/tmp` keep their temp files in the per-run state dir. Both `sandbox-home` and `sandbox-tmp` are in the filesystem write-allow set above.
 
-The default scrub patterns drop variables matching:
-- `*_TOKEN`, `*_KEY`, `*_SECRET`, `*PASSWORD*`
-- `AWS_*`, `GH_*`
-- `GITHUB_TOKEN`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`
+Because nothing is inherited, **no secret reaches the sandbox unless it is named** — credential-bearing variables (`AWS_*`, `*_TOKEN`, `GITHUB_TOKEN`, an API key, or any custom `MY_APP_SECRET`) are dropped by construction, with no pattern list to maintain or outrun. This is strictly stronger than scrubbing a denylist of secret-looking names, which fails open for any variable it didn't anticipate.
 
-Users opt specific variables back in via `runtime.env.passthrough: ["FOO_BAR", ...]`. The orchestrator's own credentials (e.g. the runtime backend's API key) flow to the orchestrator process from the user's shell; the orchestrator never passes them into the sandbox env.
-
-> **Note on the implementation.** The profile-side `scrubPatterns` field is informational; the sandbox manager uses an allowlist-by-default env filter (`filterEnv` in [`src/sandbox/manager.ts`](../src/sandbox/manager.ts)). Allowlist is strictly stronger than denylist — the patterns above describe the variables that *would* be scrubbed if a denylist were the enforcement, and remain useful as a self-document of the threat model.
+Users opt specific variables back in via `runtime.env.passthrough: ["FOO_BAR", ...]`. Passthrough cannot clobber a managed key (e.g. listing `HOME` can't un-do the `$HOME` rewrite). The orchestrator's own credentials (e.g. the runtime backend's API key) flow to the orchestrator process from the user's shell; the orchestrator never passes them into the sandbox env.
 
 ## Process / IPC / resources
 
@@ -135,7 +130,7 @@ The **agent's own subprocess** is sandboxed by its host adapter rather than by A
 
 ## Risks the model accepts
 
-- **`git push` to a remote the agent configures itself.** When `network: "allow"`, an agent could in principle add a remote and push. Mitigated by: no remote configured by default; `<userRepo>/.git/config` is deny-write (closes hijacking the user's existing remote); `config.worktree` is deny-write (closes `git config --worktree remote.origin.url`); after the env scrub, no credentials are reachable for an authenticated push. With `network: "deny"`, push is impossible. Documented in README.
+- **`git push` to a remote the agent configures itself.** When `network: "allow"`, an agent could in principle add a remote and push. Mitigated by: no remote configured by default; `<userRepo>/.git/config` is deny-write (closes hijacking the user's existing remote); `config.worktree` is deny-write (closes `git config --worktree remote.origin.url`); under the env allowlist, no credentials are reachable for an authenticated push. With `network: "deny"`, push is impossible. Documented in README.
 - **Tampered-HEAD self-DOS** (N-R4-3). The agent can rewrite `<userRepo>/.git/worktrees/<runId>/HEAD` (it's read-write in the allow-set) to `ref: refs/heads/main`. The next agent commit attempts to update `refs/heads/main`, which is read-only-bound, so the commit fails. Self-DOS only — no escalation past the sandbox boundary. Surfaces as a failure-origin discard with `phase: "worker"` (`code: "runtime_error"`) and a tool-error about ref permissions; the next cycle's `git reset --hard <checkpoint>` rewrites HEAD back.
 - **ASRT pre-1.0 stability.** Currently `0.0.49` under the `anthropic-experimental` namespace. We pin to a specific version, manually audit upgrade diffs, and hold our own Zod schema for the policy we feed in (so a breaking config change surfaces as a Zod error at our build time, not a silent runtime escape). Same package Claude Code ships in production; volatility is bounded. See [decisions/017](./decisions/017-asrt-process-sandbox.md).
 - **Sandbox bypasses are real.** Codex CLI hit GHSA-w5fx-fh39-j5rw at v0.38.0 — a real sandbox-bypass CVE. Sandboxes are defense-in-depth, not perfect.
