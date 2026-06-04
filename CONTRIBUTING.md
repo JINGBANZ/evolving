@@ -99,8 +99,6 @@ Releases are automated with [release-please](https://github.com/googleapis/relea
 
 So the release decision is just "merge the Release PR when the accumulated changes are worth shipping." Everything downstream is automatic.
 
-**One-time bootstrap note:** `release-please-config.json` carries a `bootstrap-sha` pinning the first auto-generated changelog to commits after `v0.1.0`. It's ignored once the first release-please PR merges — delete it then.
-
 ## When to write an ADR
 
 [`wiki/decisions/`](./wiki/decisions/) holds Architecture Decision Records — short notes explaining *why* a non-obvious choice was made. Write one when your change makes a design decision a future reader could reasonably second-guess (e.g., "why this approach instead of X?"). The format and trigger rules live in [`wiki/decisions/README.md`](./wiki/decisions/README.md).
