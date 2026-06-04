@@ -27,9 +27,21 @@ jobs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
+      # Mint a short-lived GitHub App token (auto-revoked at job end) so the
+      # Release PR is authored by the app, not GITHUB_TOKEN. A GITHUB_TOKEN-
+      # authored PR cannot trigger ci.yml, so the required `check` would never
+      # report and the Release PR would be unmergeable. An app-authored PR
+      # triggers CI normally. Preferred over a PAT: installation-scoped, not
+      # tied to a personal account.
+      - uses: actions/create-github-app-token@v2
+        id: app-token
+        with:
+          app-id: ${{ vars.RELEASE_PLEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
       - uses: googleapis/release-please-action@v4
         id: release
         with:
+          token: ${{ steps.app-token.outputs.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
