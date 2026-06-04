@@ -42,21 +42,8 @@ export interface SandboxProfile {
    */
   allowGitConfig: boolean;
   network: { mode: Network };
-  env: { home: string; tmp: string; scrubPatterns: string[]; passthrough: string[] };
+  env: { home: string; tmp: string; passthrough: string[] };
 }
-
-const DEFAULT_ENV_SCRUB = [
-  "*_TOKEN",
-  "*_KEY",
-  "*_SECRET",
-  "*PASSWORD*",
-  "AWS_*",
-  "GH_*",
-  "GITHUB_TOKEN",
-  "OPENAI_API_KEY",
-  "ANTHROPIC_API_KEY",
-  "DEEPSEEK_API_KEY",
-];
 
 const CREDENTIAL_PATHS = [
   ".ssh",
@@ -124,7 +111,6 @@ export function buildSandboxProfile(i: SandboxProfileInputs): SandboxProfile {
     env: {
       home: i.sandboxHome,
       tmp: i.sandboxTmp,
-      scrubPatterns: DEFAULT_ENV_SCRUB,
       passthrough: i.envPassthrough,
     },
   };

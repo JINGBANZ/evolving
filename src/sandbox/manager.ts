@@ -182,9 +182,14 @@ function profileToAsrtConfig(p: SandboxProfile): SandboxRuntimeConfig {
 const allowAllAskCallback: SandboxAskCallback = async () => true;
 
 /**
- * Build the spawned env using an allowlist-by-default approach. Note: the
- * profile's `scrubPatterns` are intentionally NOT consulted here — denylist
- * scrubbing is strictly weaker than the allowlist we already enforce.
+ * Build the spawned env using an allowlist-by-default approach: the child
+ * starts from an empty environment and receives only the managed keys below
+ * plus any vars the user explicitly opted into via `passthrough`. This is the
+ * sole env-isolation enforcement — nothing is inherited from the orchestrator's
+ * `process.env`, so credential-bearing vars (regardless of name) never reach
+ * the sandbox unless named. An allowlist is strictly stronger than scrubbing a
+ * denylist of secret-looking names, which fails open for any var it didn't
+ * anticipate.
  */
 function filterEnv(
   source: Record<string, string | undefined>,
