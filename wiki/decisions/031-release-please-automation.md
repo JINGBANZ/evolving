@@ -32,6 +32,7 @@ To keep the gate from running twice on the same commit, `ci.yml` triggers on `pu
 - Every release carries a generated `CHANGELOG.md` and GitHub Release; release cadence is human-controlled (merge the PR when ready), not per-push.
 - The npm Trusted Publisher binding is to the workflow **filename** `release.yml`; restructuring its contents is safe, renaming the file would break publishing until the npm config is updated.
 - Publishing requires Node ≥ 22.14 and npm ≥ 11.5.1 (the publish job pins Node 22 and upgrades npm); provenance is automatic under OIDC and also requested explicitly.
+- The build runs exactly once, in the publish job (`bun run build` before `npm publish`). `prepublishOnly` is dropped, so there is no second implicit build at pack time — the workflow owns the single build.
 - `ci.yml` no longer runs on direct pushes to `main`, so an un-PR'd push is not gated until release time. Acceptable: the work flows through PRs, and the release-time gate still blocks any red publish. Enabling branch protection that requires the CI check makes this airtight.
 - A one-time `bootstrap-sha` in the config pins the first auto-changelog to commits after `v0.1.0`; it is ignored after the first release-please PR merges and can be removed then.
 - This is invalidated if the package becomes a monorepo (Changesets territory) or if branch protection makes CI-on-the-Release-PR a hard requirement (switch release-please to a GitHub App token).

@@ -1,7 +1,8 @@
 name: CI
-# Runs on every PR — this is the gate that keeps main green at the merge
-# boundary. Pushes to main are not re-gated here; release.yml re-runs the gate
-# on the exact commit it is about to publish (see ADR 031).
+# Runs on every PR — the gate that keeps main green at the merge boundary.
+# Pushes to main are not re-gated here; release.yml runs the gate only on the
+# push that cuts a release, re-validating that exact commit before publish
+# (see ADR 031).
 on:
   pull_request:
 
