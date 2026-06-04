@@ -17,7 +17,7 @@ Two choices are load-bearing and would otherwise be reasonable to question:
 - **The gate guards the publish, not the Release PR.** `release-please` runs ungated on every push (it only reads commits and updates a preview — nothing ships). The full sandboxed gate runs only on the push that *merges* the Release PR, re-validating the exact tagged commit immediately before `npm publish`. Gating the metadata PR behind the suite would freeze the changelog/version preview whenever `main` is transiently red and inherit test flakiness, for no safety gain — the irreversible step is the publish, so that is what the gate protects.
 - **One workflow, not two.** Release-please and publish live in the same `release.yml`, with publish keyed on the action's `release_created` output. A GitHub Release created by the default `GITHUB_TOKEN` does **not** trigger a separate `on: release` workflow (GitHub's recursion guard), so a two-workflow split would silently never publish unless wired with a PAT/App token. The single-workflow gated-job form needs no extra credential.
 
-To keep the gate from running twice on the same commit, `ci.yml` triggers on `pull_request` only; `main` is kept green at the merge boundary by required PR checks, and the release-time gate is the backstop that blocks any red publish.
+`ci.yml` runs the gate on every PR *and* every push to `main`, so a direct push that skips the PR flow is still validated; the release-time `gate` job then re-runs it on the exact tagged commit immediately before the irreversible publish. The two are deliberately separate — publish depends only on its own in-run gate, never on `ci.yml` across workflows.
 
 ## Alternatives considered
 
@@ -33,6 +33,6 @@ To keep the gate from running twice on the same commit, `ci.yml` triggers on `pu
 - The npm Trusted Publisher binding is to the workflow **filename** `release.yml`; restructuring its contents is safe, renaming the file would break publishing until the npm config is updated.
 - Publishing requires Node ≥ 22.14 and npm ≥ 11.5.1 (the publish job pins Node 22 and upgrades npm); provenance is automatic under OIDC and also requested explicitly.
 - The build runs exactly once, in the publish job (`bun run build` before `npm publish`). `prepublishOnly` is dropped, so there is no second implicit build at pack time — the workflow owns the single build.
-- `ci.yml` no longer runs on direct pushes to `main`, so an un-PR'd push is not gated until release time. Acceptable: the work flows through PRs, and the release-time gate still blocks any red publish. Enabling branch protection that requires the CI check makes this airtight.
+- `ci.yml` gates every PR and every push to `main`, so direct pushes (which skip the PR flow) are caught at push time rather than surfacing only when a release is cut. Merges are gated twice (PR + push), and the release-time gate re-checks the tagged commit once more before publish — a deliberate final check on the irreversible step, not redundant waste.
 - A one-time `bootstrap-sha` in the config pins the first auto-changelog to commits after `v0.1.0`; it is ignored after the first release-please PR merges and can be removed then.
 - This is invalidated if the package becomes a monorepo (Changesets territory) or if branch protection makes CI-on-the-Release-PR a hard requirement (switch release-please to a GitHub App token).
