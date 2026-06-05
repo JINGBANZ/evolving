@@ -47,6 +47,7 @@ import { type RunRecord, resolveRun } from "../persistence/run-registry.js";
 import { createSandboxManager, type SandboxManager } from "../sandbox/manager.js";
 import { buildSandboxProfile } from "../sandbox/profile.js";
 import type { Config } from "../schema/config.js";
+import type { CycleEntry } from "../schema/log-entry.js";
 import type { TestResult } from "../schema/test-result.js";
 import { errorMessage } from "../util/errors.js";
 import { truncate } from "../util/strings.js";
@@ -590,16 +591,22 @@ const defaultSandboxFactory = (args: SandboxFactoryArgs): SandboxManager => {
   return createSandboxManager({ profile });
 };
 
-function formatCycleSummary(entry: {
-  cycle: number;
-  status: string;
-  duration_s: number;
-  tokens: { scout: number; worker: number; gatekeeper: number };
-}): string {
+export function formatCycleSummary(entry: CycleEntry): string {
   const tok = entry.tokens.scout + entry.tokens.worker + entry.tokens.gatekeeper;
   const sec = entry.duration_s.toFixed(1);
-  return `cycle ${entry.cycle}: ${entry.status} · ${sec}s · ${tok} tokens`;
+  // A bare `discard` hides *why* the cycle was thrown away — a timeout, a
+  // runtime fault, and a Gatekeeper rejection all look identical otherwise.
+  // Surface the phase/code/reason inline (the same shape `render-history`
+  // uses), so the live run is self-explanatory without grepping the log.
+  const status =
+    entry.status === "discard"
+      ? `discard (${entry.phase} phase: ${entry.code} — ${truncate(entry.reason, SUMMARY_REASON_MAX)})`
+      : entry.status;
+  return `cycle ${entry.cycle}: ${status} · ${sec}s · ${tok} tokens`;
 }
+
+/** Cap on the discard `reason` shown in the live cycle summary. */
+const SUMMARY_REASON_MAX = 120;
 
 /**
  * Renders an agent activity event as a one-line progress entry. Returns
