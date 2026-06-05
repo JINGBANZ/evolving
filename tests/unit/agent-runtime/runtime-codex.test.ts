@@ -13,6 +13,9 @@ import type { AgentActivityEvent } from "../../../src/agent-runtime/types.js";
 interface FakeChild {
   stdout: EventEmitter & { setEncoding: (e: string) => void };
   stderr: EventEmitter & { setEncoding: (e: string) => void };
+  // Codex never receives stdin input; the adapter closes it so codex gets EOF
+  // instead of blocking. `ended` records that the adapter called `.end()`.
+  stdin: { end: () => void; ended: boolean };
   emitClose: (code: number | null) => void;
   emitError: (err: Error) => void;
   once: (event: string, handler: (arg: unknown) => void) => FakeChild;
@@ -23,9 +26,16 @@ function makeFakeChild(): FakeChild {
   const events = new EventEmitter();
   const stdout = Object.assign(new EventEmitter(), { setEncoding: () => {} });
   const stderr = Object.assign(new EventEmitter(), { setEncoding: () => {} });
+  const stdin = {
+    ended: false,
+    end() {
+      this.ended = true;
+    },
+  };
   const fake: FakeChild = {
     stdout,
     stderr,
+    stdin,
     emitClose: (code) => events.emit("close", code),
     emitError: (err) => events.emit("error", err),
     once: (event, handler) => {
@@ -91,6 +101,19 @@ describe("createCodexRuntime — argv assembly", () => {
     // Composed input is the trailing positional arg.
     expect(call.args[call.args.length - 1]).toContain("you are an agent");
     expect(call.args[call.args.length - 1]).toContain("do the thing");
+  });
+
+  test("closes the child's stdin so codex gets EOF instead of blocking on it", async () => {
+    let child: FakeChild | undefined;
+    const spawnFn: SpawnFn = () => {
+      child = makeFakeChild();
+      queueMicrotask(() => (child as FakeChild).emitClose(0));
+      return child as unknown as ReturnType<SpawnFn>;
+    };
+    const runtime = createCodexRuntime({ spawnFn });
+    await runtime.run(baseOpts());
+
+    expect(child?.stdin.ended).toBe(true);
   });
 
   test("worker role maps to --sandbox=workspace-write", async () => {
