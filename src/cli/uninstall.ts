@@ -21,7 +21,6 @@ import { type RunRecord, resolveRun } from "../persistence/run-registry.js";
 export interface UninstallCommandOptions {
   cwd: string;
   run?: string;
-  label?: string;
 }
 
 export interface UninstallCommandIO {
@@ -41,11 +40,10 @@ export async function uninstallCommand(
   const result = await resolveRun({
     userRepoRoot: opts.cwd,
     runId: opts.run,
-    label: opts.label,
   });
   if (result.kind === "ambiguous") {
-    const lines = result.runs.map((r) => (r.label ? `  ${r.runId} (${r.label})` : `  ${r.runId}`));
-    const reason = `multiple runs exist; pass --run <runId> or --label <name> to select one:\n${lines.join("\n")}`;
+    const lines = result.runs.map((r) => `  ${r.runId}`);
+    const reason = `multiple runs exist; pass --run <runId> to select one:\n${lines.join("\n")}`;
     io.print(reason);
     return { kind: "run-ambiguous", reason, runs: result.runs };
   }

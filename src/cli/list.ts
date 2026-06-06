@@ -1,7 +1,7 @@
 /**
  * `evolving list` — per-spec §5.2/§5.3 enumeration of every run under
  * `<userRepoRoot>/.evolving/runs/`. For each surviving run, the table
- * shows runId, label, lock state, branch HEAD (first 7 chars), the most
+ * shows runId, lock state, branch HEAD (first 7 chars), the most
  * recent cycle status, and the most recent cycle's violation count.
  *
  * Spec §2.3 also makes `evolving list` the canonical place to clean up
@@ -32,7 +32,6 @@ export type ListCommandExit = { kind: "ok" };
 
 export interface RunListRecord {
   runId: string;
-  label: string | undefined;
   lock: LockState;
   head: string | undefined;
   lastCycle: string | undefined;
@@ -70,7 +69,6 @@ export async function listCommand(
     const last = loaded.entries[loaded.entries.length - 1];
     survivors.push({
       runId: run.runId,
-      label: run.label,
       lock: lockState,
       head: worktree?.head,
       lastCycle: last?.status,
@@ -89,7 +87,6 @@ export async function listCommand(
 
 const COLS = {
   runId: "RunId",
-  label: "Label",
   lock: "Lock",
   head: "Branch HEAD",
   lastCycle: "Last cycle",
@@ -99,7 +96,6 @@ const COLS = {
 export function renderRunsList(records: readonly RunListRecord[]): string {
   const rows = records.map((r) => ({
     runId: r.runId,
-    label: r.label ?? "—",
     lock: formatLock(r.lock),
     head: r.head ? r.head.slice(0, 7) : "—",
     lastCycle: r.lastCycle ?? "—",
@@ -150,7 +146,6 @@ function maxWidth(header: string, cells: readonly string[]): number {
 
 interface Row {
   runId: string;
-  label: string;
   lock: string;
   head: string;
   lastCycle: string;

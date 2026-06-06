@@ -99,7 +99,7 @@ Core wiki pages describe *what the system is*; ADRs describe *why we picked this
 
 ## Reporting bugs and proposing features
 
-- **Bugs:** open a [GitHub Issue](https://github.com/JINGBANZ/evolving/issues) with a reproducer, the command you ran, and the relevant log excerpt from `.evolving/runs/<runId>/log.jsonl`. Cycle outcomes (`keep`/`discard`/`crash`/`idle`) and any sandbox violations (`evolving sandbox-violations --run <runId>`) are usually the most useful signal.
+- **Bugs:** open a [GitHub Issue](https://github.com/JINGBANZ/evolving/issues) with a reproducer, the command you ran, and the relevant log excerpt from `.evolving/runs/<runId>/log.jsonl`. Cycle outcomes (`keep`/`discard`/`crash`/`idle`) shown by `evolving history --run <runId>` — including its sandbox-violations column — are usually the most useful signal.
 - **Features:** open an issue first to discuss before writing code, especially anything that touches the agent contract, the runtime interface, or the sandbox layer.
 
 ## Security

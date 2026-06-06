@@ -851,7 +851,6 @@ project/
     │   └── 3f9a1b2c/            # 8-hex runId from crypto.randomBytes(4)
     │       ├── lock             # PID-keyed runtime lockfile (gitignored)
     │       ├── log.jsonl        # append-only cycle history for this run (gitignored)
-    │       ├── label            # optional human-readable alias (gitignored)
     │       ├── last-install     # SHA-256 of marker file at last successful setup (gitignored)
     │       └── violations/      # per-cycle sandbox violation records (gitignored)
     └── worktrees/
@@ -904,7 +903,7 @@ One sparkline per configured scalar metric (coverage + anything in `config.metri
 - Task column is the Scout's `what` for keep/discard, `null` for idle, and a parenthesized error summary for crash.
 - Sparklines use Unicode block characters; each char covers an equal-sized window of the shown range.
 - Default shows the last 50 cycles; `--all` shows everything; `--since <cycle>` filters from a cycle number.
-- `--run <runId>` or `--label <name>` selects which run's log to read; with no selector, auto-resolves the single-run case and prints all options when ambiguous.
+- `--run <runId>` selects which run's log to read; with no selector, auto-resolves the single-run case and prints all options when ambiguous.
 
 ---
 
@@ -1013,18 +1012,17 @@ Humans may freely edit any prompt. The Retrospector, however, should flag any su
 Invoked manually after a run has accumulated kept commits. Never called by the orchestrator; never runs during a cycle.
 
 ```
-evolving pr [--run <id>] [--label <name>] [--base <branch>] [--dry-run]
+evolving pr [--run <id>] [--base <branch>] [--dry-run]
 ```
 
 **Flags:**
 - `--run <id>` — select a run by 8-hex runId.
-- `--label <name>` — select a run by user-assigned label.
 - `--base <branch>` — the target branch the PR is against. Default `main`.
 - `--dry-run` — print the drafted title/body and the prospective `gh pr create` argv; exit without pushing or creating the PR.
 
 **Procedure:**
 
-1. Resolve the run via `resolveRun({ userRepoRoot, runId, label })` — same auto-resolution and ambiguity handling as `evolving retrospect` and `evolving merge`.
+1. Resolve the run via `resolveRun({ userRepoRoot, runId })` — same auto-resolution and ambiguity handling as `evolving retrospect`.
 2. Load `.evolving/config.json` for the project goal and runtime config.
 3. **Pre-rebase commit enumeration.** `git log --reverse --pretty=%h %s <base>..<branch>` in the worktree. Empty result → `no-commits` exit. The short hashes returned here are captured for positional remapping after rebase rewrites the history (step 7).
 4. If not `--dry-run`, verify `gh` is on PATH. Missing `gh` → `gh-missing` exit before mutating the worktree or spending agent tokens.

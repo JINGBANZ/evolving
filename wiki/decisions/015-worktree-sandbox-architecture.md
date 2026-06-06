@@ -32,14 +32,14 @@ See [`sandbox.md`](../sandbox.md) for the two-layer model in detail and [specifi
 ## Alternatives considered
 
 - **Keep `boundaries` as the canonical layer; just add OS sandboxing on top.** Rejected: leaves the config field as a load-bearing security surface that drift, typo, or user inattention can compromise. With OS sandboxing in place, the TS layer becomes redundant — keeping it doubles the maintenance burden and creates two sources of truth for what the agent can do.
-- **Separate clone instead of `git worktree`.** Rejected: a clone breaks the agent's commits' lineage to the user's main `.git` (merging back requires fetch-then-merge across two object databases). `man git-clone --shared` warned against the shared-objects shortcut. Worktrees give us identical working-tree isolation while keeping a single object database — `evolving merge` is a normal local merge.
+- **Separate clone instead of `git worktree`.** Rejected: a clone breaks the agent's commits' lineage to the user's main `.git` (merging back requires fetch-then-merge across two object databases). `man git-clone --shared` warned against the shared-objects shortcut. Worktrees give us identical working-tree isolation while keeping a single object database — bringing the agent's commits back to the main branch is a normal local operation.
 - **Docker container per cycle.** Rejected: too heavy. Container start latency adds seconds to every cycle; users have to install and configure Docker; CI matrices balloon; no path on macOS without a VM. Process-level sandboxing (ASRT) gives equivalent filesystem and network isolation at near-zero startup cost.
 - **Custom seccomp / Landlock profiles.** Rejected: too brittle. ASRT already does the work for both Linux and macOS via well-tested primitives; rolling our own would land us in cross-platform territory we have no leverage in. See [ADR 017](./017-asrt-process-sandbox.md) for the package choice.
 
 ## Consequences
 
 **Easier:**
-- The agent has no path-level access outside its worktree even for legitimate `runCommand` invocations. A Makefile that does `cp $HOME/.aws/credentials .` is sandbox-blocked; the violation surfaces in the cycle log and via `evolving sandbox-violations` (see [architecture.md §9](../architecture.md#9-cli-interface--onboarding)). Users hit this once, see why, adjust.
+- The agent has no path-level access outside its worktree even for legitimate `runCommand` invocations. A Makefile that does `cp $HOME/.aws/credentials .` is sandbox-blocked; the violation surfaces in the cycle log and the `evolving history` violations column. Users hit this once, see why, adjust.
 - `evolving.config.json` shrinks. The user's mental model is "set a goal, pick a runtime, the orchestrator handles isolation."
 - Tests asserting allowlist or protected-path behavior are deleted; tests asserting `runCommand` compound rejection are deleted. The TS-layer surface is small and easy to test.
 

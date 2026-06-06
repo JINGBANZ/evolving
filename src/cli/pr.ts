@@ -86,8 +86,6 @@ export interface PrCommandOptions {
   cwd: string;
   /** Select a specific run by 8-hex `runId`. */
   run?: string;
-  /** Select a specific run by user-assigned label. */
-  label?: string;
   /** Explicit base branch the PR targets. Default `main`. */
   base?: string;
   /** When true, print the drafted PR + prospective gh argv and exit. */
@@ -145,7 +143,6 @@ async function resolveLayout(
   const result = await resolveRun({
     userRepoRoot: opts.cwd,
     runId: opts.run,
-    label: opts.label,
   });
   if (result.kind === "ok") {
     const paths = resolveRunPaths(opts.cwd, result.run.runId);
@@ -171,10 +168,8 @@ export async function prCommand(opts: PrCommandOptions, io: PrCommandIO): Promis
     return { kind: "run-not-found", reason: layoutResult.reason };
   }
   if (layoutResult.kind === "ambiguous") {
-    const lines = layoutResult.runs.map((r) =>
-      r.label ? `  ${r.runId} (${r.label})` : `  ${r.runId}`,
-    );
-    const reason = `multiple runs exist; pass --run <runId> or --label <name> to select one:\n${lines.join("\n")}`;
+    const lines = layoutResult.runs.map((r) => `  ${r.runId}`);
+    const reason = `multiple runs exist; pass --run <runId> to select one:\n${lines.join("\n")}`;
     io.print(reason);
     return { kind: "run-ambiguous", reason, runs: layoutResult.runs };
   }

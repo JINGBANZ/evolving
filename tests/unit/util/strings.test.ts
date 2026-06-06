@@ -41,7 +41,7 @@ describe("truncate", () => {
     expect(out.length).toBe(4);
   });
 
-  it("reproduces the sandbox-violations three-dot ellipsis behavior", () => {
+  it("reproduces the three-dot ellipsis behavior", () => {
     // ellipsis "..." is three chars; slice math reserves room for it.
     const out = truncate("abcdefghij", 6, "...");
     expect(out).toBe("abc...");
