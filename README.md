@@ -96,18 +96,9 @@ evolving pr --run <runId>
 
 Pick the backend at `evolving init`. To switch later, edit `.evolving/config.json` and re-run `init` if your model/key changed.
 
-## Safety model
-
-The point isn't that your repo is untrusted — it's yours. It's that the Worker rewrites it every cycle, unattended, and the orchestrator runs that freshly-written code before you've reviewed it. Two independent layers confine that:
-
-1. **Worktree partition.** Every run gets its own `git worktree` on a fresh `evolving/<runId>` branch with `gc.auto = 0`. Your main worktree is never touched, and a discarded cycle leaves no trace.
-2. **Per-role process sandbox.** Every spawned subprocess runs through a kernel-level sandbox — agents and the orchestrator's own test / setup / metric commands alike, so agent-authored code stays worktree-confined no matter which process runs it. Your `.env` is never forwarded into the sandbox env.
-
-Sandboxing is defense-in-depth, not a guarantee — bypasses exist. The threat model, the full deny/allow rules, and per-platform enforcement live in [`wiki/sandbox.md`](./wiki/sandbox.md).
-
 ## Documentation
 
-The wiki is the authoritative spec — read it before contributing or filing a non-trivial issue.
+The wiki is the authoritative spec, written to be read by an agent rather than a human. Point your agent at it before it contributes a change or before you file a non-trivial issue.
 
 - [`wiki/architecture.md`](./wiki/architecture.md) — vision, cycle loop, agent roles, safety model, CLI surface.
 - [`wiki/specification.md`](./wiki/specification.md) — schemas, orchestrator pseudocode, config shape, per-agent prompt contracts.
