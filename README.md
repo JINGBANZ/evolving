@@ -19,7 +19,7 @@ Scout → Worker → Gatekeeper
  plan    edit     decide
 ```
 
-The **Scout** reads the repo and proposes one small change. The **Worker** implements it. The **Gatekeeper** runs the test suite, evaluates the diff against success criteria, and decides `keep`, `discard`, `crash`, or `idle`. Only `keep` produces a git commit; everything else leaves no trace.
+The **Scout** reads the repo and proposes one small change. The **Worker** implements it. The **Gatekeeper** runs the test suite, evaluates the diff against success criteria, and decides `keep` or `discard`. Every cycle ends as `keep`, `discard`, or `idle` (nothing to do); a phase failure is recorded as a discard too. Only `keep` produces a git commit; everything else leaves no trace.
 
 A separate **Retrospector** runs off-pipeline over the run log and proposes edits to the agent prompts — humans evolve the prompts, agents evolve the project.
 
@@ -27,7 +27,7 @@ Safety is part of the design, not a layer on top:
 
 - **Worktree isolation.** Each run executes in a dedicated git worktree on a throwaway branch. The agents cannot see or modify your working copy.
 - **Process sandboxing.** Every spawned subprocess runs through a kernel-level sandbox (bubblewrap on Linux, `sandbox-exec` on macOS) with per-role filesystem and network policies — agents and the orchestrator's own test/setup/metric commands alike, since those run agent-written code. Orchestrator credentials are never passed into the sandbox env.
-- **Schema-validated outputs.** Every agent response must satisfy a Zod schema; the runtime gets one retry, then fails the cycle as a crash.
+- **Schema-validated outputs.** Every agent response must satisfy a Zod schema; the runtime gets one retry, then fails the cycle (recorded as a discard).
 - **Atomic commits.** A kept cycle is exactly one commit. Discarded cycles touch no history.
 
 ## Install
@@ -91,7 +91,7 @@ evolving pr --run <runId>
 
 | Backend | Auth | Notes |
 | --- | --- | --- |
-| `claude-cli` (default) | Uses your `claude` CLI subscription. No API key needed. | Recommended for most users. Each phase spawns a fresh `claude` subprocess with role-scoped sandbox + network policies. |
+| `claude-code` (default) | Uses your `claude` CLI subscription. No API key needed. | Recommended for most users. Each phase spawns a fresh `claude` subprocess with role-scoped sandbox + network policies. |
 | `codex` | Run `codex login` once; evolving never sees the token. | Drives `codex exec --json`. Uses Codex's built-in tools and OS sandbox. |
 
 Pick the backend at `evolving init`. To switch later, edit `.evolving/config.json` and re-run `init` if your model/key changed.

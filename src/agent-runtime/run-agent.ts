@@ -18,7 +18,7 @@
  * Tool palette selection is no longer an orchestrator concern: per ADR 019
  * the adapter chooses tools from its host based on the run's `role`. The
  * orchestrator still threads `logPath` through `RunAgentBase` because
- * the Retrospector's `logPath` is consumed by the claude-cli adapter to
+ * the Retrospector's `logPath` is consumed by the claude-code adapter to
  * widen `sandbox.filesystem.allowRead`.
  *
  * The orchestrator (run-cycle) calls `runAgent({ role, ... })` and
@@ -72,7 +72,7 @@ export interface RunAgentBase {
   /** Contents of `.evolving/prompts/<role>.md`, keyed by role. */
   rolePrompts: Record<AgentRole, string>;
   /**
-   * Absolute path to the per-run `evolving.log.jsonl`. The claude-cli adapter
+   * Absolute path to the per-run `evolving.log.jsonl`. The claude-code adapter
    * widens `sandbox.filesystem.allowRead` to include this path when the role
    * is `retrospector`; other roles ignore it (see `runAgent` for the gating).
    */
@@ -244,7 +244,7 @@ export async function runAgent<TOutput>(
 
   // Only the Retrospector reads the cycle log; gating the field by role
   // keeps Scout/Worker/Gatekeeper sandboxes from gaining read access to
-  // a path they have no business touching. The claude-cli adapter
+  // a path they have no business touching. The claude-code adapter
   // widens `sandbox.filesystem.allowRead` to include this path; other
   // adapters ignore the field. ADR 019.
   const logPath = params.role === "retrospector" ? params.logPath : undefined;

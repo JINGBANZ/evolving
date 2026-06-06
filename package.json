@@ -1,6 +1,6 @@
 {
   "name": "evolving",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "description": "An autonomous CLI that iterates on a codebase toward a user-defined goal.",
   "type": "module",
   "bin": {
@@ -24,8 +24,7 @@
     "test:integration": "bun test tests/integration",
     "test:e2e": "bun test tests/e2e",
     "gate": "bun run check && bun run typecheck && bun test",
-    "prepare": "husky && git config core.hooksPath .husky",
-    "prepublishOnly": "npm run build"
+    "prepare": "husky && git config core.hooksPath .husky"
   },
   "keywords": [
     "autonomous",

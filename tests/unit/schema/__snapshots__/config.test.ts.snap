@@ -95,7 +95,7 @@ exports[`config schema exports a JSON Schema snapshot 1`] = `
               "type": "array",
             },
             "backend": {
-              "const": "claude-cli",
+              "const": "claude-code",
               "type": "string",
             },
             "env": {
@@ -295,7 +295,6 @@ exports[`config schema exports a JSON Schema snapshot 1`] = `
           },
           "required": [
             "backend",
-            "model",
             "timeoutMinutes",
             "timeBudget",
           ],

@@ -23,7 +23,7 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
     goal: "Improve UX of the app",
     testing: { command: "npm test" },
     runtime: {
-      backend: "claude-cli",
+      backend: "claude-code",
       timeoutMinutes: 15,
       timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
     },
@@ -137,7 +137,7 @@ describe("runAgent — system-prompt assembly", () => {
   test("uses the role's per-phase timeout from config", async () => {
     const config = makeConfig({
       runtime: {
-        backend: "claude-cli",
+        backend: "claude-code",
         timeoutMinutes: 30,
         timeBudget: { scout: 2, worker: 11, gatekeeper: 4 },
       },
@@ -640,7 +640,7 @@ describe("runPrWriter — off-pipeline PR-writer wrapper", () => {
   test("falls through to the worker timeout (off-pipeline budget)", async () => {
     const config = makeConfig({
       runtime: {
-        backend: "claude-cli",
+        backend: "claude-code",
         timeoutMinutes: 30,
         timeBudget: { scout: 2, worker: 13, gatekeeper: 4 },
       },

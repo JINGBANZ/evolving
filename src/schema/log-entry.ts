@@ -94,46 +94,67 @@ export const keepEntry = z
   .strict();
 export type KeepEntry = z.infer<typeof keepEntry>;
 
-export const discardEntry = z
-  .object({
-    ...baseFields,
-    status: z.literal("discard"),
-    task: z.string().min(1),
-    reason: z.string().min(1),
-    diffStats,
-  })
-  .strict();
-export type DiscardEntry = z.infer<typeof discardEntry>;
+/**
+ * The phase of a cycle at which a discard resolved. For a Gatekeeper-path
+ * discard this is `gatekeeper`; for a failure-origin discard (formerly a
+ * crash) it is wherever the failure surfaced. Always known — every cycle
+ * tracks its current phase before it can resolve to a discard.
+ */
+export const cyclePhase = z.enum([
+  "preflight",
+  "setup",
+  "baseline",
+  "scout",
+  "worker",
+  "test",
+  "diff-classifier",
+  "gatekeeper",
+]);
+export type CyclePhase = z.infer<typeof cyclePhase>;
 
-export const crashReason = z.enum([
+/**
+ * Machine-readable discard category. The Retrospector clusters on this rather
+ * than parsing the free-form `reason`. `rejected`/`regression` are the
+ * Gatekeeper-path codes (a diff was produced and evaluated); the remaining
+ * five are failure-origin codes (formerly `crashReason`). See ADR 032.
+ */
+export const discardCode = z.enum([
+  "rejected",
+  "regression",
   "stalled",
   "timed_out",
   "token_budget_exhausted",
   "schema_invalid",
   "runtime_error",
 ]);
-export type CrashReason = z.infer<typeof crashReason>;
+export type DiscardCode = z.infer<typeof discardCode>;
 
-export const crashEntry = z
+/** Codes from a cycle that ran to a Gatekeeper verdict (vs. one that broke first). */
+const completedCodes = new Set<DiscardCode>(["rejected", "regression"]);
+
+/**
+ * True when a discard `code` denotes a cycle that ran to completion — a
+ * Gatekeeper verdict (`rejected`) or the deterministic regression override
+ * (`regression`) — rather than one that broke before reaching a verdict (the
+ * five fault codes, formerly `crash`). Renderers show the Scout's task for a
+ * completed cycle and the phase/code/reason detail for one that broke.
+ */
+export function isCycleCompleted(code: DiscardCode): boolean {
+  return completedCodes.has(code);
+}
+
+export const discardEntry = z
   .object({
     ...baseFields,
-    status: z.literal("crash"),
+    status: z.literal("discard"),
+    code: discardCode,
     task: z.string().min(1).nullable(),
-    phase: z.enum([
-      "preflight",
-      "setup",
-      "baseline",
-      "scout",
-      "worker",
-      "test",
-      "diff-classifier",
-      "gatekeeper",
-    ]),
-    crashReason,
-    error: z.string().min(1),
+    reason: z.string().min(1),
+    phase: cyclePhase,
+    diffStats: diffStats.optional(),
   })
   .strict();
-export type CrashEntry = z.infer<typeof crashEntry>;
+export type DiscardEntry = z.infer<typeof discardEntry>;
 
 export const idleEntry = z
   .object({
@@ -143,12 +164,7 @@ export const idleEntry = z
   .strict();
 export type IdleEntry = z.infer<typeof idleEntry>;
 
-export const cycleEntry = z.discriminatedUnion("status", [
-  keepEntry,
-  discardEntry,
-  crashEntry,
-  idleEntry,
-]);
+export const cycleEntry = z.discriminatedUnion("status", [keepEntry, discardEntry, idleEntry]);
 export type CycleEntry = z.infer<typeof cycleEntry>;
 
 export const cycleEntryJsonSchema = z.toJSONSchema(cycleEntry);

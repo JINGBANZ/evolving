@@ -47,6 +47,7 @@ import { type RunRecord, resolveRun } from "../persistence/run-registry.js";
 import { createSandboxManager, type SandboxManager } from "../sandbox/manager.js";
 import { buildSandboxProfile } from "../sandbox/profile.js";
 import type { Config } from "../schema/config.js";
+import type { CycleEntry } from "../schema/log-entry.js";
 import type { TestResult } from "../schema/test-result.js";
 import { errorMessage } from "../util/errors.js";
 import { truncate } from "../util/strings.js";
@@ -285,7 +286,7 @@ export async function runCommand(
           "received SIGINT — finishing current cycle then exiting (press Ctrl+C again to abort now)",
         );
         // Do NOT abort runAbort: the in-flight cycle should run to
-        // completion on its own (keep / discard / idle / crash) and the
+        // completion on its own (keep / discard / idle) and the
         // `while (!interrupted)` boundary check will exit the loop. The
         // fallback timer must NOT arm here — otherwise an 8-second
         // grace-period would force-exit a cycle still legitimately running.
@@ -433,7 +434,7 @@ export async function runCommand(
           io.print(`  → ${phaseLabel(phase)}`);
         },
         onActivity: (_phase, event) => {
-          const line = formatActivityLine(event);
+          const line = formatActivityLine(event, cycleCwd);
           if (line) io.print(`      ${line}`);
         },
       });
@@ -584,22 +585,23 @@ const defaultSandboxFactory = (args: SandboxFactoryArgs): SandboxManager => {
   return createSandboxManager({ profile });
 };
 
-function formatCycleSummary(entry: {
-  cycle: number;
-  status: string;
-  duration_s: number;
-  tokens: { scout: number; worker: number; gatekeeper: number };
-}): string {
+export function formatCycleSummary(entry: CycleEntry): string {
   const tok = entry.tokens.scout + entry.tokens.worker + entry.tokens.gatekeeper;
   const sec = entry.duration_s.toFixed(1);
-  return `cycle ${entry.cycle}: ${entry.status} · ${sec}s · ${tok} tokens`;
+  // A bare `discard` hides *why* the cycle was thrown away — a timeout, a
+  // runtime fault, and a Gatekeeper rejection all look identical otherwise.
+  // Surface the phase/code/reason inline (the same shape `render-history`
+  // uses), so the live run is self-explanatory without grepping the log.
+  const status =
+    entry.status === "discard"
+      ? `discard (${entry.phase} phase: ${entry.code} — ${truncate(entry.reason, SUMMARY_REASON_MAX)})`
+      : entry.status;
+  return `cycle ${entry.cycle}: ${status} · ${sec}s · ${tok} tokens`;
 }
 
-/**
- * Map a CrashEntry["phase"] tag to a one-line human description for the
- * inline progress stream. Names mirror the spec phases so log entries
- * remain easy to correlate with what the user saw on stdout.
- */
+/** Cap on the discard `reason` shown in the live cycle summary. */
+const SUMMARY_REASON_MAX = 120;
+
 /**
  * Renders an agent activity event as a one-line progress entry. Returns
  * an empty string for events that should be skipped (e.g. an
@@ -613,14 +615,26 @@ function formatCycleSummary(entry: {
  * any future custom palette without a hardcoded registry. Everything is
  * truncated to {@link ACTIVITY_LINE_MAX} characters so a long tool input
  * or chatty narration doesn't dominate the terminal.
+ *
+ * When `workingDir` is given, a tool detail drawn from a path-typed input
+ * key ({@link PATH_INPUT_KEYS}) that is an absolute path under that
+ * directory is shown relative to it — so a worker editing
+ * `<worktree>/src/orchestrator/run-cycle.ts` logs `· Edit:
+ * src/orchestrator/run-cycle.ts` instead of leaking the opaque, ephemeral
+ * worktree-hash prefix the user never navigates to. Only path-typed keys
+ * are relativized: a `command` (Bash) that happens to begin with the
+ * worktree path is left intact, since stripping it would disguise a shell
+ * invocation as a file path. A path outside `workingDir` is left absolute
+ * (no `../..` rewriting). The `assistant-text` branch carries no path, so
+ * relativization doesn't apply to it.
  */
-export function formatActivityLine(event: AgentActivityEvent): string {
+export function formatActivityLine(event: AgentActivityEvent, workingDir?: string): string {
   if (event.kind === "assistant-text") {
     const summary = firstLine(event.text);
     if (summary.length === 0) return "";
     return `· ${truncate(summary, ACTIVITY_LINE_MAX)}`;
   }
-  const detail = toolInputSummary(event.input);
+  const detail = toolInputSummary(event.input, workingDir);
   return detail ? `· ${event.tool}: ${truncate(detail, ACTIVITY_LINE_MAX)}` : `· ${event.tool}`;
 }
 
@@ -645,16 +659,26 @@ const PRIMARY_INPUT_KEYS = [
   "name", // generic identifier-style field
 ];
 
+/**
+ * Subset of {@link PRIMARY_INPUT_KEYS} whose value is a filesystem path.
+ * Only these are relativized against `workingDir` — a `command` or `query`
+ * is left verbatim even if it happens to begin with the worktree path.
+ */
+const PATH_INPUT_KEYS = new Set(["file_path", "path"]);
+
 function firstLine(text: string): string {
   const idx = text.indexOf("\n");
   const head = idx === -1 ? text : text.slice(0, idx);
   return head.trim();
 }
 
-function toolInputSummary(input: Record<string, unknown>): string {
+function toolInputSummary(input: Record<string, unknown>, workingDir?: string): string {
   for (const key of PRIMARY_INPUT_KEYS) {
     const v = input[key];
-    if (typeof v === "string" && v.length > 0) return firstLine(v);
+    if (typeof v === "string" && v.length > 0) {
+      const head = firstLine(v);
+      return PATH_INPUT_KEYS.has(key) ? relativizeToWorkingDir(head, workingDir) : head;
+    }
   }
   // Last-resort sweep: pick the first non-empty string value in declaration
   // order. Catches tools whose primary field has an unexpected name.
@@ -663,6 +687,18 @@ function toolInputSummary(input: Record<string, unknown>): string {
   }
   const json = safeJson(input);
   return json.length > 0 && json !== "{}" ? json : "";
+}
+
+/**
+ * If `path` is an absolute path nested under `workingDir`, strip the
+ * `workingDir/` prefix; otherwise return it unchanged. Tolerates a trailing
+ * slash on `workingDir`. A bare match (`path === workingDir`) is left alone —
+ * it isn't a sub-path and stripping it would yield an empty detail.
+ */
+function relativizeToWorkingDir(path: string, workingDir?: string): string {
+  if (!workingDir) return path;
+  const base = workingDir.endsWith("/") ? workingDir : `${workingDir}/`;
+  return path.startsWith(base) ? path.slice(base.length) : path;
 }
 
 function safeJson(value: unknown): string {

@@ -23,7 +23,7 @@
  * enough to take a tokenizer dependency.
  */
 
-import type { CycleEntry } from "../schema/log-entry.js";
+import { type CycleEntry, isCycleCompleted } from "../schema/log-entry.js";
 
 export interface SummarizeHistoryOptions {
   /** How many trailing entries to render in full. Default: 20. */
@@ -97,10 +97,11 @@ function renderEntry(entry: CycleEntry): string {
       middle = ` ${entry.task}`;
       break;
     case "discard":
-      middle = ` ${entry.task} — ${entry.reason}`;
-      break;
-    case "crash":
-      middle = ` (${entry.phase}) ${entry.error}`;
+      // A completed cycle (Gatekeeper verdict) renders task + reason; a cycle
+      // that broke before a verdict carries its signal in phase + reason.
+      middle = isCycleCompleted(entry.code)
+        ? ` ${entry.task ?? "(unknown)"} — ${entry.reason}`
+        : ` (${entry.phase}) ${entry.reason}`;
       break;
     case "idle":
       middle = "";
@@ -110,14 +111,17 @@ function renderEntry(entry: CycleEntry): string {
 }
 
 function renderOlderSummary(older: readonly CycleEntry[]): string {
-  const counts = { keep: 0, discard: 0, crash: 0, idle: 0 };
+  const counts = { keep: 0, discard: 0, idle: 0 };
   const keptTitles: string[] = [];
   const discardCounts = new Map<string, number>();
 
   for (const entry of older) {
     counts[entry.status]++;
     if (entry.status === "keep") keptTitles.push(entry.task);
-    if (entry.status === "discard") {
+    // "Discarded ≥2 times" is a retry-the-same-task signal, so only completed
+    // cycles (a Gatekeeper verdict on a real task) count — a cycle that broke
+    // before a verdict isn't a judgement on the task.
+    if (entry.status === "discard" && isCycleCompleted(entry.code) && entry.task !== null) {
       discardCounts.set(entry.task, (discardCounts.get(entry.task) ?? 0) + 1);
     }
   }
@@ -128,7 +132,7 @@ function renderOlderSummary(older: readonly CycleEntry[]): string {
 
   const parts: string[] = [
     `# Earlier ${older.length} cycles (summary)`,
-    `- counts: keep=${counts.keep} · discard=${counts.discard} · crash=${counts.crash} · idle=${counts.idle}`,
+    `- counts: keep=${counts.keep} · discard=${counts.discard} · idle=${counts.idle}`,
   ];
   if (keptTitles.length > 0) parts.push(`- kept tasks: ${keptTitles.join("; ")}`);
   if (doubleDiscards.length > 0) {

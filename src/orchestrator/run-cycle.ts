@@ -13,7 +13,8 @@
  *   7. Run the diff classifier on the checkpoint→HEAD range.
  *   8. Run the Gatekeeper.
  *   9. On `keep` → log keep. On `discard` → reset to checkpoint, log discard.
- *      Any phase failure (schema, runtime, exception) → reset, log crash.
+ *      Any phase failure (schema, runtime, exception) → reset, log a
+ *      failure-origin discard (a typed `code`; formerly a `crash`). See ADR 032.
  *
  * The function is **pure-ish**: it consumes externalized deps (runtime,
  * config, history, paths) and returns the assembled `CycleEntry` it
@@ -25,8 +26,9 @@
  *
  * **Cumulative token cap.** Spec §10 / `safety.maxTokensPerCycle` is
  * enforced here, evaluated after each agent phase returns. If the
- * running total exceeds the cap, the cycle resolves as a crash with
- * `phase` set to whichever phase just put it over the line.
+ * running total exceeds the cap, the cycle resolves as a failure-origin
+ * discard (`code: "token_budget_exhausted"`) with `phase` set to whichever
+ * phase just put it over the line.
  */
 
 import { createHash } from "node:crypto";
@@ -59,9 +61,10 @@ import { buildSandboxProfile } from "../sandbox/profile.js";
 import { parseAsrtEvent, summarizeViolations } from "../sandbox/violations.js";
 import { type Config, getTestFilePatterns } from "../schema/config.js";
 import type {
-  CrashEntry,
   CycleEntry,
+  CyclePhase,
   DiffStats,
+  DiscardCode,
   DiscardEntry,
   IdleEntry,
   KeepEntry,
@@ -92,7 +95,7 @@ export interface CycleDeps {
   rolePrompts: Record<AgentRole, string>;
   /**
    * Absolute path to the per-run `evolving.log.jsonl`. Forwarded to
-   * {@link RunAgentBase.logPath} so the claude-cli adapter can widen
+   * {@link RunAgentBase.logPath} so the claude-code adapter can widen
    * `sandbox.filesystem.allowRead` for the Retrospector.
    */
   logPath: string;
@@ -145,13 +148,13 @@ export interface CycleDeps {
    * during the many-minute agent calls instead of staring at a frozen
    * terminal until the cycle finishes.
    */
-  onPhase?: (phase: CrashEntry["phase"]) => void;
+  onPhase?: (phase: CyclePhase) => void;
   /**
    * Optional real-time activity hook fired during agent runs (Scout,
    * Worker, Gatekeeper, Retrospector). Carries the current phase so the
    * CLI can attribute each line to the phase that produced it without
    * separately tracking state. Only emitted by adapters whose host
-   * surfaces an intermediate event stream (currently `claude-cli`).
+   * surfaces an intermediate event stream (currently `claude-code`).
    */
   onActivity?: (
     phase: "scout" | "worker" | "gatekeeper" | "retrospector",
@@ -282,7 +285,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
   // The preflight phase runs before checkpoint capture: a planted `HEAD`
   // file at the worktree root would let the very next `git rev-parse` be
   // misinterpreted, so the scrub gates everything that follows.
-  let phase: CrashEntry["phase"] = "preflight";
+  let phase: CyclePhase = "preflight";
   deps.onPhase?.(phase);
   let task: string | null = null;
   let baselineSnap: TestSnapshot | undefined;
@@ -305,8 +308,8 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
   // the outer loop), skip every phase — including baseline tests + metrics
   // — and return the interrupted idle entry directly. Without this, the
   // sandbox's own pre-abort short-circuit (M1.3) would make baseline tests
-  // return `timedOut: true` and the cycle would resolve as a `crash` at
-  // `baseline`, which mischaracterizes the user's cancellation as a
+  // return `timedOut: true` and the cycle would resolve as a failure-origin
+  // discard at `baseline`, which mischaracterizes the user's cancellation as a
   // baseline failure. The phase name embedded in the learnings ("scout")
   // matches the convention used for in-flight abort short-circuits — the
   // next phase that *would have* observed the abort.
@@ -336,17 +339,16 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     // Pre-checkpoint failure — nothing to reset, no tests captured. The
     // `BareRepoPlantError` is the load-bearing case here; surface it as a
     // preflight crash with the plant path in the error message.
-    return crashEntryFromException(
-      deps,
+    return failureDiscardFromException(deps, {
       phase,
       err,
       startedAt,
       tokenTotals,
-      null,
-      undefined,
-      undefined,
-      finalizeViolations(),
-    );
+      task: null,
+      baselineSnap: undefined,
+      postWorkSnap: undefined,
+      violations: finalizeViolations(),
+    });
   }
 
   try {
@@ -424,21 +426,20 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     // A non-zero baseline that produced NO parsed passes means the suite
     // could not run at all (syntax error, missing dep, runner crash) — a
     // genuine error, not a climbable state. A non-zero baseline that DID
-    // run (`passed > 0`) is a red-but-runnable tree: don't crash, enter
+    // run (`passed > 0`) is a red-but-runnable tree: don't fail, enter
     // climb-toward-green (the Scout constraint below steers toward fixing
     // it; M4's regression gate keeps only non-worsening cycles). See ADR 030.
     if (!baseline.success && baseline.passed === 0) {
-      return crashEntry(
-        deps,
-        "baseline",
-        { kind: "runtime_error", message: summarize(baseline.raw, 200) },
+      return failureDiscard(deps, {
+        phase: "baseline",
+        cause: { kind: "runtime_error", message: summarize(baseline.raw, 200) },
         startedAt,
         tokenTotals,
-        null,
+        task: null,
         baselineSnap,
-        undefined,
-        finalizeViolations(),
-      );
+        postWorkSnap: undefined,
+        violations: finalizeViolations(),
+      });
     }
     const baselineMetrics = await runMetrics({
       cwd: deps.cwd,
@@ -454,8 +455,8 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       : (await runBuiltinLoc({ cwd: deps.cwd })).value;
 
     // Default forward: this cycle's baseline describes the checkpoint tree,
-    // which survives every non-keep outcome (discard / idle / crash-after-
-    // baseline). The keep path overrides this below.
+    // which survives every non-keep outcome (Gatekeeper discard / idle /
+    // failure-after-baseline). The keep path overrides this below.
     const { aborted: _baselineAborted, ...baselineTestResult } = baseline;
     nextCarry = {
       commit: checkpoint,
@@ -496,17 +497,16 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       );
     }
     if (scoutResult.kind !== "ok") {
-      return crashFromAgent(
-        deps,
-        "scout",
-        scoutResult,
+      return failureDiscardFromAgent(deps, {
+        phase: "scout",
+        result: scoutResult,
         startedAt,
         tokenTotals,
-        null,
+        task: null,
         baselineSnap,
-        undefined,
-        finalizeViolations,
-      );
+        postWorkSnap: undefined,
+        resolveViolations: finalizeViolations,
+      });
     }
     if (scoutResult.output.kind === "idle") {
       return idleEntryOf(
@@ -521,17 +521,16 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     }
     task = scoutResult.output.what;
     if (overTokenBudget(tokenTotals, deps.config)) {
-      return crashEntry(
-        deps,
-        "scout",
-        { kind: "token_budget_exhausted" },
+      return failureDiscard(deps, {
+        phase: "scout",
+        cause: { kind: "token_budget_exhausted" },
         startedAt,
         tokenTotals,
         task,
         baselineSnap,
-        undefined,
-        finalizeViolations(),
-      );
+        postWorkSnap: undefined,
+        violations: finalizeViolations(),
+      });
     }
 
     // ----- Worker ------------------------------------------------------
@@ -564,34 +563,32 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       // output (schema-fail) or before the runtime tore down (timeout/error).
       // Reset so the orphan commit doesn't carry into the next cycle as the
       // implicit baseline — a kept commit must come from a Gatekeeper "keep".
-      return crashFromAgent(
-        deps,
-        "worker",
-        workerResult,
+      return failureDiscardFromAgent(deps, {
+        phase: "worker",
+        result: workerResult,
         startedAt,
         tokenTotals,
         task,
         baselineSnap,
-        undefined,
-        finalizeViolations,
-        () => safelyScrubThenReset(deps, checkpoint),
-      );
+        postWorkSnap: undefined,
+        resolveViolations: finalizeViolations,
+        cleanup: () => safelyScrubThenReset(deps, checkpoint),
+      });
     }
     const workerNotes = workerResult.output.notes;
     if (overTokenBudget(tokenTotals, deps.config)) {
       // Same reasoning as the schema/runtime-fail path above.
       await safelyScrubThenReset(deps, checkpoint);
-      return crashEntry(
-        deps,
-        "worker",
-        { kind: "token_budget_exhausted" },
+      return failureDiscard(deps, {
+        phase: "worker",
+        cause: { kind: "token_budget_exhausted" },
         startedAt,
         tokenTotals,
         task,
         baselineSnap,
-        undefined,
-        finalizeViolations(),
-      );
+        postWorkSnap: undefined,
+        violations: finalizeViolations(),
+      });
     }
 
     // The Worker is contracted to commit every file it touched. Any dirty
@@ -617,10 +614,9 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     const newDirty = postWorkerDirty.filter((p) => !preWorkerDirty.has(p));
     if (newDirty.length > 0) {
       await safelyScrubThenReset(deps, checkpoint);
-      return crashEntry(
-        deps,
-        "worker",
-        {
+      return failureDiscard(deps, {
+        phase: "worker",
+        cause: {
           kind: "runtime_error",
           message: `Worker commit incomplete: working tree dirty after commit (${newDirty.join("; ")})`,
         },
@@ -628,9 +624,9 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
         tokenTotals,
         task,
         baselineSnap,
-        undefined,
-        finalizeViolations(),
-      );
+        postWorkSnap: undefined,
+        violations: finalizeViolations(),
+      });
     }
 
     // ----- Post-work tests + metrics ----------------------------------
@@ -718,32 +714,30 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       );
     }
     if (gateResult.kind !== "ok") {
-      return crashFromAgent(
-        deps,
-        "gatekeeper",
-        gateResult,
+      return failureDiscardFromAgent(deps, {
+        phase: "gatekeeper",
+        result: gateResult,
         startedAt,
         tokenTotals,
         task,
         baselineSnap,
         postWorkSnap,
-        finalizeViolations,
-        () => safelyScrubThenReset(deps, checkpoint),
-      );
+        resolveViolations: finalizeViolations,
+        cleanup: () => safelyScrubThenReset(deps, checkpoint),
+      });
     }
     if (overTokenBudget(tokenTotals, deps.config)) {
       await safelyScrubThenReset(deps, checkpoint);
-      return crashEntry(
-        deps,
-        "gatekeeper",
-        { kind: "token_budget_exhausted" },
+      return failureDiscard(deps, {
+        phase: "gatekeeper",
+        cause: { kind: "token_budget_exhausted" },
         startedAt,
         tokenTotals,
         task,
         baselineSnap,
         postWorkSnap,
-        finalizeViolations(),
-      );
+        violations: finalizeViolations(),
+      });
     }
 
     // ----- Resolution -------------------------------------------------
@@ -794,6 +788,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       postWorkSnap,
       confusionsByPhase,
       task,
+      code: regressionReason ? "regression" : "rejected",
       reason: regressionReason ?? gateResult.output.reason,
       diffStats,
       metrics: scalarStats,
@@ -802,7 +797,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
     });
   } catch (err) {
     // Catch-all: any unexpected exception during the loop. Reset so the
-    // working tree is clean before the next cycle, then log the crash.
+    // working tree is clean before the next cycle, then log the failure-origin discard.
     // Skip the scrub-before-reset if the original error was itself a
     // plant detection — repeating it would just throw the same error.
     if (!(err instanceof BareRepoPlantError)) {
@@ -811,14 +806,13 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       } catch {
         // The scrub may itself fail (e.g. agent planted a HEAD between
         // the catch and now). Swallow — `safeReset` is best-effort and
-        // leaving the crash entry intact is more useful than masking it.
+        // leaving the failure-origin discard intact is more useful than masking it.
         // The next cycle's preflight scrub will surface the same plant
         // and resolve as `phase: "preflight"`, so the signal is not lost.
       }
     }
     await safeReset(deps.cwd, checkpoint);
-    return crashEntryFromException(
-      deps,
+    return failureDiscardFromException(deps, {
       phase,
       err,
       startedAt,
@@ -826,13 +820,13 @@ export async function runCycle(deps: CycleDeps): Promise<CycleEntry> {
       task,
       baselineSnap,
       postWorkSnap,
-      finalizeViolations(),
-    );
+      violations: finalizeViolations(),
+    });
   } finally {
-    // Fired on every return path — including the catch that builds a crash
-    // entry, so crash-after-baseline forwards the baseline for free. When no
-    // successful baseline was captured (crash before/at baseline, pre-abort),
-    // nextCarry is undefined and nothing is forwarded.
+    // Fired on every return path — including the catch that builds a
+    // failure-origin discard, so a failure-after-baseline forwards the baseline
+    // for free. When no successful baseline was captured (failure before/at
+    // baseline, pre-abort), nextCarry is undefined and nothing is forwarded.
     if (nextCarry) deps.onBaselineCaptured?.(nextCarry);
   }
 }
@@ -1154,10 +1148,18 @@ function keepEntryOf(
   };
 }
 
+/**
+ * Build a Gatekeeper-path discard — a candidate diff was produced and the
+ * Gatekeeper (or the deterministic regression gate) declined to keep it.
+ * `code` is `regression` when the ADR-030 gate overrode a keep, else
+ * `rejected`. Distinct from {@link failureDiscard}, which logs a cycle that
+ * failed before any verdict.
+ */
 function discardEntryOf(
   deps: CycleDeps,
   f: BaseEntryFields & {
     task: string | null;
+    code: Extract<DiscardCode, "rejected" | "regression">;
     reason: string;
     diffStats: DiffStats;
     metrics: ScalarStats;
@@ -1167,8 +1169,10 @@ function discardEntryOf(
   return {
     ...commonFields(deps, f),
     status: "discard",
+    code: f.code,
     task: f.task ?? "(unknown)",
     reason: f.reason,
+    phase: "gatekeeper",
     diffStats: f.diffStats,
     metrics: f.metrics,
     learnings: f.learnings,
@@ -1200,14 +1204,13 @@ function idleEntryOf(
 
 /**
  * Cycle outcome when a caller-supplied AbortSignal fires mid-phase.
- * We reuse the existing `IdleEntry` shape because of the four spec-defined
- * statuses (`keep`, `discard`, `crash`, `idle`) it's the closest semantic
- * match:
- *   - not a `crash` — abort is a user-initiated stop, not a model/runtime
- *     failure, and surfacing it as a crash would pollute crash-clustering;
- *   - not a `discard` — a discard implies the Worker produced a candidate
- *     and the Gatekeeper rejected it (requires `task` + `reason` + `diffStats`
- *     + `metrics`), none of which are guaranteed on the abort path;
+ * We reuse the existing `IdleEntry` shape because of the three spec-defined
+ * statuses (`keep`, `discard`, `idle`) it's the closest semantic match:
+ *   - not a `discard` — abort is a user-initiated stop, not a model/runtime
+ *     failure. A failure-origin discard (formerly `crash`) would pollute
+ *     failure-`code` clustering, and a Gatekeeper discard implies the Worker
+ *     produced a candidate the Gatekeeper rejected (requires `task` + `reason`
+ *     + `diffStats` + `metrics`), none of which are guaranteed on the abort path;
  *   - not a `keep` — no Gatekeeper verdict was reached, no commit produced;
  *   - `idle` — "no commit produced, not a model error" matches semantically,
  *     and the schema's required `learnings` field gives us a place to record
@@ -1245,118 +1248,120 @@ function interruptedEntryOf(
   };
 }
 
-function crashEntry(
-  deps: CycleDeps,
-  phase: CrashEntry["phase"],
-  cause: CrashCause,
-  startedAt: number,
-  tokenTotals: { scout: number; worker: number; gatekeeper: number },
-  task: string | null,
-  baselineSnap: TestSnapshot | undefined,
-  postWorkSnap: TestSnapshot | undefined,
-  violations: ViolationSummary | undefined,
-): CrashEntry {
-  const { reason, learnings } = synthesizeCrashLearnings(phase, cause);
+/**
+ * Options for {@link failureDiscard}. Extends {@link BaseEntryFields} (the same
+ * bundle keep/discard/idle entries carry) with the failure-specific `phase`,
+ * `cause`, and `task`. Named fields instead of a positional list so the two
+ * adjacent `TestSnapshot` params (`baselineSnap`/`postWorkSnap`) can't be
+ * transposed at a call site.
+ */
+interface FailureDiscardOptions extends BaseEntryFields {
+  phase: CyclePhase;
+  cause: CrashCause;
+  task: string | null;
+}
+
+/**
+ * Build a failure-origin discard — a cycle that aborted before reaching a
+ * Gatekeeper verdict (schema-invalid output, runtime error, stall, timeout,
+ * token-budget exhaustion). The typed `code` carries the failure taxonomy the
+ * Retrospector clusters on; `reason` holds the human-readable error. There is
+ * no diff (the candidate, if any, was reset away), so `diffStats` is omitted,
+ * and `task` may be `null` when the failure preceded the Scout. Per ADR 032,
+ * these were formerly `crash` entries. Distinct from {@link discardEntryOf},
+ * which logs a Gatekeeper rejection.
+ */
+function failureDiscard(deps: CycleDeps, o: FailureDiscardOptions): DiscardEntry {
+  const { code, learnings } = synthesizeCrashLearnings(o.phase, o.cause);
   return {
-    ...commonFields(deps, {
-      startedAt,
-      tokenTotals,
-      baselineSnap,
-      postWorkSnap,
-      violations,
-    }),
-    status: "crash",
-    task,
-    phase,
-    crashReason: reason,
-    error: causeToErrorMessage(cause, phase),
+    ...commonFields(deps, o),
+    status: "discard",
+    code,
+    task: o.task,
+    reason: causeToErrorMessage(o.cause, o.phase),
+    phase: o.phase,
     learnings,
   };
 }
 
 /**
  * Wraps a raw thrown exception into a `runtime_error` cause and builds a
- * crash entry. Used at the two `catch` sites that bubble up unstructured
- * `unknown` values; structured throw points use {@link crashEntry} directly.
+ * failure-origin discard. Used at the two `catch` sites that bubble up
+ * unstructured `unknown` values; structured throw points use
+ * {@link failureDiscard} directly.
  */
-function crashEntryFromException(
+function failureDiscardFromException(
   deps: CycleDeps,
-  phase: CrashEntry["phase"],
-  err: unknown,
-  startedAt: number,
-  tokenTotals: { scout: number; worker: number; gatekeeper: number },
-  task: string | null,
-  baselineSnap: TestSnapshot | undefined,
-  postWorkSnap: TestSnapshot | undefined,
-  violations: ViolationSummary | undefined,
-): CrashEntry {
-  const message = errorMessage(err);
-  const cause: CrashCause = { kind: "runtime_error", message };
-  return crashEntry(
-    deps,
-    phase,
-    cause,
-    startedAt,
-    tokenTotals,
-    task,
-    baselineSnap,
-    postWorkSnap,
-    violations,
-  );
+  o: Omit<FailureDiscardOptions, "cause"> & { err: unknown },
+): DiscardEntry {
+  const { err, ...rest } = o;
+  return failureDiscard(deps, {
+    ...rest,
+    cause: { kind: "runtime_error", message: errorMessage(err) },
+  });
+}
+
+/** A non-ok `runAgent` result: failed schema validation or runtime teardown. */
+type AgentFailureResult =
+  | { kind: "schema-failed"; rawOutput: string; zodError: string }
+  | {
+      kind: "runtime-failed";
+      rawOutput: string;
+      runtimeStatus: "stalled" | "timeout" | "error";
+      previousSchemaError?: string;
+    };
+
+/**
+ * Options for {@link failureDiscardFromAgent}. Named fields rather than a
+ * positional list so the two adjacent `TestSnapshot` params
+ * (`baselineSnap`/`postWorkSnap`) can't be transposed at a call site — the same
+ * hazard {@link FailureDiscardOptions} guards against. `resolveViolations` is
+ * deferred (a thunk, not a value) so the entry can resolve violations *after*
+ * `cleanup` runs.
+ */
+interface FailureDiscardFromAgentOptions {
+  phase: CyclePhase;
+  result: AgentFailureResult;
+  startedAt: number;
+  tokenTotals: { scout: number; worker: number; gatekeeper: number };
+  task: string | null;
+  baselineSnap: TestSnapshot | undefined;
+  postWorkSnap: TestSnapshot | undefined;
+  resolveViolations: () => ViolationSummary | undefined;
+  /**
+   * Post-Worker reset, run before the cause is built. Phases earlier than the
+   * Worker have nothing to reset (no commit was made) and omit it.
+   */
+  cleanup?: () => Promise<void>;
 }
 
 /**
- * Convert a non-ok `runAgent` result into a CrashEntry. The cleanup
- * callback (when supplied) runs the post-Worker reset; phases earlier
+ * Convert a non-ok `runAgent` result into a failure-origin discard. The
+ * cleanup callback (when supplied) runs the post-Worker reset; phases earlier
  * than the Worker have nothing to reset because no commit was made.
  */
-async function crashFromAgent(
+async function failureDiscardFromAgent(
   deps: CycleDeps,
-  phase: CrashEntry["phase"],
-  result:
-    | { kind: "schema-failed"; rawOutput: string; zodError: string }
-    | {
-        kind: "runtime-failed";
-        rawOutput: string;
-        runtimeStatus: "stalled" | "timeout" | "error";
-        previousSchemaError?: string;
-      },
-  startedAt: number,
-  tokenTotals: { scout: number; worker: number; gatekeeper: number },
-  task: string | null,
-  baselineSnap: TestSnapshot | undefined,
-  postWorkSnap: TestSnapshot | undefined,
-  resolveViolationsFn: () => ViolationSummary | undefined,
-  cleanup?: () => Promise<void>,
-): Promise<CrashEntry> {
-  if (cleanup) await safeRun(cleanup);
-  const cause: CrashCause = agentResultToCause(result);
+  o: FailureDiscardFromAgentOptions,
+): Promise<DiscardEntry> {
+  if (o.cleanup) await safeRun(o.cleanup);
+  const cause: CrashCause = agentResultToCause(o.result);
   // Resolve violations *after* cleanup runs — the reset itself may emit
-  // events worth surfacing in the crash entry.
-  const violations = resolveViolationsFn();
-  return crashEntry(
-    deps,
-    phase,
+  // events worth surfacing in the entry.
+  const violations = o.resolveViolations();
+  return failureDiscard(deps, {
+    phase: o.phase,
     cause,
-    startedAt,
-    tokenTotals,
-    task,
-    baselineSnap,
-    postWorkSnap,
+    startedAt: o.startedAt,
+    tokenTotals: o.tokenTotals,
+    task: o.task,
+    baselineSnap: o.baselineSnap,
+    postWorkSnap: o.postWorkSnap,
     violations,
-  );
+  });
 }
 
-function agentResultToCause(
-  result:
-    | { kind: "schema-failed"; rawOutput: string; zodError: string }
-    | {
-        kind: "runtime-failed";
-        rawOutput: string;
-        runtimeStatus: "stalled" | "timeout" | "error";
-        previousSchemaError?: string;
-      },
-): CrashCause {
+function agentResultToCause(result: AgentFailureResult): CrashCause {
   if (result.kind === "schema-failed") {
     return {
       kind: "schema_invalid",
@@ -1371,8 +1376,8 @@ function agentResultToCause(
     return { kind: "timed_out" };
   }
   // The "agent runtime error: " prefix is a stable contract — readers
-  // (e.g. the Retrospector when it skims `error` strings) should not try
-  // to cluster on this prefix; cluster on `crashReason` instead.
+  // (e.g. the Retrospector when it skims `reason` strings) should not try
+  // to cluster on this prefix; cluster on the discard `code` instead.
   const prefix = result.previousSchemaError
     ? `prior schema error: ${result.previousSchemaError}; then runtime error: `
     : "agent runtime error: ";
@@ -1382,7 +1387,7 @@ function agentResultToCause(
   };
 }
 
-function causeToErrorMessage(cause: CrashCause, phase: CrashEntry["phase"]): string {
+function causeToErrorMessage(cause: CrashCause, phase: CyclePhase): string {
   switch (cause.kind) {
     case "stalled":
       return "agent runtime stalled (event-stream inactivity)";
@@ -1395,7 +1400,7 @@ function causeToErrorMessage(cause: CrashCause, phase: CrashEntry["phase"]): str
       // cluster on actual bytes, not just the abstract Zod error string.
       return `agent output failed schema validation: ${cause.zodError} | output excerpt: ${summarize(cause.rawOutput, 200)}`;
     case "runtime_error":
-      return cause.message || `crashed in ${phase}`;
+      return cause.message || `failed in ${phase}`;
   }
 }
 
@@ -1415,7 +1420,7 @@ async function safelyScrubThenReset(deps: CycleDeps, checkpoint: string): Promis
   try {
     await scrubIfWorktree(deps);
   } catch {
-    // The plant gets surfaced through the crash entry's `phase` if the
+    // The plant gets surfaced through the discard entry's `phase` if the
     // outer catch picks it up; here we swallow so the reset still attempts.
   }
   await safeReset(deps.cwd, checkpoint);

@@ -26,9 +26,9 @@ Evolving is a plug-and-play CLI tool that can be added to any software project. 
         └──── next cycle reads ────────┘
 ```
 
-The pipeline is **forward-only**. No backtracking within a cycle. If something goes wrong, the cycle completes (or crashes), logs the outcome, and the next cycle incorporates that history. The loop itself is the feedback mechanism.
+The pipeline is **forward-only**. No backtracking within a cycle. If something goes wrong, the cycle completes (or fails), logs the outcome, and the next cycle incorporates that history. The loop itself is the feedback mechanism.
 
-Every cycle produces exactly one outcome: `keep`, `discard`, `crash`, or `idle`. A kept cycle is one git commit. A discarded or crashed cycle leaves no trace in git.
+Every cycle produces exactly one outcome: `keep`, `discard`, or `idle`. A kept cycle is one git commit. A discarded cycle leaves no trace in git — including a failure-origin discard, where a phase failed before any verdict (see [ADR 032](./decisions/032-merge-crash-into-discard.md)).
 
 ---
 
@@ -64,7 +64,7 @@ The adversary. Critically evaluates the Worker's changes. Assumes the change is 
 
 ### Retrospector (off-pipeline)
 
-An off-pipeline agent, invoked manually via `npx evolving retrospect`. Reads the last N cycle log entries (default 20), clusters patterns across discards, crashes, and idles, and proposes edits to the agent prompts as a reviewable markdown artifact under `.evolving/retrospectives/`. Never writes to `.evolving/prompts/` — principle #4 holds. The human reviews and applies manually, closing the learning loop without breaching the separation of concerns between humans (who evolve prompts) and agents (who evolve the project).
+An off-pipeline agent, invoked manually via `npx evolving retrospect`. Reads the last N cycle log entries (default 20), clusters patterns across discards and idles (grouping on the discard `code`), and proposes edits to the agent prompts as a reviewable markdown artifact under `.evolving/retrospectives/`. Never writes to `.evolving/prompts/` — principle #4 holds. The human reviews and applies manually, closing the learning loop without breaching the separation of concerns between humans (who evolve prompts) and agents (who evolve the project).
 
 **Permissions:** Read-only. Reads `evolving.log.jsonl` and `.evolving/prompts/*.md`. Writes only to `.evolving/retrospectives/`, which the orchestrator handles — the agent returns a structured output, not direct file writes.
 
@@ -84,14 +84,14 @@ The orchestrator is plain TypeScript code (not an agent). It owns the pipeline, 
 
 - **Runs the pipeline:** Scout → Worker → Gatekeeper, sequentially.
 - **Runs authoritative tests:** The orchestrator runs tests at two fixed points — baseline (start of cycle) and post-work (after Worker). These are the results the Gatekeeper sees. The Worker may also run tests during its phase for its own feedback loop, but those results are not passed to the Gatekeeper.
-- **Captures scalar metrics:** Runs each configured metric command at baseline and post-work, passes baseline/post-work values and deltas to the Gatekeeper as supporting evidence. Metric failures are recorded as null, never crash the cycle. See [decisions/005](./decisions/005-scalar-metrics.md).
+- **Captures scalar metrics:** Runs each configured metric command at baseline and post-work, passes baseline/post-work values and deltas to the Gatekeeper as supporting evidence. Metric failures are recorded as null, never fail the cycle. See [decisions/005](./decisions/005-scalar-metrics.md).
 - **Classifies the diff:** After the Worker phase, runs the deterministic [diff classifier](./decisions/002-diff-classifier.md) to produce code-vs-test line counts, assertion deltas, and test-deletion counts. Passes these stats to the Gatekeeper alongside the diff.
 - **Enforces isolation:** Every cycle runs inside a per-run worktree at `.evolving/worktrees/<runId>/`; every spawned subprocess flows through ASRT (bwrap on Linux/WSL2, `sandbox-exec` on macOS). Filesystem and network policy is enforced at the OS level — the agent cannot escape its worktree even from a `runCommand` child. See [`sandbox.md`](./sandbox.md) and [decisions/015](./decisions/015-worktree-sandbox-architecture.md).
-- **Enforces the test verdict:** The configured test command's exit code is authoritative ([decisions/030](./decisions/030-exit-code-authoritative-regression-gate.md)). A Gatekeeper `keep` is overridden to discard when post-work worsens the verdict relative to the baseline (a green→red transition, or more failing tests). When the baseline itself is red but the suite still runs, the orchestrator does not crash — it steers the Scout toward restoring a clean exit (climb-toward-green).
-- **Manages git safety:** Creates a checkpoint at the start of each cycle. On discard or crash, resets to checkpoint inside the worktree. Only operates on the run's `evolving/<runId>` branch. Never force-pushes, rebases, or touches the user's main branch.
+- **Enforces the test verdict:** The configured test command's exit code is authoritative ([decisions/030](./decisions/030-exit-code-authoritative-regression-gate.md)). A Gatekeeper `keep` is overridden to discard when post-work worsens the verdict relative to the baseline (a green→red transition, or more failing tests). When the baseline itself is red but the suite still runs, the orchestrator does not fail the cycle — it steers the Scout toward restoring a clean exit (climb-toward-green).
+- **Manages git safety:** Creates a checkpoint at the start of each cycle. On any discard (Gatekeeper verdict or failure-origin), resets to checkpoint inside the worktree. Only operates on the run's `evolving/<runId>` branch. Never force-pushes, rebases, or touches the user's main branch.
 - **Manages history:** Summarizes cycle history before passing to the Scout. Prevents context bloat. See [specification.md](./specification.md) §8 for the summarization strategy.
-- **Validates structured output:** Each agent must return output matching an expected schema. Malformed output = crash.
-- **Synthesizes `learnings` for crashes:** Every cycle log entry carries a `learnings` field (see [decisions/003](./decisions/003-unified-learnings-field.md)). Agents produce it for their own outcomes; the orchestrator produces it for crashes from the captured error and phase.
+- **Validates structured output:** Each agent must return output matching an expected schema. Malformed output = a failure-origin discard (`code: "schema_invalid"`).
+- **Synthesizes `learnings` for failures:** Every cycle log entry carries a `learnings` field (see [decisions/003](./decisions/003-unified-learnings-field.md)). Agents produce it for their own outcomes; the orchestrator produces it for failure-origin discards from the captured error and phase.
 
 ---
 
@@ -108,16 +108,16 @@ The orchestrator is plain TypeScript code (not an agent). It owns the pipeline, 
    ├── scrubBareRepoPlants(worktreeRoot, runId) — reject planted HEAD / objects /
    │   out-of-tree symlinks before any git invocation
    ├── Capture checkpoint at HEAD as rollback point for this cycle
-   └── git reset --hard <checkpoint> — wipe uncommitted residue from a prior crash
+   └── git reset --hard <checkpoint> — wipe uncommitted residue from a prior failure
 
 3. SETUP-STALENESS (orchestrator)
    └── If config.setup.command is configured AND (installedSentinel missing OR
        markerFile hash != stored stamp) → run setup through the sandbox; on
-       failure, crash with phase: setup
+       failure, discard with phase: setup (code: runtime_error)
 
 4. BASELINE TEST (orchestrator)
    ├── Run tests, collect results + coverage
-   ├── Non-zero exit with no tests run → crash (suite couldn't run)
+   ├── Non-zero exit with no tests run → discard (suite couldn't run; code: runtime_error)
    └── Non-zero exit but suite ran → climb-toward-green: constrain Scout to restore a clean exit
 
 5. SCOUT PHASE
@@ -139,8 +139,8 @@ The orchestrator is plain TypeScript code (not an agent). It owns the pipeline, 
 
 10. RESOLUTION
     ├── Keep → unless post-work regresses the verdict vs baseline (then forced discard); commit stays, log entry (with learnings)
-    ├── Discard → scrub + git reset to checkpoint, log entry (with learnings)
-    ├── Crash (any phase) → scrub + git reset to checkpoint, log entry (orchestrator-synthesized learnings)
+    ├── Discard (Gatekeeper verdict) → scrub + git reset to checkpoint, log entry (with learnings)
+    ├── Discard (failure at any phase) → scrub + git reset to checkpoint, log entry (orchestrator-synthesized learnings + typed code)
     └── Idle (from step 5) → log entry (with learnings), no git changes
 ```
 
@@ -151,7 +151,7 @@ The orchestrator is plain TypeScript code (not an agent). It owns the pipeline, 
 Evolving can be added to **any project**. Two orchestrator-enforced guardrails keep the suite from degrading as the agent works, without assuming anything about the project's coverage tooling — the configured test command's exit code is the only signal they rely on ([decisions/030](./decisions/030-exit-code-authoritative-regression-gate.md)):
 
 1. **Regression gate.** A Gatekeeper `keep` is overridden to discard when post-work worsens the verdict relative to the baseline — a previously-clean command now exits non-zero, or more tests fail while climbing. A kept commit can never introduce a test or coverage failure the baseline didn't already have.
-2. **Climb-toward-green.** When the baseline command is red but the suite still runs, the orchestrator doesn't crash — it makes restoring a clean exit the cycle's top priority and steers the Scout accordingly, across as many cycles as it takes.
+2. **Climb-toward-green.** When the baseline command is red but the suite still runs, the orchestrator doesn't fail the cycle — it makes restoring a clean exit the cycle's top priority and steers the Scout accordingly, across as many cycles as it takes.
 
 Emphasis beyond "don't regress" — e.g. raising coverage on a project whose runner doesn't enforce it — is expressed in the project **goal**, not a hardcoded threshold. Evolving adapts to the project's own contract rather than imposing one.
 
@@ -191,9 +191,9 @@ All safety boundaries are programmatic. The orchestrator enforces them at the to
 - **Branch safety** — only operates on the run's `evolving/<runId>` branch; never touches the user's main branch.
 - **No-progress limit** — if last N cycles produced no `keep`, the loop exits with a warning log.
 
-### Crash Recovery
+### Failure recovery
 
-Any failure at any phase — including test runner crashes — resets git to checkpoint, logs crash, and moves on. The system never halts on a single failure. Fully autonomous — no human handoff. If a task fails twice, the Scout moves on to something else.
+Any failure at any phase — including test runner crashes — resets git to checkpoint, logs a failure-origin discard, and moves on. The system never halts on a single failure. Fully autonomous — no human handoff. If a task fails twice, the Scout moves on to something else.
 
 ### Git Safety
 
@@ -237,7 +237,7 @@ Per-phase time budgets ([specification.md §7](./specification.md#7-time-budget-
 
 - **~4–8 minutes per cycle** on a project with a fast test suite; 15–25 minutes on a slow one.
 - **~3–8 cycles per hour**, depending almost entirely on test-suite speed.
-- **~25–60 cycles overnight** (8-hour run), of which a healthy project typically keeps 30–50%; the rest are discards, crashes, or idles.
+- **~25–60 cycles overnight** (8-hour run), of which a healthy project typically keeps 30–50%; the rest are discards or idles.
 
 ### Distribution
 
@@ -247,7 +247,7 @@ Evolving is distributed as an unscoped npm package `evolving`. The CLI is the on
 
 ## 10. Agent Runtime
 
-The agent runtime is the pluggable boundary that drives each pipeline phase as an agent session. Two backends ship: `claude-cli` (subprocess to the Claude CLI, uses the Claude subscription) and `ai-sdk` (in-process Vercel AI SDK call, multi-provider via AI Gateway). The user picks via `runtime.backend` in `.evolving/config.json`. See [runtime.md](./runtime.md) for the invocation shape, tool wiring, and per-phase tripwires of each backend; [runtime-backend-survey.md](./runtime-backend-survey.md) surveys additional candidate backends not yet implemented.
+The agent runtime is the pluggable boundary that drives each pipeline phase as an agent session. Three backends ship: `claude-code` (subprocess to Claude Code, uses the Claude subscription), `ai-sdk` (in-process Vercel AI SDK call, multi-provider via AI Gateway), and `codex` (subprocess to the OpenAI Codex CLI). The user picks via `runtime.backend` in `.evolving/config.json`. See [runtime.md](./runtime.md) for the invocation shape, tool wiring, and per-phase tripwires of each backend; [runtime-backend-survey.md](./runtime-backend-survey.md) surveys additional candidate backends not yet implemented.
 
 ---
 

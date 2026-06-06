@@ -4,7 +4,7 @@ Guide for any Claude session working in this repo. Read this first.
 
 ## What Evolving is
 
-A CLI tool that runs a fixed **Scout → Worker → Gatekeeper** pipeline in a loop to autonomously iterate on a codebase toward a user-defined goal. Every cycle ends in `keep`, `discard`, `crash`, or `idle` — a kept cycle is one git commit; everything else leaves no trace. Humans evolve the agent prompts; agents evolve the project.
+A CLI tool that runs a fixed **Scout → Worker → Gatekeeper** pipeline in a loop to autonomously iterate on a codebase toward a user-defined goal. Every cycle ends in `keep`, `discard`, or `idle` — a kept cycle is one git commit; everything else leaves no trace. Humans evolve the agent prompts; agents evolve the project.
 
 **Status:** draft specification. Implementation has started (`src/`) but is early — currently a CLI entry point, a loop detector primitive, and the surrounding cycle scaffolding.
 
@@ -29,6 +29,18 @@ These apply to all work in this repo, not just documentation.
 The pre-push hook runs the full test suite with the 95% per-file coverage threshold. To match it locally, run **`bun run gate`** (= `check && typecheck && bun test` with no piping). This is the single canonical pre-push validation.
 
 **Never** wrap `bun test` in `| tail -N` during dev iteration. The pipe replaces bun's exit code with tail's, so a coverage-threshold failure (exit 1) silently shows up as "all green" — you see "411 pass" and miss that bun was already failing the gate. If you want a shorter view, use `bun test 2>&1; echo "exit=$?"` instead, or just run `bun run gate` and trust the chain.
+
+### Write Conventional Commit messages — they drive releases.
+
+Every commit subject MUST follow [Conventional Commits](https://www.conventionalcommits.org/): `type(optional-scope): summary`, e.g. `feat(cli): add --json flag` or `fix: reject empty patterns`. Use the types already in the log — `feat`, `fix`, `refactor`, `docs`, `chore`, `test`, `ci`, `build`, `perf`.
+
+This is not cosmetic. Releases are automated with release-please ([ADR 031](./wiki/decisions/031-release-please-automation.md)), which **parses commit subjects** to compute the next version and generate `CHANGELOG.md`. Consequences you must respect:
+
+- `feat:` and `fix:` are the only types that trigger a release (both bump the patch digit while the project is pre-1.0). `refactor`/`docs`/`chore`/`test`/etc. are hidden by release-please's defaults — they neither bump the version nor appear in the changelog (so a Release PR won't visibly update until a `feat:`/`fix:` lands), though the commits still ride along in whatever release ships.
+- A **breaking change** must be marked with `!` after the type (`feat!:`) or a `BREAKING CHANGE:` footer — that's what bumps the minor digit pre-1.0. Never ship a breaking change under a plain `feat:`.
+- A subject that doesn't parse as a Conventional Commit is **silently dropped** from the changelog and the version calculation. A malformed release-relevant commit is therefore worse than a verbose one.
+
+Full release flow is in [`CONTRIBUTING.md` → Releasing](./CONTRIBUTING.md#releasing). When a cycle produces a `keep` commit, its message is held to this same standard.
 
 ### Keep `src/` and `wiki/` in sync.
 

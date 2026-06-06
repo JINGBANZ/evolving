@@ -18,13 +18,13 @@ The contract also requires a uniform `ToolResult { data, isError }` shape, Zod i
 
 ## Decision
 
-The `claude-cli` backend disables every Claude Code built-in tool and exposes the spec's toolset through an in-process MCP server. Each phase runs as a fresh Claude Code subprocess.
+The `claude-code` backend disables every Claude Code built-in tool and exposes the spec's toolset through an in-process MCP server. Each phase runs as a fresh Claude Code subprocess.
 
 ## Alternatives considered
 
 - **Use Claude Code's built-ins as-is and relax the spec.** Rejected: the Tool Layer Contract is load-bearing for safety — spill-to-file guards against mid-diff truncation; exact-match + compound rejection guards against shell injection; framework-disallowed writes guard `.git/`. Softening those to match Claude Code's defaults weakens the system.
 - **Layer `permissions.deny` rules to approximate the spec without disabling built-ins.** Rejected: Bash spawns outside ASRT, so `cat > file` / `cp` / `mv` bypass the OS-level worktree partition and credential-deny set entirely. The approximation leaks at exactly the places the invariants matter most.
-- **Reuse one long-lived Claude Code session across all three phases, via subagent dispatch with per-subagent `tools` palettes.** Saves per-cycle boot overhead (community reports ~50k tokens per subprocess boot). Couples the phases' invariants — tool palettes, system prompts, permissions — through Claude Code's subagent model instead of through explicit `AgentRuntime.run()` arguments, so the orchestrator can no longer specify a phase entirely at its call site. Deferred as an internal optimization of the `claude-cli` adapter; revisit if subscription rate limits or observed token economics force it.
+- **Reuse one long-lived Claude Code session across all three phases, via subagent dispatch with per-subagent `tools` palettes.** Saves per-cycle boot overhead (community reports ~50k tokens per subprocess boot). Couples the phases' invariants — tool palettes, system prompts, permissions — through Claude Code's subagent model instead of through explicit `AgentRuntime.run()` arguments, so the orchestrator can no longer specify a phase entirely at its call site. Deferred as an internal optimization of the `claude-code` adapter; revisit if subscription rate limits or observed token economics force it.
 
 ## Consequences
 

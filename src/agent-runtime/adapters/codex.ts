@@ -36,8 +36,13 @@ import { defaultSpawn, type SpawnFn, StdoutLineBuffer } from "./spawn.js";
 export type { SpawnFn };
 
 export interface CodexRuntimeOptions {
-  /** Codex model id (e.g. `"gpt-5-codex"`, `"gpt-5.4"`). */
-  model: string;
+  /**
+   * Codex model id (e.g. `"gpt-5-codex"`, `"gpt-5.4"`). Optional: when
+   * omitted, the adapter doesn't pass `--model` and codex falls back to
+   * whatever model it's configured to use by default — mirroring how the
+   * claude-code backend defers model choice to the CLI.
+   */
+  model?: string;
   /** Override the spawn function for tests. */
   spawnFn?: SpawnFn;
   /**
@@ -56,7 +61,7 @@ export function createCodexRuntime(opts: CodexRuntimeOptions): AgentRuntime {
 async function runOnceCodex(
   spawnFn: SpawnFn,
   binary: string,
-  model: string,
+  model: string | undefined,
   run: AgentRunOptions,
 ): Promise<AgentResult> {
   const sandbox = sandboxFor(run.role);
@@ -67,8 +72,9 @@ async function runOnceCodex(
     "exec",
     "--cd",
     run.workingDir,
-    "--model",
-    model,
+    // `--model` is only passed when configured; omitting it lets codex use
+    // its own default model.
+    ...(model ? ["--model", model] : []),
     "--sandbox",
     sandbox,
     "--ephemeral",
@@ -89,6 +95,15 @@ async function runOnceCodex(
     guard.settle();
     return makeResult(startedAt, errorMessage(err), 0, "error");
   }
+
+  // Codex takes its prompt from argv, never from stdin. But `codex exec`
+  // (≥0.136) still tries to read stdin whenever stdin isn't a TTY and blocks
+  // until EOF ("Reading additional input from stdin..." on its stderr). The
+  // shared spawn leaves stdin an open pipe — the claude-code adapter streams
+  // its user message over stdin, so the seam can't close it globally — so we
+  // close it here. Without this, codex never gets EOF and hangs the entire
+  // phase, surfacing only as a timeout with zero tokens and no output.
+  child.stdin?.end();
 
   const collected: CollectedEvents = { finalText: "", totalTokens: 0, errors: [] };
   let stderrBuf = "";
@@ -158,7 +173,7 @@ interface CollectedEvents {
  *     text, forwarded to `onActivity` so the CLI can stream "what is the
  *     agent doing" lines. Tool-style items fire on `started` (not
  *     `completed`) so the user sees work as it begins, matching the
- *     claude-cli adapter's `tool_use`-on-emit semantics.
+ *     claude-code adapter's `tool_use`-on-emit semantics.
  */
 function consumeJsonlLine(
   line: string,

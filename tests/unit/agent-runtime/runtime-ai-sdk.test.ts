@@ -202,7 +202,7 @@ describe("createAiSdkRuntime — output extraction", () => {
 });
 
 describe("createAiSdkRuntime — timeout", () => {
-  // Mirror the claude-cli timer-callback race test: a setTimeout that fires
+  // Mirror the claude-code timer-callback race test: a setTimeout that fires
   // *just after* generateText resolves must not flip status to "timeout".
   test("a timer firing after a successful run does not clobber the result", async () => {
     let abortObserved = false;

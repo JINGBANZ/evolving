@@ -5,7 +5,7 @@ import {
 } from "../../../src/agent-runtime/crash-learnings.js";
 
 describe("synthesizeCrashLearnings", () => {
-  describe("reason taxonomy", () => {
+  describe("code taxonomy", () => {
     test.each([
       [{ kind: "stalled" } as CrashCause, "stalled"],
       [{ kind: "timed_out" } as CrashCause, "timed_out"],
@@ -15,8 +15,8 @@ describe("synthesizeCrashLearnings", () => {
         "schema_invalid",
       ],
       [{ kind: "runtime_error", message: "boom" } as CrashCause, "runtime_error"],
-    ])("cause %p → reason %p", (cause, reason) => {
-      expect(synthesizeCrashLearnings("worker", cause).reason).toBe(reason as never);
+    ])("cause %p → code %p", (cause, reason) => {
+      expect(synthesizeCrashLearnings("worker", cause).code).toBe(reason as never);
     });
   });
 
@@ -26,7 +26,7 @@ describe("synthesizeCrashLearnings", () => {
         kind: "runtime_error",
         message: "symlink target outside worktree: /Users/x/.gitconfig",
       });
-      expect(out.reason).toBe("runtime_error");
+      expect(out.code).toBe("runtime_error");
       expect(out.learnings).toContain("Cycle preflight rejected");
       expect(out.learnings).toContain(".gitconfig");
     });
@@ -36,7 +36,7 @@ describe("synthesizeCrashLearnings", () => {
         kind: "runtime_error",
         message: "ENOTFOUND registry.npmjs.org",
       });
-      expect(out.reason).toBe("runtime_error");
+      expect(out.code).toBe("runtime_error");
       expect(out.learnings).toContain("Setup command failed");
       expect(out.learnings).toContain("ENOTFOUND");
     });
@@ -48,7 +48,7 @@ describe("synthesizeCrashLearnings", () => {
         kind: "runtime_error",
         message: "ENOENT npm: command not found",
       });
-      expect(out.reason).toBe("runtime_error");
+      expect(out.code).toBe("runtime_error");
       expect(out.learnings).toContain("Test runner crashed");
       expect(out.learnings).toContain("a human should fix");
     });
@@ -66,7 +66,7 @@ describe("synthesizeCrashLearnings", () => {
         rawOutput: "{ not json",
         zodError: "expected boolean, got string",
       });
-      expect(out.reason).toBe("schema_invalid");
+      expect(out.code).toBe("schema_invalid");
       expect(out.learnings).toContain("Scout produced malformed output");
       expect(out.learnings).toContain("schema-reminder");
       expect(out.learnings).toContain("expected boolean, got string");
@@ -88,7 +88,7 @@ describe("synthesizeCrashLearnings", () => {
         rawOutput: "{ bad",
         zodError: "missing commitHash",
       });
-      expect(out.reason).toBe("schema_invalid");
+      expect(out.code).toBe("schema_invalid");
       expect(out.learnings).toContain("malformed output");
     });
   });
@@ -128,7 +128,7 @@ describe("synthesizeCrashLearnings", () => {
         kind: "runtime_error",
         message: "writeFile rejected 'src/auth/login.ts' as a protected path",
       });
-      expect(out.reason).toBe("runtime_error");
+      expect(out.code).toBe("runtime_error");
       expect(out.learnings).toContain("Worker phase crashed");
       expect(out.learnings).toContain("narrow scope");
       // The message is summarized in but no tool-specific learning is synthesized.
@@ -150,7 +150,7 @@ describe("synthesizeCrashLearnings", () => {
   describe("stalled", () => {
     test("worker → narrow-scope sentence + 'stalled' phrasing", () => {
       const out = synthesizeCrashLearnings("worker", { kind: "stalled" });
-      expect(out.reason).toBe("stalled");
+      expect(out.code).toBe("stalled");
       expect(out.learnings).toContain("Worker phase stalled");
       expect(out.learnings).toContain("inactivity threshold");
     });
@@ -169,7 +169,7 @@ describe("synthesizeCrashLearnings", () => {
   describe("timed_out", () => {
     test("worker timeout → narrow-scope sentence", () => {
       const out = synthesizeCrashLearnings("worker", { kind: "timed_out" });
-      expect(out.reason).toBe("timed_out");
+      expect(out.code).toBe("timed_out");
       expect(out.learnings).toContain("Worker phase timed out");
       expect(out.learnings).toContain("narrow scope");
     });
@@ -188,7 +188,7 @@ describe("synthesizeCrashLearnings", () => {
   describe("token_budget_exhausted", () => {
     test("worker → narrow-scope sentence", () => {
       const out = synthesizeCrashLearnings("worker", { kind: "token_budget_exhausted" });
-      expect(out.reason).toBe("token_budget_exhausted");
+      expect(out.code).toBe("token_budget_exhausted");
       expect(out.learnings).toContain("Worker phase exceeded token budget");
       expect(out.learnings).toContain("narrow scope");
     });

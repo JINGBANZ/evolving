@@ -12,6 +12,8 @@ Add an ADR when a choice is:
 
 Don't add an ADR for trivial preferences, style choices, or things the code already makes obvious.
 
+**Keep it proportional to the change.** A small, local change — a CI flag, a config tweak, a dependency swap — does not warrant an ADR just because a choice was involved, even a defensible one. If the diff is self-explanatory and reversing it is cheap, skip the ADR and let the commit or PR carry the context. ADRs are for choices that are load-bearing **and** whose rationale would be expensive to rediscover. Flooding the log with tiny decisions buries the genuinely load-bearing ones. A durable operational fact (e.g. a one-time external setup step) can live as a short note in [`status.md`](../status.md) instead.
+
 ## What NOT to capture in an ADR
 
 - **How the system works.** Implementation details, APIs, invocation shapes, module layouts, config schemas — these belong in wiki pages. A future contributor asking "how does X work?" should find the answer in the wiki, not by reading ADRs.
@@ -65,12 +67,12 @@ When a decision is reversed, write a new ADR that supersedes the old one. Update
 - [011 — `.git/` mutation block matches any path segment, not just the top level](./011-git-segment-rejection-at-any-depth.md)
 - [012 — Metric commands cannot be shell pipelines; user-config `loc` is not a thing](./012-no-compound-metric-commands.md)
 - [013 — The `ai-sdk` runtime backend uses Vercel AI SDK in-process, not a subagent CLI](./013-ai-sdk-runtime.md) (superseded by 018)
-- [014 — Typed `crashReason` taxonomy alongside human `error` and `learnings`](./014-typed-crash-reason.md)
+- [014 — Typed `crashReason` taxonomy alongside human `error` and `learnings`](./014-typed-crash-reason.md) (amended by 032)
 - [015 — Worktree-isolated agent operation replaces tool-level safety boundaries](./015-worktree-sandbox-architecture.md)
 - [016 — Random-suffixed worktree branches for parallel runs (supersedes 004)](./016-random-suffixed-runs.md)
 - [017 — `@anthropic-ai/sandbox-runtime` for OS process isolation](./017-asrt-process-sandbox.md)
 - [018 — Agent adapters bring their own tools; orchestrator scopes via invocation flags](./018-adapters-bring-their-own-tools.md)
-- [019 — claude-cli adapter relies on Claude Code's host tools and sandbox; drops the Agent SDK](./019-claude-code-sandbox-supersedes-runcommand.md)
+- [019 — claude-code adapter relies on Claude Code's host tools and sandbox; drops the Agent SDK](./019-claude-code-sandbox-supersedes-runcommand.md)
 - [020 — Sandbox `$HOME` and `$TMPDIR` live outside the worktree (per-run state dir)](./020-sandbox-home-tmp-outside-worktree.md)
 - [021 — Set `allowGitConfig: true` on the ASRT profile so test-suite `git init` works under sandbox](./021-allow-git-config-relax-asrt-default.md)
 - [022 — `TestResult.success` tolerates non-zero exit when no tests actually failed](./022-test-runner-success-tolerates-secondary-gates.md) (superseded by 030)
@@ -82,3 +84,5 @@ When a decision is reversed, write a new ADR that supersedes the old one. Update
 - [028 — Clean the managed worktree at preflight so every cycle starts pristine](./028-clean-managed-worktree-on-reset.md)
 - [029 — Group helpers by concern, not one function per file](./029-grouped-helper-modules.md)
 - [030 — Test-runner exit code is authoritative; keep is gated on a baseline-relative regression (supersedes 022)](./030-exit-code-authoritative-regression-gate.md)
+- [031 — Automated releases via release-please + gated OIDC publish](./031-release-please-automation.md)
+- [032 — Merge `crash` into `discard`; the failure taxonomy becomes the discard `code` (amends 014)](./032-merge-crash-into-discard.md)

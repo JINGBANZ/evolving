@@ -26,7 +26,7 @@ If the Security tab is unavailable or you prefer email, contact the maintainer a
 ### What to include
 
 - A description of the issue and its impact (what an attacker can do).
-- Steps to reproduce, including the version (`evolving --version`), backend (`claude-cli` / `codex`), and platform (Linux + bubblewrap version, or macOS version).
+- Steps to reproduce, including the version (`evolving --version`), backend (`claude-code` / `codex`), and platform (Linux + bubblewrap version, or macOS version).
 - Relevant excerpts from `.evolving/runs/<runId>/log.jsonl` if reproduction involves a run.
 - For sandbox bypasses: the deny rule you expected to fire and the observed allowed behavior.
 

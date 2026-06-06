@@ -20,7 +20,7 @@ const minimalConfig = {
   goal: "Improve UX",
   testing: { command: "npm test" },
   runtime: {
-    backend: "claude-cli",
+    backend: "claude-code",
     timeoutMinutes: 15,
     timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
   },
@@ -37,7 +37,7 @@ describe("loadConfig", () => {
       writeFileSync(path, JSON.stringify(minimalConfig));
       const cfg = await loadConfig(path);
       expect(cfg.goal).toBe("Improve UX");
-      expect(cfg.runtime.backend).toBe("claude-cli");
+      expect(cfg.runtime.backend).toBe("claude-code");
     });
   });
 

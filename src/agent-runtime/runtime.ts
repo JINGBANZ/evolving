@@ -1,7 +1,7 @@
 /**
  * Agent runtime — the pluggable boundary that drives each pipeline phase
  * (Scout, Worker, Gatekeeper, Retrospector) as an agent session. Three
- * adapter modules ship under `./adapters/`: `claude-cli` (spawns the
+ * adapter modules ship under `./adapters/`: `claude-code` (spawns the
  * `claude` CLI per phase, driving it via stream-json on stdin/stdout
  * with per-role inline `--settings` JSON), `ai-sdk` (in-process call to
  * AI SDK v6's `generateText` with an empty `ToolSet`; hidden from
@@ -15,22 +15,22 @@
  * under `./adapters/`.
  *
  * **Per-role scope is the adapter's responsibility, not the orchestrator's.**
- * `claude-cli` emits per-role inline `--settings` JSON gating reads, writes,
+ * `claude-code` emits per-role inline `--settings` JSON gating reads, writes,
  * shell, and network at the kernel + permission layers; `codex` flips
  * `--sandbox=read-only|workspace-write` per role; `ai-sdk` runs without
  * tool calls. The orchestrator passes the role through `AgentRunOptions`
  * and lets each adapter map it to its host's confinement primitives. Per
  * [ADR 019](../../wiki/decisions/019-claude-code-sandbox-supersedes-runcommand.md).
  *
- * **Streaming.** `claude-cli` and `codex` parse JSONL event streams from
- * the subprocess line-by-line — claude-cli also tracks event arrival
+ * **Streaming.** `claude-code` and `codex` parse JSONL event streams from
+ * the subprocess line-by-line — claude-code also tracks event arrival
  * timestamps for stall detection. `ai-sdk` is a single `generateText`
  * Promise resolution with no intermediate event channel.
  */
 
 import type { Config } from "../schema/config.js";
 import { createAiSdkRuntime } from "./adapters/ai-sdk.js";
-import { createClaudeCliRuntime, type SpawnFn } from "./adapters/claude-cli.js";
+import { createClaudeCodeRuntime, type SpawnFn } from "./adapters/claude-code.js";
 import { createCodexRuntime } from "./adapters/codex.js";
 import type { AgentRuntime } from "./types.js";
 
@@ -43,12 +43,12 @@ export {
   UnknownProviderError,
 } from "./adapters/ai-sdk.js";
 export {
-  type ClaudeCliRuntimeOptions,
-  createClaudeCliRuntime,
+  type ClaudeCodeRuntimeOptions,
+  createClaudeCodeRuntime,
   // Renamed at re-export to avoid a collision with the codex adapter's
   // `SpawnFn` (same shape, different binary).
-  type SpawnFn as ClaudeCliSpawnFn,
-} from "./adapters/claude-cli.js";
+  type SpawnFn as ClaudeCodeSpawnFn,
+} from "./adapters/claude-code.js";
 export {
   type CodexRuntimeOptions,
   createCodexRuntime,
@@ -59,18 +59,18 @@ export type { AgentResult, AgentRole, AgentRunOptions, AgentRuntime } from "./ty
 /**
  * Optional per-backend test seams threaded into adapter constructors by
  * {@link runtimeFromConfig}. Production callers omit this argument; tests
- * pass a fake `claudeCliSpawn` so the dispatcher's threading of
+ * pass a fake `claudeCodeSpawn` so the dispatcher's threading of
  * `allowedDomains` can be observed without a real `claude` binary on PATH.
  *
  * The seams are deliberately narrow — only the spawn injection points the
  * existing adapter constructors already expose. Adding a knob here is
- * cheaper than module-mocking `./adapters/claude-cli.js` (process-global
+ * cheaper than module-mocking `./adapters/claude-code.js` (process-global
  * + leaky across test files) and avoids inventing parallel construction
  * APIs the dispatcher would have to maintain.
  */
 export interface RuntimeFromConfigOverrides {
-  /** Replace the claude-cli adapter's `spawn` seam. */
-  claudeCliSpawn?: SpawnFn;
+  /** Replace the claude-code adapter's `spawn` seam. */
+  claudeCodeSpawn?: SpawnFn;
 }
 
 /**
@@ -81,7 +81,7 @@ export interface RuntimeFromConfigOverrides {
  * Note: for `backend: "ai-sdk"`, construction resolves the model id to a
  * provider package (failing fast on an unknown prefix) but does not validate
  * the provider's API key (e.g. `DEEPSEEK_API_KEY`). A missing key surfaces
- * as a `cycle 1: crash` with the auth error in the log — caught by the
+ * as a `cycle 1: discard` with the auth error in the log — caught by the
  * adapter's try/catch around `generateText`.
  */
 export function runtimeFromConfig(
@@ -95,13 +95,13 @@ export function runtimeFromConfig(
   // tests cover every reachable arm + a synthetic "totally-not-a-backend"
   // exercising the defensive throw, so the per-file coverage floor holds.
   switch (r.backend) {
-    case "claude-cli":
+    case "claude-code":
       // Per-cycle `logPath` is threaded through `AgentRunOptions` (set only
       // for the retrospector role by `runAgent`), not through the
       // constructor — so the dispatcher only owns the `allowedDomains` knob.
-      return createClaudeCliRuntime({
+      return createClaudeCodeRuntime({
         allowedDomains: r.allowedDomains ?? ["api.anthropic.com"],
-        spawnFn: overrides.claudeCliSpawn,
+        spawnFn: overrides.claudeCodeSpawn,
       });
     case "ai-sdk":
       return createAiSdkRuntime({ model: r.model, maxSteps: r.maxSteps });

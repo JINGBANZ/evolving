@@ -1,7 +1,7 @@
 /**
- * Classifies a cycle crash into both:
- *   - a machine-readable `crashReason` enum (for the Retrospector and
- *     external clustering), and
+ * Classifies a cycle failure into both:
+ *   - a machine-readable discard `code` (for the Retrospector and external
+ *     clustering), and
  *   - a one-sentence `learnings` string (for the next Scout to read).
  *
  * Pure and deterministic — given the same `(phase, cause)` input it
@@ -9,18 +9,25 @@
  *
  * Why this lives outside the agent loop: agents produce `learnings`
  * for their own outcomes (Gatekeeper for keep/discard, Scout for
- * idle). A crash by definition means the agent didn't finish, so the
- * orchestrator has to synthesize the entry itself.
+ * idle). A failure by definition means the agent didn't finish, so the
+ * orchestrator has to synthesize the entry itself — a failure-origin
+ * discard (formerly a `crash`; see ADR 032).
  *
  * The dispatch is keyed on `(phase, cause.kind)`. The orchestrator
  * already has the structured cause at every throw site — there is no
  * string-sniffing here.
  */
 
-import type { CrashEntry, CrashReason } from "../schema/log-entry.js";
+import type { CyclePhase, DiscardCode } from "../schema/log-entry.js";
 import { summarize } from "../util/strings.js";
 
-type CrashPhase = CrashEntry["phase"];
+type CrashPhase = CyclePhase;
+
+/** The subset of {@link DiscardCode} produced by a failure (not a Gatekeeper verdict). */
+type FailureCode = Extract<
+  DiscardCode,
+  "stalled" | "timed_out" | "token_budget_exhausted" | "schema_invalid" | "runtime_error"
+>;
 
 /**
  * Structured cause supplied by the orchestrator at a crash site.
@@ -47,7 +54,7 @@ export type CrashCause =
   | { kind: "runtime_error"; message: string };
 
 export interface CrashClassification {
-  reason: CrashReason;
+  code: FailureCode;
   learnings: string;
 }
 
@@ -55,7 +62,7 @@ export function synthesizeCrashLearnings(
   phase: CrashPhase,
   cause: CrashCause,
 ): CrashClassification {
-  return { reason: cause.kind, learnings: deriveLearnings(phase, cause) };
+  return { code: cause.kind, learnings: deriveLearnings(phase, cause) };
 }
 
 function deriveLearnings(phase: CrashPhase, cause: CrashCause): string {

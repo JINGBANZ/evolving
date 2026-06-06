@@ -6,7 +6,7 @@
  * need the *same* TOCTOU-safe setup. Encapsulating it here removes the
  * drift-prone duplication of that correctness-critical ~15-line block.
  *
- * The `claude-cli` adapter deliberately does **not** use this guard: its
+ * The `claude-code` adapter deliberately does **not** use this guard: its
  * abort path is entangled with stall detection (an extra `abort()` driven by
  * an idle-output watchdog), so it keeps its own bespoke wiring.
  */

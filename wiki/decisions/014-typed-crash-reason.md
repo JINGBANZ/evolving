@@ -1,6 +1,6 @@
 # 014. Typed `crashReason` taxonomy alongside human `error` and `learnings`
 
-**Status:** accepted
+**Status:** accepted (amended by [032](./032-merge-crash-into-discard.md) — the taxonomy now lives on `DiscardEntry` as `code`, after `crash` was merged into `discard`)
 
 ## Context
 
@@ -18,7 +18,7 @@ Two problems with strings only:
 
 `CrashEntry` gains a required `crashReason: CrashReason` field with five values:
 
-- `stalled` — runtime detected event-stream inactivity past its threshold and aborted (claude-cli backend; see [`runtime.md`](../runtime.md) Tripwires).
+- `stalled` — runtime detected event-stream inactivity past its threshold and aborted (claude-code backend; see [`runtime.md`](../runtime.md) Tripwires).
 - `timed_out` — runtime's abort timer fired (wall-clock budget elapsed regardless of activity).
 - `token_budget_exhausted` — `safety.maxTokensPerCycle` crossed after a phase returned.
 - `schema_invalid` — agent's structured output failed Zod validation even after the one-shot retry.

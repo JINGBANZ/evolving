@@ -128,7 +128,7 @@ describe("default prompts", () => {
     expect(p).toContain("non-binary success criterion");
     expect(p).toContain("test-weakening");
     expect(p).toMatch(/timed_out|token_budget_exhausted/);
-    expect(p).toContain("crashReason");
+    expect(p).toContain('code: "stalled"');
     expect(p).toContain("confusions");
     // Unified diff suggestions with rationale.
     expect(p).toContain("unified diff");

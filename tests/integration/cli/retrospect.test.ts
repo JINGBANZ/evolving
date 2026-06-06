@@ -53,10 +53,12 @@ function discardEntry(cycle: number, reason: string): CycleEntry {
     cycle,
     timestamp: new Date(2026, 0, cycle).toISOString(),
     status: "discard",
+    code: "rejected",
     duration_s: 60,
     tokens: { scout: 100, worker: 800, gatekeeper: 100 },
     task: `task ${cycle}`,
     reason,
+    phase: "gatekeeper",
     diffStats: emptyDiff,
     learnings: "n/a",
   };
@@ -68,7 +70,7 @@ function writeBaseConfig(cwd: string, windowSize = 10): void {
     goal: "test goal",
     testing: { command: "bun test" },
     runtime: {
-      backend: "claude-cli",
+      backend: "claude-code",
       timeoutMinutes: 30,
       timeBudget: { scout: 1, worker: 2, gatekeeper: 1 },
     },

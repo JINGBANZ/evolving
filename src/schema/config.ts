@@ -62,15 +62,15 @@ export const RuntimeEnvSchema = z.object({
 // output type stays `T | undefined`. Behavioural defaults (network="allow",
 // env.passthrough=[]) are applied at consumer-time via small helpers, mirroring
 // how `getTestFilePatterns` resolves the diff fallback below.
-const claudeCliRuntime = z.object({
-  backend: z.literal("claude-cli"),
+const claudeCodeRuntime = z.object({
+  backend: z.literal("claude-code"),
   timeoutMinutes: z.number().positive(),
   timeBudget,
   network: RuntimeNetworkSchema.optional(),
   env: RuntimeEnvSchema.optional(),
   /**
    * Hosts the agent's bash sandbox is allowed to reach. Read by
-   * `runtimeFromConfig` and threaded into the claude-cli adapter for
+   * `runtimeFromConfig` and threaded into the claude-code adapter for
    * inline `--settings` JSON (`sandbox.network.allowedDomains`). When
    * omitted, the dispatcher falls back to `["api.anthropic.com"]` —
    * the model API host is the project-wide default. Per-project
@@ -102,11 +102,13 @@ const codexRuntime = z.object({
   backend: z.literal("codex"),
   /**
    * Codex model id (e.g. "gpt-5-codex", "gpt-5.4"). Passed verbatim to
-   * `codex exec --model`. Authentication is the user's responsibility; the
-   * adapter assumes a working codex install (see codex's own docs for the
-   * supported auth mechanisms).
+   * `codex exec --model`. Optional: when omitted, the adapter drops the
+   * `--model` flag and codex uses its own configured default model (like
+   * the claude-code backend, which never takes a model). Authentication is
+   * the user's responsibility; the adapter assumes a working codex install
+   * (see codex's own docs for the supported auth mechanisms).
    */
-  model: z.string().min(1),
+  model: z.string().min(1).optional(),
   timeoutMinutes: z.number().positive(),
   timeBudget,
   network: RuntimeNetworkSchema.optional(),
@@ -119,7 +121,7 @@ export const config = z.object({
   testing: z.object({
     command: z.string().min(1),
   }),
-  runtime: z.discriminatedUnion("backend", [claudeCliRuntime, aiSdkRuntime, codexRuntime]),
+  runtime: z.discriminatedUnion("backend", [claudeCodeRuntime, aiSdkRuntime, codexRuntime]),
   // `setup` and `diff` are `.optional()` (no default) so the inferred output
   // type leaves them undefined when omitted.
   setup: SetupSchema.optional(),

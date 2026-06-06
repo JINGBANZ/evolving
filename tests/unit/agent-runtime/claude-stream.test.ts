@@ -85,7 +85,7 @@ describe("parseClaudeStreamLine", () => {
     // tool_result events are dropped from the structured event list — they're
     // noisy and the user only needs to see what's being *started*, not echoed
     // back. Stall detection still treats the raw line as proof of life
-    // (claude-cli.ts), so the parser doesn't need to surface them.
+    // (claude-code.ts), so the parser doesn't need to surface them.
     const line = JSON.stringify({
       type: "user",
       message: {

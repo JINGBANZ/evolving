@@ -1,5 +1,5 @@
 /**
- * `claude-cli` adapter — drives the `claude` CLI as a subprocess with
+ * `claude-code` adapter — drives the `claude` CLI as a subprocess with
  * `--output-format=stream-json` and `--settings='<inline json>'` for
  * per-role OS isolation. Per ADR 019, Claude Code's host sandbox
  * (Seatbelt on macOS, bubblewrap on Linux) confines the agent's Bash
@@ -42,7 +42,7 @@ export type { SpawnFn };
  */
 const STALL_TIMEOUT_MS = 120_000;
 
-export interface ClaudeCliRuntimeOptions {
+export interface ClaudeCodeRuntimeOptions {
   /** Override the spawn function for tests. */
   spawnFn?: SpawnFn;
   /**
@@ -66,7 +66,7 @@ export interface ClaudeCliRuntimeOptions {
   stallTimeoutMs?: number;
 }
 
-export function createClaudeCliRuntime(opts: ClaudeCliRuntimeOptions): AgentRuntime {
+export function createClaudeCodeRuntime(opts: ClaudeCodeRuntimeOptions): AgentRuntime {
   const spawnFn = opts.spawnFn ?? defaultSpawn;
   const binary = opts.binary ?? "claude";
   const stallTimeoutMs = opts.stallTimeoutMs ?? STALL_TIMEOUT_MS;
@@ -97,7 +97,7 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
   // always set this; surfacing a clear error is friendlier than letting
   // `buildClaudeSettings` see an undefined role.
   if (!run.role) {
-    throw new Error("createClaudeCliRuntime requires AgentRunOptions.role");
+    throw new Error("createClaudeCodeRuntime requires AgentRunOptions.role");
   }
   const startedAt = Date.now();
   let settings: object;
@@ -121,7 +121,7 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     "--output-format=stream-json",
     "--input-format=stream-json",
     // `--print` + `--output-format=stream-json` requires `--verbose` per the
-    // Claude CLI's own validation — without it the child exits 1 with
+    // Claude Code's own validation — without it the child exits 1 with
     // "When using --print, --output-format=stream-json requires --verbose"
     // and the cycle records a runtime_error crash before the agent runs.
     "--verbose",

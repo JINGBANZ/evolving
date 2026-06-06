@@ -23,11 +23,11 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createClaudeCliRuntime } from "../../../src/agent-runtime/runtime.js";
+import { createClaudeCodeRuntime } from "../../../src/agent-runtime/runtime.js";
 
 const enabled = process.env.EVOLVING_E2E === "1";
 
-describe("claude-cli runtime — real subprocess smoke", () => {
+describe("claude-code runtime — real subprocess smoke", () => {
   test.skipIf(!enabled)(
     "drives a real Claude Code subprocess and returns the requested JSON",
     async () => {
@@ -36,7 +36,7 @@ describe("claude-cli runtime — real subprocess smoke", () => {
         // A trivial file so the read-only tools have something to discover.
         writeFileSync(join(cwd, "README.md"), "smoke fixture\n");
 
-        const runtime = createClaudeCliRuntime({ allowedDomains: ["api.anthropic.com"] });
+        const runtime = createClaudeCodeRuntime({ allowedDomains: ["api.anthropic.com"] });
         const result = await runtime.run({
           systemPrompt: [
             "You are exercising a smoke test. Ignore your usual planning behavior.",

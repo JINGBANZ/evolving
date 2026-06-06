@@ -140,7 +140,7 @@ export async function retrospectCommand(
       // the preamble. cycleNumber 0 + empty history are inert placeholders.
       preamble: { cycleNumber: 0, historySummary: "" },
       onActivity: (event) => {
-        const line = formatActivityLine(event);
+        const line = formatActivityLine(event, opts.cwd);
         if (line) io.print(`      ${line}`);
       },
     },
@@ -271,10 +271,9 @@ function cycleRange(window: CycleEntry[]): { first: number; last: number } | nul
 function countByStatus(window: CycleEntry[]): {
   keep: number;
   discard: number;
-  crash: number;
   idle: number;
 } {
-  const counts = { keep: 0, discard: 0, crash: 0, idle: 0 };
+  const counts = { keep: 0, discard: 0, idle: 0 };
   for (const e of window) counts[e.status]++;
   return counts;
 }

@@ -83,7 +83,21 @@ There's no separate `prettier` or `eslint` — Biome is the single source of tru
 3. **Run `bun run gate`** locally. It must pass cleanly.
 4. **Update the wiki** if your change touches anything the spec documents (agent outputs, log entries, CLI surface, tools, runtime guarantees). The rule from `CLAUDE.md`: `src/` must never contradict the wiki at the contract level. Pure internal helpers and performance tweaks don't need a wiki edit.
 5. **Open a PR.** Describe what changed and why, not how — the diff shows how. If the change is non-obvious, link the relevant wiki section or ADR.
-6. **CI runs the same gate** plus a build verification. Green CI is required before merge.
+6. **CI runs the same gate** plus a build verification on every PR. Green CI is required before merge.
+
+Write [Conventional Commit](https://www.conventionalcommits.org/) messages (`feat:`, `fix:`, `refactor:`, `docs:`, `chore:`, `test:`, `ci:`, optionally scoped like `feat(cli):`). They're not just style — they drive versioning and the changelog (see [Releasing](#releasing)).
+
+## Releasing
+
+Releases are automated with [release-please](https://github.com/googleapis/release-please-action); the rationale is in [ADR 031](./wiki/decisions/031-release-please-automation.md). You never bump a version or push a tag by hand.
+
+**How it works:**
+
+1. Every push to `main` updates a standing **Release PR** titled like `chore(main): release X.Y.Z`. release-please reads the Conventional Commits since the last release and recomputes the next version and `CHANGELOG.md`. **While the project is pre-1.0** (`bump-patch-for-minor-pre-major` + `bump-minor-pre-major` in `release-please-config.json`): `fix:` and `feat:` both bump **patch** (`0.1.0 → 0.1.1`), and a breaking change (`feat!:` / `BREAKING CHANGE:` footer) bumps **minor** (`0.1.0 → 0.2.0`); `1.0.0` only happens when you deliberately raise it. After 1.0 the standard `fix→patch`, `feat→minor`, `breaking→major` ladder applies. `refactor`/`docs`/`chore`/`test`/`ci`/`build`/`style` commits neither bump the version nor appear in the changelog — release-please hides them by default, so a Release PR won't visibly change until a `feat:`/`fix:` lands (the commits are still part of whatever release ships).
+2. Commits **accumulate** into that one PR — it's a live preview of the next release. There's no PR per commit, and nothing publishes until you act.
+3. **To cut a release, merge the Release PR.** That is the *only* release path. Merging it tags the commit, creates the GitHub Release, runs the full `gate` on that exact commit, and — only if green — publishes to npm via Trusted Publishing (OIDC, no token secret). A red commit cannot be published.
+
+So the release decision is just "merge the Release PR when the accumulated changes are worth shipping." Everything downstream is automatic.
 
 ## When to write an ADR
 

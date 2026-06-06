@@ -1,5 +1,5 @@
 /**
- * Event-stream stall detector for the `claude-cli` adapter. The CLI emits a
+ * Event-stream stall detector for the `claude-code` adapter. The CLI emits a
  * JSONL event stream on stdout; if that stream goes silent for longer than a
  * threshold the agent has wedged and the run must be aborted. This is the one
  * piece of correctness-critical machinery the shared {@link AbortTimeoutGuard}
@@ -23,7 +23,7 @@ export class StallDetector {
    * @param thresholdMs Inactivity window after which the stream is considered
    *   stalled.
    * @param onStall Invoked once when the window is first exceeded — the
-   *   `claude-cli` adapter wires this to its `AbortController.abort()`.
+   *   `claude-code` adapter wires this to its `AbortController.abort()`.
    */
   constructor(thresholdMs: number, onStall: () => void) {
     // Poll at half the threshold so a real stall is caught within

@@ -6,7 +6,7 @@
     "coverageThreshold": 80
   },
   "runtime": {
-    "backend": "claude-cli",
+    "backend": "codex",
     "timeoutMinutes": 15,
     "timeBudget": {
       "scout": 5,

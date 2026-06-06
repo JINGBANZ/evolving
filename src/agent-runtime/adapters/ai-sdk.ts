@@ -142,7 +142,7 @@ async function runOnceAiSdk(
   const stop: StopCondition<ToolSet> = stepCountIs(maxSteps);
 
   const startedAt = Date.now();
-  // Same race-guard pattern as the claude-cli backend — a setTimeout that
+  // Same race-guard pattern as the claude-code backend — a setTimeout that
   // fires *just after* generateText resolves must not flip status to
   // "timeout" and discard a real result. Shared with the codex adapter via
   // AbortTimeoutGuard.
@@ -194,7 +194,7 @@ async function runOnceAiSdk(
 }
 
 /**
- * Sum the same rate-limit-relevant fields as the claude-cli backend's
+ * Sum the same rate-limit-relevant fields as the claude-code backend's
  * token sum: non-cached input + cache reads + cache writes + output. AI SDK's
  * `LanguageModelUsage` exposes the cache breakdown via `inputTokenDetails`;
  * `inputTokens` is the *total* input including cached portions, so summing

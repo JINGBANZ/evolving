@@ -130,7 +130,7 @@ export const retrospectorOutput = z.object({
           .describe("Cycle numbers cited as evidence for this pattern."),
       }),
     )
-    .describe("Clusters of related discards, crashes, or idles across the analyzed window."),
+    .describe("Clusters of related discards or idles across the analyzed window."),
   suggestions: z
     .array(
       z.object({

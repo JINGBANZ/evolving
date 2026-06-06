@@ -120,7 +120,7 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
     goal: "Improve UX of the app",
     testing: { command: "sh test.sh" },
     runtime: {
-      backend: "claude-cli",
+      backend: "claude-code",
       timeoutMinutes: 15,
       timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
     },
@@ -455,7 +455,8 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCycle — happy path", () => {
       expect(after).toBe(before); // git reset --hard happened
       if (result.status === "discard") {
         expect(result.reason).toContain("criterion failed");
-        expect(result.diffStats.codeFilesChanged).toContain("feat.ts");
+        expect(result.code).toBe("rejected");
+        expect(result.diffStats?.codeFilesChanged).toContain("feat.ts");
       }
     });
   });
@@ -627,7 +628,7 @@ exit 1
 });
 
 describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCycle — crash paths", () => {
-  test("baseline test failure → CrashEntry with phase: baseline", async () => {
+  test("baseline test failure → failure-origin discard with phase: baseline", async () => {
     await withCycleRepo(
       {
         testScript: `#!/bin/sh
@@ -638,11 +639,11 @@ exit 2
       async (cwd) => {
         const { runtime, calls } = fakeRuntime([]);
         const result = await runCycle(baseDeps(cwd, runtime));
-        expect(result.status).toBe("crash");
-        if (result.status === "crash") {
+        expect(result.status).toBe("discard");
+        if (result.status === "discard") {
           expect(result.phase).toBe("baseline");
-          expect(result.crashReason).toBe("runtime_error");
-          expect(result.error).toContain("test runner exploded");
+          expect(result.code).toBe("runtime_error");
+          expect(result.reason).toContain("test runner exploded");
           expect(result.learnings).toContain("test setup is broken");
         }
         expect(calls).toHaveLength(0); // no agent ever ran
@@ -650,20 +651,20 @@ exit 2
     );
   });
 
-  test("Scout runtime timeout → CrashEntry with phase: scout", async () => {
+  test("Scout runtime timeout → failure-origin discard with phase: scout", async () => {
     await withCycleRepo({}, async (cwd) => {
       const { runtime } = fakeRuntime([timeout("scout")]);
       const result = await runCycle(baseDeps(cwd, runtime));
-      expect(result.status).toBe("crash");
-      if (result.status === "crash") {
+      expect(result.status).toBe("discard");
+      if (result.status === "discard") {
         expect(result.phase).toBe("scout");
-        expect(result.crashReason).toBe("timed_out");
-        expect(result.error).toContain("timed out");
+        expect(result.code).toBe("timed_out");
+        expect(result.reason).toContain("timed out");
       }
     });
   });
 
-  test("Worker schema-fail → CrashEntry with phase: worker; reset to checkpoint", async () => {
+  test("Worker schema-fail → failure-origin discard with phase: worker; reset to checkpoint", async () => {
     await withCycleRepo({}, async (cwd) => {
       // The handler matches on every Worker call, so both `runAgent`'s
       // first attempt and its one-shot retry receive the same malformed
@@ -708,14 +709,14 @@ exit 2
         encoding: "utf8",
       }).stdout.trim();
 
-      expect(result.status).toBe("crash");
+      expect(result.status).toBe("discard");
       // The Worker's orphan commit must not survive a phase-fail.
       expect(after).toBe(before);
-      if (result.status === "crash") {
+      if (result.status === "discard") {
         expect(result.phase).toBe("worker");
-        expect(result.crashReason).toBe("schema_invalid");
-        expect(result.error).toContain("schema validation");
-        expect(result.error).toContain("not valid"); // raw-output excerpt
+        expect(result.code).toBe("schema_invalid");
+        expect(result.reason).toContain("schema validation");
+        expect(result.reason).toContain("not valid"); // raw-output excerpt
       }
     });
   });
@@ -764,12 +765,12 @@ exit 2
         encoding: "utf8",
       }).stdout.trim();
 
-      expect(result.status).toBe("crash");
+      expect(result.status).toBe("discard");
       expect(after).toBe(before); // orphan Worker commit must be gone
-      if (result.status === "crash") {
+      if (result.status === "discard") {
         expect(result.phase).toBe("worker");
-        expect(result.crashReason).toBe("token_budget_exhausted");
-        expect(result.error).toContain("token budget");
+        expect(result.code).toBe("token_budget_exhausted");
+        expect(result.reason).toContain("token budget");
       }
     });
   });
@@ -829,7 +830,7 @@ exit 2
     });
   });
 
-  test("Worker under-stages new file → crash with reset; worktree-clean assertion fires", async () => {
+  test("Worker under-stages new file → failure-origin discard with reset; worktree-clean assertion fires", async () => {
     await withCycleRepo({}, async (cwd) => {
       const runtime: AgentRuntime = {
         async run(opts: AgentRunOptions) {
@@ -869,20 +870,20 @@ exit 2
         encoding: "utf8",
       }).stdout.trim();
 
-      expect(result.status).toBe("crash");
+      expect(result.status).toBe("discard");
       // The Worker's partial commit must not survive — keep semantics
       // require a clean Gatekeeper verdict, which we never reached.
       expect(after).toBe(before);
-      if (result.status === "crash") {
+      if (result.status === "discard") {
         expect(result.phase).toBe("worker");
-        expect(result.crashReason).toBe("runtime_error");
-        expect(result.error).toContain("Worker commit incomplete");
-        expect(result.error).toContain("new.ts");
+        expect(result.code).toBe("runtime_error");
+        expect(result.reason).toContain("Worker commit incomplete");
+        expect(result.reason).toContain("new.ts");
       }
     });
   });
 
-  test("Gatekeeper crash resets to checkpoint", async () => {
+  test("Gatekeeper failure (discard) resets to checkpoint", async () => {
     await withCycleRepo({}, async (cwd) => {
       const runtime: AgentRuntime = {
         async run(opts: AgentRunOptions) {
@@ -923,16 +924,16 @@ exit 2
         encoding: "utf8",
       }).stdout.trim();
 
-      expect(result.status).toBe("crash");
+      expect(result.status).toBe("discard");
       expect(after).toBe(before);
-      if (result.status === "crash") {
+      if (result.status === "discard") {
         expect(result.phase).toBe("gatekeeper");
-        expect(result.crashReason).toBe("timed_out");
+        expect(result.code).toBe("timed_out");
       }
     });
   });
 
-  test("Scout runtime status:stalled → crashReason: stalled", async () => {
+  test("Scout runtime status:stalled → code: stalled", async () => {
     await withCycleRepo({}, async (cwd) => {
       const runtime: AgentRuntime = {
         async run() {
@@ -940,17 +941,17 @@ exit 2
         },
       };
       const result = await runCycle(baseDeps(cwd, runtime));
-      expect(result.status).toBe("crash");
-      if (result.status === "crash") {
+      expect(result.status).toBe("discard");
+      if (result.status === "discard") {
         expect(result.phase).toBe("scout");
-        expect(result.crashReason).toBe("stalled");
-        expect(result.error).toContain("stalled");
+        expect(result.code).toBe("stalled");
+        expect(result.reason).toContain("stalled");
         expect(result.learnings).toContain("Scout phase stalled");
       }
     });
   });
 
-  test("Scout runtime status:error → crashReason: runtime_error", async () => {
+  test("Scout runtime status:error → code: runtime_error", async () => {
     await withCycleRepo({}, async (cwd) => {
       const runtime: AgentRuntime = {
         async run() {
@@ -958,16 +959,16 @@ exit 2
         },
       };
       const result = await runCycle(baseDeps(cwd, runtime));
-      expect(result.status).toBe("crash");
-      if (result.status === "crash") {
+      expect(result.status).toBe("discard");
+      if (result.status === "discard") {
         expect(result.phase).toBe("scout");
-        expect(result.crashReason).toBe("runtime_error");
-        expect(result.error).toContain("agent runtime error");
+        expect(result.code).toBe("runtime_error");
+        expect(result.reason).toContain("agent runtime error");
       }
     });
   });
 
-  test("Catch-all: runtime that throws unexpectedly → crashReason: runtime_error", async () => {
+  test("Catch-all: runtime that throws unexpectedly → code: runtime_error", async () => {
     await withCycleRepo({}, async (cwd) => {
       const runtime: AgentRuntime = {
         async run() {
@@ -975,20 +976,20 @@ exit 2
         },
       };
       const result = await runCycle(baseDeps(cwd, runtime));
-      expect(result.status).toBe("crash");
-      if (result.status === "crash") {
+      expect(result.status).toBe("discard");
+      if (result.status === "discard") {
         // First runtime call is Scout; the throw propagates through runAgent
         // and lands in runCycle's outer catch.
         expect(result.phase).toBe("scout");
-        expect(result.crashReason).toBe("runtime_error");
-        expect(result.error).toContain("unexpected runtime explosion");
+        expect(result.code).toBe("runtime_error");
+        expect(result.reason).toContain("unexpected runtime explosion");
       }
     });
   });
 });
 
 describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCycle — token budget", () => {
-  test("token cap exceeded after Scout phase → crash with phase: scout", async () => {
+  test("token cap exceeded after Scout phase → failure-origin discard with phase: scout", async () => {
     await withCycleRepo({}, async (cwd) => {
       const { runtime } = fakeRuntime([
         // Scout returns a valid task BUT spends too many tokens.
@@ -1010,11 +1011,11 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCycle — token budget", () => {
         },
       });
       const result = await runCycle(deps);
-      expect(result.status).toBe("crash");
-      if (result.status === "crash") {
+      expect(result.status).toBe("discard");
+      if (result.status === "discard") {
         expect(result.phase).toBe("scout");
-        expect(result.crashReason).toBe("token_budget_exhausted");
-        expect(result.error).toContain("token budget");
+        expect(result.code).toBe("token_budget_exhausted");
+        expect(result.reason).toContain("token budget");
       }
     });
   });
@@ -1370,10 +1371,10 @@ describe("runCycle — preflight phase (Task 27)", () => {
         worktreeRoot,
       });
 
-      expect(result.status).toBe("crash");
-      if (result.status === "crash") {
+      expect(result.status).toBe("discard");
+      if (result.status === "discard") {
         expect(result.phase).toBe("preflight");
-        expect(result.error).toContain("bare-repo plant detected");
+        expect(result.reason).toContain("bare-repo plant detected");
         expect(result.learnings).toContain("preflight rejected the worktree state");
       }
       expect(calls).toHaveLength(0);
@@ -1398,10 +1399,10 @@ describe("runCycle — preflight phase (Task 27)", () => {
           runId: "plant2",
           worktreeRoot,
         });
-        expect(result.status).toBe("crash");
-        if (result.status === "crash") {
+        expect(result.status).toBe("discard");
+        if (result.status === "discard") {
           expect(result.phase).toBe("preflight");
-          expect(result.error).toContain("symlink");
+          expect(result.reason).toContain("symlink");
         }
       } finally {
         rmSync(outside, { recursive: true, force: true });
@@ -1461,16 +1462,16 @@ describe("runCycle — preflight phase (Task 27)", () => {
         worktreeRoot,
         sandbox,
       });
-      expect(result.status).toBe("crash");
+      expect(result.status).toBe("discard");
       // The post-Worker worktree-clean assertion does `git status`, which
       // is itself an orchestrator-side git invocation — so it gets a scrub
       // immediately before. That scrub catches the Worker's plant within
       // the worker phase (one phase earlier than the diff-classifier scrub
       // used to catch it; the security property is identical, the phase
       // attribution shifts to whoever did the planting).
-      if (result.status === "crash") {
+      if (result.status === "discard") {
         expect(result.phase).toBe("worker");
-        expect(result.error).toContain("bare-repo plant detected");
+        expect(result.reason).toContain("bare-repo plant detected");
       }
     });
   });
@@ -1495,7 +1496,7 @@ describe("runCycle — preflight phase (Task 27)", () => {
     });
   });
 
-  test("Worker under-stages a new file in the managed worktree → crash with reset", async () => {
+  test("Worker under-stages a new file in the managed worktree → failure-origin discard with reset", async () => {
     await withWorktreeSetup("understage-wt", async ({ worktreeRoot }) => {
       const runtime: AgentRuntime = {
         async run(opts) {
@@ -1541,12 +1542,12 @@ describe("runCycle — preflight phase (Task 27)", () => {
         encoding: "utf8",
       }).stdout.trim();
 
-      expect(result.status).toBe("crash");
+      expect(result.status).toBe("discard");
       expect(after).toBe(before); // partial commit reset away
-      if (result.status === "crash") {
+      if (result.status === "discard") {
         expect(result.phase).toBe("worker");
-        expect(result.error).toContain("Worker commit incomplete");
-        expect(result.error).toContain("new.ts");
+        expect(result.reason).toContain("Worker commit incomplete");
+        expect(result.reason).toContain("new.ts");
       }
     });
   });
@@ -1716,7 +1717,7 @@ describe("runCycle — setup phase (Task 27)", () => {
     });
   });
 
-  test("setup failure mid-run → phase: setup crash; next cycle could retry", async () => {
+  test("setup failure mid-run → phase: setup failure (discard); next cycle could retry", async () => {
     await withWorktreeSetup("setup4", async ({ worktreeRoot, runDir }) => {
       const stamp = join(runDir, "last-install");
       writeFileSync(join(worktreeRoot, "package.json"), '{"name":"x"}');
@@ -1755,11 +1756,11 @@ describe("runCycle — setup phase (Task 27)", () => {
         sandbox,
         lastInstallStamp: stamp,
       });
-      expect(result.status).toBe("crash");
-      if (result.status === "crash") {
+      expect(result.status).toBe("discard");
+      if (result.status === "discard") {
         expect(result.phase).toBe("setup");
-        expect(result.error).toContain("setup failed");
-        expect(result.error).toContain("exit 127");
+        expect(result.reason).toContain("setup failed");
+        expect(result.reason).toContain("exit 127");
         expect(result.learnings).toContain("Setup command failed");
       }
       // Stamp must NOT be updated on failure — the next cycle must retry.
@@ -1768,7 +1769,7 @@ describe("runCycle — setup phase (Task 27)", () => {
     });
   });
 
-  test("setup timeout surfaces as setup crash", async () => {
+  test("setup timeout surfaces as setup-phase discard", async () => {
     await withWorktreeSetup("setup5", async ({ worktreeRoot, runDir }) => {
       const stamp = join(runDir, "last-install");
       writeFileSync(join(worktreeRoot, "package.json"), '{"name":"x"}');
@@ -1804,10 +1805,10 @@ describe("runCycle — setup phase (Task 27)", () => {
         sandbox,
         lastInstallStamp: stamp,
       });
-      expect(result.status).toBe("crash");
-      if (result.status === "crash") {
+      expect(result.status).toBe("discard");
+      if (result.status === "discard") {
         expect(result.phase).toBe("setup");
-        expect(result.error).toContain("timed out");
+        expect(result.reason).toContain("timed out");
       }
     });
   });
@@ -2005,7 +2006,7 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCycle — abort short-circuit", ()
     });
   });
 
-  test("setup-phase sandbox abort surfaces as interrupted, not a setup-timeout crash", async () => {
+  test("setup-phase sandbox abort surfaces as interrupted, not a setup-timeout discard", async () => {
     // Regression: previously, a sandbox.spawn returning `timedOut: true`
     // (pre-aborted external signal or mid-flight chained abort) caused
     // run-cycle to throw "setup command timed out after Nms" and record a
@@ -2051,7 +2052,7 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCycle — abort short-circuit", ()
     });
   });
 
-  test("baseline-tests sandbox abort surfaces as interrupted, not a baseline crash", async () => {
+  test("baseline-tests sandbox abort surfaces as interrupted, not a baseline discard", async () => {
     // Mirror of the setup-abort regression: a Ctrl+C during baseline tests
     // would previously land as a `phase: baseline` crash with a misleading
     // "timed out" error. The fix routes the abort flag through `runTests`
@@ -2259,7 +2260,7 @@ exit 2
             captured = n;
           },
         });
-        expect(result.status).toBe("crash");
+        expect(result.status).toBe("discard");
         expect(fired).toBe(false);
         expect(captured).toBeUndefined();
       },

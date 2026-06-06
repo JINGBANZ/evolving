@@ -15,7 +15,7 @@ export interface RetrospectiveMeta {
   generatedAt: string;
   /** First/last cycle in the analyzed window, or null when the log was empty. */
   cycleRange: { first: number; last: number } | null;
-  counts: { keep: number; discard: number; crash: number; idle: number };
+  counts: { keep: number; discard: number; idle: number };
 }
 
 export interface RenderRetrospectiveInput {
@@ -45,9 +45,7 @@ function renderHeader(meta: RetrospectiveMeta, output: RetrospectorOutput): stri
     lines.push(`Cycle range: ${meta.cycleRange.first}–${meta.cycleRange.last}`);
   }
   const c = meta.counts;
-  lines.push(
-    `Counts: keeps ${c.keep} · discards ${c.discard} · crashes ${c.crash} · idles ${c.idle}`,
-  );
+  lines.push(`Counts: keeps ${c.keep} · discards ${c.discard} · idles ${c.idle}`);
   return lines.join("\n");
 }
 

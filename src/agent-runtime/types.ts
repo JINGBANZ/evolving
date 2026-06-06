@@ -19,7 +19,7 @@ export type AgentRole = "scout" | "worker" | "gatekeeper" | "retrospector" | "pr
  * the CLI uses it to print inline progress under each phase line so the
  * user can see what the agent is doing during multi-minute calls. Not
  * every adapter emits every kind:
- *   - `claude-cli` emits `assistant-text` and `tool-use`.
+ *   - `claude-code` emits `assistant-text` and `tool-use`.
  *   - `ai-sdk` and `codex` currently emit nothing (no intermediate
  *     event channel they can subscribe to).
  *
@@ -41,7 +41,7 @@ export interface AgentResult {
   /**
    * - `ok` — the agent produced a structured result.
    * - `stalled` — the runtime detected event-stream inactivity past its
-   *   threshold and aborted. Currently produced by the `claude-cli` backend
+   *   threshold and aborted. Currently produced by the `claude-code` backend
    *   only; `ai-sdk` calls `generateText` which has no intermediate event
    *   channel. Distinct from `timeout` so the orchestrator can distinguish
    *   "agent stopped emitting events" from "wall-clock budget elapsed
@@ -66,13 +66,13 @@ export interface AgentRunOptions {
    * permission model varies per role (e.g., the `codex` adapter's
    * `--sandbox=read-only|workspace-write` flag) read this to configure
    * the invocation. Adapters that derive scope from the tool palette
-   * alone (`claude-cli`, `ai-sdk`) ignore it. Optional so tests that
+   * alone (`claude-code`, `ai-sdk`) ignore it. Optional so tests that
    * exercise an adapter directly without going through `runAgent` need
    * not synthesize a role; production callers in `runAgent` always set it.
    */
   role?: AgentRole;
   /**
-   * Cycle log path the Retrospector reads. The claude-cli adapter widens
+   * Cycle log path the Retrospector reads. The claude-code adapter widens
    * `sandbox.filesystem.allowRead` to include this path. The orchestrator
    * (`run-agent.ts`) populates it only when `role === "retrospector"`;
    * other roles pass `undefined`. Adapters that don't need log access
