@@ -5,8 +5,8 @@
  * §11 for the on-disk layout.
  *
  * `RunRecord` is the minimal shape consumers in Section 4+ need to dispatch
- * a CLI subcommand against a specific run (id, optional label, and the run
- * directory itself for callers that want to read further artefacts). Once
+ * a CLI subcommand against a specific run (id and the run directory itself
+ * for callers that want to read further artefacts). Once
  * `src/persistence/run-paths.ts` (Task 13) lands on the integration branch,
  * downstream code resolves the full `RunPaths` from `runId` directly via
  * `resolveRunPaths()` — no need to stuff every path into the record here.
