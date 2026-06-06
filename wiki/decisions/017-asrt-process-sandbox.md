@@ -43,7 +43,7 @@ See [`sandbox.md`](../sandbox.md) for the policy details (deny-write list, deny-
 
 **Harder:**
 - Pre-1.0 stability. ASRT's API may break across minor versions. We pin, manually audit upgrade diffs, and hold our own Zod schema as the contract surface.
-- Sandbox bypasses are real (Codex CLI hit GHSA-w5fx-fh39-j5rw at v0.38.0). The model is defense-in-depth, not perfect. Documented in README so users understand the residual risk surface.
+- Sandbox bypasses are real (Codex CLI hit GHSA-w5fx-fh39-j5rw at v0.38.0). The model is defense-in-depth, not perfect. The residual risk surface is documented in [sandbox.md](../sandbox.md).
 - Linux corp distros that disable unprivileged user namespaces fail preflight. No silent fallback; users either enable `unprivileged_userns_clone=1` or use macOS.
 - Windows-native is not supported in v1; users must use WSL2 (which ASRT covers via bwrap).
 - A Linux-specific gap: macOS `sandbox-exec` does not currently enforce `fsRead.deny` on credential roots in our profile (a known drift item tracked in `wiki/status.md`). Tripwire integration tests fail under `EVOLVING_E2E=1` on macOS until the profile-to-ASRT translation is fixed; users on macOS should treat the credential-deny list as best-effort until then.

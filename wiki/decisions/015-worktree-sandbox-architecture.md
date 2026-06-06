@@ -45,7 +45,7 @@ See [`sandbox.md`](../sandbox.md) for the two-layer model in detail and [specifi
 
 **Harder:**
 - ASRT is required on the host. `init` preflights the platform-specific dependency (`bwrap` on Linux + `unprivileged_userns_clone=1`, `sandbox-exec` on macOS) and exits with a clear install hint when missing. Windows-native is not supported in v1; users must use WSL2.
-- Sandbox bypasses are real (Codex CLI hit GHSA-w5fx-fh39-j5rw at v0.38.0). The model is defense-in-depth, not perfect; documented in README so users understand the residual risk surface.
+- Sandbox bypasses are real (Codex CLI hit GHSA-w5fx-fh39-j5rw at v0.38.0). The model is defense-in-depth, not perfect; the residual risk surface is documented in [sandbox.md](../sandbox.md).
 
 **What would invalidate this:**
 - A class of agent tasks legitimately needs filesystem access outside the worktree (e.g., a monorepo where reading sibling packages is required for the build). v2 candidate: user-tunable allow-list for additional read paths under `runtime.fsRead.allow`. Until then, the policy is "the worktree is the world."
