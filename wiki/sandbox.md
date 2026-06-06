@@ -109,7 +109,7 @@ What ASRT covers vs. what we accept as residual risk:
 
 ## Violation surfacing
 
-> **Platform note:** ASRT only generates `SandboxViolationEvent`s on **macOS**, via `startMacOSSandboxLogMonitor` parsing the system sandbox log. On Linux, bwrap enforces filesystem deny by mounting tmpfs / `/dev/null` over denied paths — the kernel returns `ENOENT` / `EACCES` to the syscall, but ASRT records no event. `getViolations()` therefore always returns `[]` on Linux, and `CycleEntry.violations` will always be `undefined` there even when the agent attempted denied access. The deny still **fires** (the agent can't read the file); we just don't surface it as an observability artifact. The downstream readers (`evolving history`, `evolving sandbox-violations`) handle the empty state gracefully.
+> **Platform note:** ASRT only generates `SandboxViolationEvent`s on **macOS**, via `startMacOSSandboxLogMonitor` parsing the system sandbox log. On Linux, bwrap enforces filesystem deny by mounting tmpfs / `/dev/null` over denied paths — the kernel returns `ENOENT` / `EACCES` to the syscall, but ASRT records no event. `getViolations()` therefore always returns `[]` on Linux, and `CycleEntry.violations` will always be `undefined` there even when the agent attempted denied access. The deny still **fires** (the agent can't read the file); we just don't surface it as an observability artifact. The downstream reader (`evolving history`) handles the empty state gracefully.
 
 Every blocked operation generates a `SandboxViolationEvent` from ASRT (`{ line, command?, encodedCommand?, timestamp }`). The orchestrator collects events for the cycle and runs them through [`src/sandbox/violations.ts`](../src/sandbox/violations.ts) (`summarizeViolations(events, ctx) → ViolationSummary`):
 
@@ -117,10 +117,11 @@ Every blocked operation generates a `SandboxViolationEvent` from ASRT (`{ line, 
 - Paths matching `~/.ssh/`, `~/.aws/`, `~/.config/gh/` collapse to the credential root so sibling filenames don't leak into the log.
 - Counts are tallied; the top 5 by count appear in `topDeniedPaths`, with `total` showing the full count.
 
-The summary attaches to the cycle's `CycleEntry.violations` field. Two consumers:
+The summary attaches to the cycle's `CycleEntry.violations` field. One consumer:
 
 1. **`evolving history`** renders an extra column when any cycle in the window has violations: `<total>: <top denied path>` per row.
-2. **`evolving sandbox-violations [--run <runId> | --label <name>] [--cycle <n>] [--since <cycle>]`** pretty-prints the per-cycle raw event log so a user whose Makefile or build script tries to read a sandboxed path can diagnose the failure without parsing JSON.
+
+The raw per-cycle event log persists at `.evolving/runs/<runId>/violations/<cycle>.jsonl` for anyone who needs to inspect the full records directly.
 
 ## Scope of ASRT enforcement
 

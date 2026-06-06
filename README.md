@@ -55,22 +55,22 @@ bun add -g evolving
 From inside any git repository:
 
 ```bash
-# 1. One-time interactive setup. Picks a backend + model, captures any
-#    API keys to .env (gitignored), scaffolds .evolving/config.json
-#    and per-role agent prompts.
+# 1. One-time interactive setup. Captures the goal, picks a backend +
+#    model, saves any API keys to .env (gitignored), scaffolds
+#    .evolving/config.json and per-role agent prompts.
 evolving init
 
-# 2. Run cycles toward a goal. Each cycle is at most a single commit.
-evolving run --goal "improve test coverage of the parser"
+# 2. Run cycles toward the goal. Each cycle is at most a single commit.
+evolving run
 
 # 3. See what landed.
 evolving history
 ```
 
-`evolving run` continues looping until you stop it (Ctrl-C) or pass `--once`. Kept commits land on a per-run branch like `evolving/<runId>`; merge them back when you're happy:
+`evolving run` continues looping until you stop it (Ctrl-C) or pass `--once`. Kept commits land on a per-run branch like `evolving/<runId>`; open a pull request from them when you're happy:
 
 ```bash
-evolving merge --run <runId>
+evolving pr --run <runId>
 ```
 
 ## CLI surface
@@ -78,14 +78,11 @@ evolving merge --run <runId>
 | Command | Purpose |
 | --- | --- |
 | `evolving init` | Interactive setup: backend, model, API key, prompts, config. Run once per repo. |
-| `evolving run` | Run the Scout → Worker → Gatekeeper loop. Flags: `--goal`, `--once`, `--label`. |
+| `evolving run` | Run the Scout → Worker → Gatekeeper loop. Flags: `--run`, `--once`. |
 | `evolving list` | List active and historical runs in this repo. |
 | `evolving history` | Show kept commits and cycle outcomes for a run. |
-| `evolving merge` | Merge a run's branch back into your base branch. Flags: `--run`, `--into`, `--base`. |
-| `evolving pr` | Open a pull request for a run. |
+| `evolving pr` | Draft and open a pull request from a run's kept commits. Flags: `--run`, `--base`, `--dry-run`. |
 | `evolving retrospect` | Run the Retrospector over a run's log; proposes prompt edits without modifying code. |
-| `evolving label` | Tag a cycle or run for later filtering. |
-| `evolving sandbox-violations` | Show sandbox deny events for a run. Useful when debugging stuck cycles. |
 | `evolving uninstall` | Remove evolving's state (`.evolving/`) from the current repo. |
 
 `evolving --help` lists all flags.

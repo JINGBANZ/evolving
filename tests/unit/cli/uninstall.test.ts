@@ -141,22 +141,6 @@ describe("uninstallCommand", () => {
     });
   });
 
-  test("resolves run by --label", async () => {
-    await withTempGitRepo(setupBase, async (repo) => {
-      const runId = "dddd6666";
-      await addWorktree({ repoRoot: repo, runId, baseBranch: "main" });
-      const paths = resolveRunPaths(repo, runId);
-      mkdirSync(paths.runDir, { recursive: true });
-      writeFileSync(paths.labelFile, "perf\n");
-
-      const { io } = captureIO();
-      const r = await uninstallCommand({ cwd: repo, label: "perf" }, io);
-      expect(r.kind).toBe("ok");
-      if (r.kind === "ok") expect(r.runId).toBe(runId);
-      expect(existsSync(paths.runDir)).toBe(false);
-    });
-  });
-
   test("idempotent re-run returns run-not-found cleanly", async () => {
     await withTempGitRepo(setupBase, async (repo) => {
       const runId = "eeee7777";

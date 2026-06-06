@@ -137,14 +137,13 @@ describe("listCommand", () => {
     });
   });
 
-  test("renders mixed lock states + label + last-cycle status + violations", async () => {
+  test("renders mixed lock states + last-cycle status + violations", async () => {
     await withTempGitRepo(setupBase, async (repo) => {
-      // Run A: live lock + worktree + label + log entry with violations.
+      // Run A: live lock + worktree + log entry with violations.
       const runA = "aaaa1111";
       await addWorktree({ repoRoot: repo, runId: runA, baseBranch: "main" });
       const pathsA = resolveRunPaths(repo, runA);
       mkdirSync(pathsA.runDir, { recursive: true });
-      writeFileSync(pathsA.labelFile, "perf\n");
       const lockA = { pid: process.pid, startedAt: "2026-01-01T00:00:00Z", runId: runA };
       writeFileSync(pathsA.lockFile, `${JSON.stringify(lockA)}\n`);
       writeLog(pathsA.logFile, [keepEntry(1, "first"), keepEntry(2, "second", 3)]);
@@ -163,13 +162,11 @@ describe("listCommand", () => {
       await listCommand({ cwd: repo }, io);
       const out = lines.join("\n");
       expect(out).toContain("RunId");
-      expect(out).toContain("Label");
       expect(out).toContain("Lock");
       expect(out).toContain("Branch HEAD");
       expect(out).toContain("Last cycle");
       expect(out).toContain("Violations");
       expect(out).toContain(runA);
-      expect(out).toContain("perf");
       expect(out).toContain(`live (PID ${process.pid})`);
       expect(out).toContain("keep");
       // Violations column shows the most recent cycle's count.
@@ -213,11 +210,10 @@ describe("listCommand", () => {
 });
 
 describe("renderRunsList", () => {
-  test("renders all six columns with proper padding", () => {
+  test("renders all five columns with proper padding", () => {
     const records: RunListRecord[] = [
       {
         runId: "abcd1234",
-        label: "perf",
         lock: { kind: "live", pid: 4242 },
         head: "abcdef0123456789",
         lastCycle: "keep",
@@ -227,14 +223,12 @@ describe("renderRunsList", () => {
     const out = renderRunsList(records);
     const linesOut = out.split("\n");
     expect(linesOut[0]).toContain("RunId");
-    expect(linesOut[0]).toContain("Label");
     expect(linesOut[0]).toContain("Lock");
     expect(linesOut[0]).toContain("Branch HEAD");
     expect(linesOut[0]).toContain("Last cycle");
     expect(linesOut[0]).toContain("Violations");
     expect(linesOut[1]).toMatch(/^-+/);
     expect(linesOut[2]).toContain("abcd1234");
-    expect(linesOut[2]).toContain("perf");
     expect(linesOut[2]).toContain("live (PID 4242)");
     // HEAD truncated to 7 chars.
     expect(linesOut[2]).toContain("abcdef0");
@@ -247,7 +241,6 @@ describe("renderRunsList", () => {
     const records: RunListRecord[] = [
       {
         runId: "11111111",
-        label: undefined,
         lock: { kind: "stale" },
         head: undefined,
         lastCycle: undefined,
@@ -255,7 +248,6 @@ describe("renderRunsList", () => {
       },
       {
         runId: "22222222",
-        label: undefined,
         lock: { kind: "none" },
         head: undefined,
         lastCycle: undefined,

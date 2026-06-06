@@ -324,24 +324,6 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCommand — selector resolution", 
     });
   });
 
-  test("--label <name> selects the run with that label", async () => {
-    await withInitedRepo(async ({ cwd, paths }) => {
-      // Label the existing run.
-      writeFileSync(paths.labelFile, "perf\n");
-      const { io } = captureIO();
-      const r = await runCommand(
-        { cwd, label: "perf", once: true },
-        {
-          print: io.print,
-          runtimeFactory: fakeIdleRuntime,
-          installSignalHandlers: noopSignals,
-        },
-      );
-      expect(r.kind).toBe("ok");
-      expect(existsSync(paths.logFile)).toBe(true);
-    });
-  });
-
   test("returns run-not-found for an unknown runId", async () => {
     await withInitedRepo(async ({ cwd }) => {
       const { io } = captureIO();

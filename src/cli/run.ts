@@ -15,7 +15,7 @@
  *     count exceeds the cap.
  *   - History reload between cycles, log-entry persistence after each.
  *   - Branch / clean-tree pre-flight per spec §8.
- *   - Resolves `--run`/`--label` to a per-run state tree and threads
+ *   - Resolves `--run` to a per-run state tree and threads
  *     the run-keyed `worktreeRoot` + sandbox into `runCycle` (spec §5.3).
  *
  * Most behavior is exposed via injectable seams (`io.print`, `now`,
@@ -57,8 +57,6 @@ export interface RunCommandOptions {
   cwd: string;
   /** Select a specific run by 8-hex `runId`. */
   run?: string;
-  /** Select a specific run by user-assigned label. */
-  label?: string;
   /** When true, run exactly one cycle and exit. */
   once?: boolean;
 }
@@ -123,13 +121,12 @@ export type RunCommandExit =
   | { kind: "run-ambiguous"; reason: string; runs: readonly RunRecord[] };
 
 /**
- * Resolution table for `--run` / `--label` / no-selector:
+ * Resolution table for `--run` / no-selector:
  *
- *   --run <id>     → resolveRun({runId})  ─→ ok | not-found | ambiguous
- *   --label <name> → resolveRun({label})  ─→ ok | not-found | ambiguous
- *   (none)         → resolveRun({})       ─→ ok        : auto-resolve sole run
- *                                            not-found : run-not-found exit
- *                                            ambiguous : ambiguous exit
+ *   --run <id> → resolveRun({runId})  ─→ ok | not-found | ambiguous
+ *   (none)     → resolveRun({})       ─→ ok        : auto-resolve sole run
+ *                                        not-found : run-not-found exit
+ *                                        ambiguous : ambiguous exit
  */
 interface Layout {
   runId: string;
@@ -154,7 +151,6 @@ async function resolveLayout(
   const result = await resolveRun({
     userRepoRoot: opts.cwd,
     runId: opts.run,
-    label: opts.label,
   });
 
   if (result.kind === "ok") {
@@ -192,10 +188,8 @@ export async function runCommand(
     return { kind: "run-not-found", reason: layoutResult.reason };
   }
   if (layoutResult.kind === "ambiguous") {
-    const lines = layoutResult.runs.map((r) =>
-      r.label ? `  ${r.runId} (${r.label})` : `  ${r.runId}`,
-    );
-    const reason = `multiple runs exist; pass --run <runId> or --label <name> to select one:\n${lines.join("\n")}`;
+    const lines = layoutResult.runs.map((r) => `  ${r.runId}`);
+    const reason = `multiple runs exist; pass --run <runId> to select one:\n${lines.join("\n")}`;
     io.print(reason);
     return { kind: "run-ambiguous", reason, runs: layoutResult.runs };
   }

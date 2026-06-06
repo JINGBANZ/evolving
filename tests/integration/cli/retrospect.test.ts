@@ -280,30 +280,6 @@ describe("retrospectCommand", () => {
     });
   });
 
-  test("--label <name> — selects the labeled run", async () => {
-    await withTempDir(async (cwd) => {
-      writeBaseConfig(cwd);
-      const runId = "deadbeef";
-      const runDir = join(cwd, ".evolving", "runs", runId);
-      mkdirSync(runDir, { recursive: true });
-      writeFileSync(join(runDir, "label"), "perf\n");
-      writePrompts(join(cwd, ".evolving", "prompts"));
-      writeLog(join(runDir, "log.jsonl"), [keepEntry(1)]);
-
-      const { io } = captureIO();
-      const r = await retrospectCommand(
-        { cwd, label: "perf", runtimeFactory: () => fakeRuntime(validOutput) },
-        io,
-      );
-      expect(r.kind).toBe("ok");
-
-      const dir = join(cwd, ".evolving", "retrospectives");
-      const files = readdirSync(dir).filter((f) => f.endsWith(".md"));
-      expect(files.length).toBe(1);
-      expect(files[0]).toContain(runId);
-    });
-  });
-
   test("auto-resolves when exactly one run exists and no selector is passed", async () => {
     await withTempDir(async (cwd) => {
       writeBaseConfig(cwd);

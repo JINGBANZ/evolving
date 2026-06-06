@@ -25,8 +25,6 @@ export interface RunPaths {
   lockFile: string;
   /** Append-only cycle log JSONL for this run. Gitignored. */
   logFile: string;
-  /** Optional human-readable alias for this run (single line). Gitignored. */
-  labelFile: string;
   /** SHA-256 of the last successfully-installed marker file. Gitignored. */
   lastInstall: string;
   /** Per-run sandbox-violation records. Gitignored. */
@@ -62,7 +60,6 @@ export function resolveRunPaths(userRepoRoot: string, runId: string): RunPaths {
     runDir,
     lockFile: join(runDir, "lock"),
     logFile: join(runDir, "log.jsonl"),
-    labelFile: join(runDir, "label"),
     lastInstall: join(runDir, "last-install"),
     violationsDir: join(runDir, "violations"),
     sandboxHomeDir: join(runDir, "sandbox-home"),

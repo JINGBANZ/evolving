@@ -38,7 +38,7 @@ See [`sandbox.md`](../sandbox.md) for the policy details (deny-write list, deny-
 
 **Easier:**
 - Filesystem and network policy enforcement is one well-tested dependency away. Both Linux and macOS work out of the box (within ASRT's coverage).
-- Violation events flow into the cycle log automatically. `evolving sandbox-violations` and the per-cycle violations column in `evolving history` (S-R3-4 visibility) are direct consumers of ASRT's `SandboxViolationStore`.
+- Violation events flow into the cycle log automatically. The per-cycle violations column in `evolving history` (S-R3-4 visibility) is a direct consumer of ASRT's `SandboxViolationStore`.
 - Defense-in-depth: even orchestrator-owned spawns (test runner, metric runner, setup) flow through the same sandbox config as the agent's `runCommand`. A Makefile bug that reads `~/.aws/credentials` produces the same violation regardless of who triggered the spawn.
 
 **Harder:**
