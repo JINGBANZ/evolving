@@ -121,6 +121,20 @@ interface PrWriterOutput {
 
 The PR Writer does not write any files or push anything. The orchestrator forwards the structured output to `gh pr create`. See [§15](#15-evolving-pr-flow) for the full invocation flow, including the rebase + conflict-resolution step that runs before the PR Writer and reuses the Worker sandbox via a separate one-shot conflict-resolver agent ([ADR 025](./decisions/025-rebase-and-conflict-resolution-in-pr.md)).
 
+### Init Agent (off-pipeline)
+
+The Init Agent runs only during `evolving init`, after the user picks a backend and types a rough goal. Driven through the chosen backend and confined read-only to the freshly provisioned worktree, it rewrites the rough goal into a crisp, well-scoped statement and inspects the repository to propose the single test command the Gatekeeper should run each cycle.
+
+```typescript
+// Init Agent — off-pipeline, runs only at `evolving init`
+interface InitAgentOutput {
+  goal: string         // crisp, well-scoped rewrite of the user's rough goal
+  testCommand: string  // the single command the Gatekeeper runs each cycle, inferred from the repo
+}
+```
+
+The Init Agent does not write any files. The CLI validates the handoff and writes `.evolving/config.json` itself (the `goal` plus `testing.command`); the user confirms or overrides the proposed command first. See [§11](#11-init-phase-details) for the full init flow and [ADR 033](./decisions/033-agent-driven-init.md) for why init is agent-driven with a CLI-owned config write.
+
 ---
 
 ## 2. Agent Runtime Interface
@@ -837,7 +851,7 @@ The CLI dispatcher verifies `cwd` is inside a git work tree before invoking any 
 6. **Setup auto-detection.** Inspect the worktree root: a `package.json#packageManager` value (e.g. `"bun@1.x"`) wins over any lockfile present; otherwise the first matching lockfile / marker file selects the ecosystem (`bun.lock` → bun, `pnpm-lock.yaml` → pnpm, `package-lock.json` → npm, `Pipfile.lock` → pipenv, `poetry.lock` → poetry, `Gemfile.lock` → bundler, etc.). Multiple unrelated ecosystems (e.g. bun + poetry) fail-closed and ask the user to set `setup` manually.
 7. **Setup spawn.** Run the detected install command (e.g. `bun install --frozen-lockfile --ignore-scripts`, `npm ci --ignore-scripts`, `pipenv install`) through the per-cycle sandbox. JS install commands carry `--ignore-scripts` by default — `prepare` / `postinstall` hooks (husky and friends) write to `.git/config`, which the sandbox correctly denies; users with native modules to compile override `setup.command` in their config. Non-zero exit aborts and rolls back the worktree.
 8. **Last-install stamp.** Write `<runDir>/last-install` with the SHA-256 of the marker file (e.g. `bun.lock`) so the cycle's setup-staleness check can detect future drift.
-9. **Config + prompts scaffold.** When `.evolving/config.json` is missing, prompt the user for the **evolving goal**, a **runtime backend** (Claude Code subprocess or bring-your-own API key), and — for the API-key backend — a **model** from a curated preset list plus the matching provider's API key (e.g. `DEEPSEEK_API_KEY`) unless it is already in `process.env`. The key is persisted to `<userRepoRoot>/.env`. The detected `setup` block is written into the config alongside the runtime block and the safety / retrospect / metrics defaults. Empty/whitespace goal, unknown backend values, and an empty API key are rejected at prompt time. `.evolving/prompts/` is scaffolded with default agent system prompts (existing files are kept — humans evolve them).
+9. **Config + prompts scaffold (agent-driven).** When `.evolving/config.json` is missing, the user picks a **runtime backend** (Claude Code subprocess or OpenAI Codex CLI; the bring-your-own-API-key `ai-sdk` backend stays reachable by editing the config by hand) and types a rough **evolving goal** — the one field they fill out. An **init agent**, driven through the chosen backend and confined read-only to the worktree, then rewrites that rough goal into a crisp, well-scoped statement and inspects the repository to propose the single **test command** the Gatekeeper should run each cycle. The user confirms or overrides that command (a blank line accepts the suggestion) and may feed the agent adjustments to refine the goal. The agent returns a structured `{ goal, testCommand }` handoff; the CLI validates it and writes both into the config — the agent never writes the config file itself, so the schema and the rest of the scaffold stay deterministic. For the API-key backend a **model** from a curated preset plus the matching provider's API key (e.g. `DEEPSEEK_API_KEY`, persisted to `<userRepoRoot>/.env` unless already in `process.env`) is collected at backend selection. The detected `setup` block is written alongside the runtime block and the safety / retrospect / metrics defaults. An empty/whitespace goal, unknown backend, or empty API key is rejected before any disk write; an init-agent failure (a runtime error, or output that fails the schema twice) aborts and rolls back. `.evolving/prompts/` is scaffolded with default agent system prompts (existing files are kept — humans evolve them).
 10. **Gitignore.** Ensure `.env`, `evolving.log.jsonl`, `.evolving/lock`, `.evolving/runs/`, `.evolving/worktrees/`, and `.evolving/retrospectives/` are in `.gitignore`.
 11. **Release lock.** Commit the scaffold on `evolving/<runId>`, release the lock, and print the `runId` and worktree path.
 

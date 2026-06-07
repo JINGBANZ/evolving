@@ -88,7 +88,20 @@ export function runtimeFromConfig(
   config: Config,
   overrides: RuntimeFromConfigOverrides = {},
 ): AgentRuntime {
-  const r = config.runtime;
+  return runtimeForBackend(config.runtime, overrides);
+}
+
+/**
+ * Construct an `AgentRuntime` from a bare `runtime` block, without a
+ * surrounding {@link Config}. {@link runtimeFromConfig} delegates here for
+ * the cycle loop; `evolving init`'s onboarding agent calls it directly,
+ * since at init time the config does not exist yet (it is what init is
+ * building). Single source of truth for backend → adapter dispatch.
+ */
+export function runtimeForBackend(
+  r: Config["runtime"],
+  overrides: RuntimeFromConfigOverrides = {},
+): AgentRuntime {
   // Exhaustiveness check — if a third backend lands in the config schema
   // and nobody updates this switch, TS fails compile here via the
   // `const _exhaustive: never` pattern used elsewhere in `src/cli.ts`. The
