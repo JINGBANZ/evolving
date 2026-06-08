@@ -25,15 +25,15 @@ ASRT (`@anthropic-ai/sandbox-runtime`) is a regular npm dependency — no separa
 
 | Platform | Required binary | Additional check | Install hint |
 |----------|----------------|------------------|--------------|
-| **Linux (incl. WSL2)** | `bwrap` (bubblewrap) on `PATH` | `/proc/sys/kernel/unprivileged_userns_clone == 1` | `apt install bubblewrap` / `dnf install bubblewrap`. The kernel flag is enabled on most consumer distros; corp distros may disable it — ask sysadmin. |
+| **Linux (incl. WSL2)** | `bwrap` (bubblewrap) on `PATH` | `unprivileged_userns_clone` flag, then a functional probe that builds and enters a real minimal sandbox | `apt install bubblewrap` / `dnf install bubblewrap`. The kernel flag is enabled on most consumer distros; corp distros may disable it — ask sysadmin. |
 | **macOS** | `sandbox-exec` (built in) | none | Built into macOS; no install. |
 | **Windows native** | unsupported in v1 | — | Use WSL2. |
 
-Preflight is implemented in [`src/sandbox/preflight.ts`](../src/sandbox/preflight.ts) and runs as the first step of `evolving init` — see [specification.md §11](./specification.md) for the init phase order.
+Preflight is implemented in [`src/sandbox/preflight.ts`](../src/sandbox/preflight.ts) and runs as the first step of `evolving init` — see [specification.md §11](./specification.md) for the init phase order. The static checks (binary present, `unprivileged_userns_clone`) are proxies that can't see policy-layer restrictions, so on Linux they're backed by a **functional probe** ([`src/sandbox/verify-spawn.ts`](../src/sandbox/verify-spawn.ts)) that runs `true` through the real ASRT/bwrap path and refuses with a pointer to the section below if it can't. The probe is the authoritative signal; the static reads only decide which fix to suggest. It initializes ASRT and resets it, so it's a one-shot startup cost rather than a flag read.
 
 ### Ubuntu 24.04+: AppArmor user-namespace restriction
 
-Ubuntu 23.10+ enables `kernel.apparmor_restrict_unprivileged_userns=1` by default. It permits `unshare(CLONE_NEWUSER)` but **strips capabilities** from the resulting namespace — which breaks bwrap, because both bwrap and ASRT's seccomp layer need a *capability-bearing, nestable* user namespace. A cycle fails at spawn with `apply-seccomp: write /proc/self/setgroups (nested userns is capability-restricted; caller must provide CAP_SYS_ADMIN)`. The `init` preflight does not detect this AppArmor policy, so it surfaces at run time rather than at `init`.
+Ubuntu 23.10+ enables `kernel.apparmor_restrict_unprivileged_userns=1` by default. It permits `unshare(CLONE_NEWUSER)` but **strips capabilities** from the resulting namespace — which breaks bwrap, because both bwrap and ASRT's seccomp layer need a *capability-bearing, nestable* user namespace. A cycle would otherwise fail at spawn with `apply-seccomp: write /proc/self/setgroups (nested userns is capability-restricted; caller must provide CAP_SYS_ADMIN)`. The `init` preflight catches this up front via its functional probe (above) and refuses with a hint pointing here, so the failure surfaces at `init` rather than mid-cycle.
 
 Two ways to satisfy it, trading breadth of relaxation against setup cost:
 

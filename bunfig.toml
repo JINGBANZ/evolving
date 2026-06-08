@@ -44,5 +44,15 @@ coveragePathIgnorePatterns = [
   # the e2e runs on the host/CI and FAILS (a test failure) — excluding the
   # file from the coverage *threshold* relinquishes only the ratio check.
   "src/orchestrator/run-cycle.ts",
+  # `src/sandbox/verify-spawn.ts` builds a throwaway profile and runs `true`
+  # through the *real* ASRT/bwrap sandbox — its whole purpose is to NOT mock the
+  # sandbox, so a mocked unit test can't exercise it, and a real spawn only works
+  # on a sandbox-capable host. `sandboxPreflight`'s decision logic is fully
+  # covered by unit tests that inject a fake `verifySandboxSpawn`; the real
+  # function runs under the `EVOLVING_E2E_SANDBOX` tripwire in
+  # `tests/integration/sandbox/sandbox-spawn.test.ts`. Same rationale as
+  # `run-cycle.ts`: excluding it from the coverage *threshold* relinquishes only
+  # the ratio check; a regression still fails the tripwire on the host/CI.
+  "src/sandbox/verify-spawn.ts",
   "dist/**",
 ]

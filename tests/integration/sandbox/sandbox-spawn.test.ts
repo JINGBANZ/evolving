@@ -50,6 +50,7 @@ import {
 } from "../../../src/sandbox/manager.js";
 import { sandboxPreflight } from "../../../src/sandbox/preflight.js";
 import { buildSandboxProfile } from "../../../src/sandbox/profile.js";
+import { verifySandboxSpawn } from "../../../src/sandbox/verify-spawn.js";
 
 const optedIn = process.env.EVOLVING_E2E === "1" || process.env.EVOLVING_E2E_SANDBOX === "1";
 const platformOk = process.platform !== "win32";
@@ -152,6 +153,17 @@ describe("sandbox manager — real subprocess integration", () => {
       tmpRoot = null;
     }
   });
+
+  test.skipIf(!enabled)(
+    "functional probe: verifySandboxSpawn succeeds on a sandbox-capable host",
+    async () => {
+      // `enabled` already required `sandboxPreflight().ok`, which now runs this
+      // very probe. Asserting it directly pins the real verify-spawn path to
+      // `true` here and covers `src/sandbox/verify-spawn.ts` on the host / CI
+      // (it's excluded from the coverage threshold because it can't be mocked).
+      expect(await verifySandboxSpawn()).toBe(true);
+    },
+  );
 
   test.skipIf(!enabled)("worktree write: allowed path inside worktree succeeds", async () => {
     const result = await manager.spawn({
