@@ -165,6 +165,7 @@ Emphasis beyond "don't regress" — e.g. raising coverage on a project whose run
 | ------------------------------------ | ------------------------------------------------------------ | --------------- |
 | `.evolving/config.json`               | Goal, runtime, testing, setup, safety settings               | Yes             |
 | `.evolving/prompts/*.md`             | System prompts per agent — human-editable "DNA". Shared across runs. | Yes      |
+| `.evolving/skills/<phase>/<name>/SKILL.md` | Per-phase domain skills, human-authored. Loaded natively (no prompt injection); created on demand, shared across runs. See [skills.md](./skills.md). | Yes |
 | `.evolving/worktrees/<runId>/`       | Per-run git worktree on `evolving/<runId>`                   | No (gitignored) |
 | `.evolving/runs/<runId>/log.jsonl`   | Append-only cycle history for the run                        | No (gitignored) |
 | `.evolving/runs/<runId>/lock`        | Per-run PID-keyed lockfile                                   | No (gitignored) |

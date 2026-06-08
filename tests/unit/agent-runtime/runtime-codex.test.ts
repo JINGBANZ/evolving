@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildCodexSkillsArgs } from "../../../src/agent-runtime/adapters/codex.js";
 import {
   type AgentRunOptions,
   createCodexRuntime,
@@ -153,6 +157,114 @@ describe("createCodexRuntime — argv assembly", () => {
     const runtime = createCodexRuntime({ spawnFn });
     await runtime.run(baseOpts());
     expect(captured).not.toContain("--model");
+  });
+});
+
+describe("buildCodexSkillsArgs — native skill discovery", () => {
+  function withSkillsDir(
+    skills: string[],
+    fn: (dir: string) => void,
+    opts: { withoutSkillMd?: string[] } = {},
+  ): void {
+    const root = mkdtempSync(join(tmpdir(), "evolving-codex-skills-"));
+    try {
+      for (const name of skills) {
+        const skillDir = join(root, name);
+        mkdirSync(skillDir, { recursive: true });
+        if (!opts.withoutSkillMd?.includes(name)) {
+          writeFileSync(join(skillDir, "SKILL.md"), `# ${name}\n`);
+        }
+      }
+      fn(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  test("returns [] when no skills dir is set", () => {
+    expect(buildCodexSkillsArgs(undefined)).toEqual([]);
+  });
+
+  test("returns [] when the dir does not exist", () => {
+    expect(buildCodexSkillsArgs("/no/such/skills/dir")).toEqual([]);
+  });
+
+  test("returns [] when the dir holds no skills (no SKILL.md subdirs)", () => {
+    withSkillsDir(
+      ["not-a-skill"],
+      (dir) => {
+        // `not-a-skill/` exists but has no SKILL.md, so it is not a skill.
+        expect(buildCodexSkillsArgs(dir)).toEqual([]);
+      },
+      { withoutSkillMd: ["not-a-skill"] },
+    );
+  });
+
+  test("emits one -c skills.config entry per skill, by absolute path, enabled", () => {
+    withSkillsDir(["alpha", "beta"], (dir) => {
+      const args = buildCodexSkillsArgs(dir);
+      expect(args[0]).toBe("-c");
+      expect(args).toHaveLength(2);
+      const payload = args[1].replace(/^skills\.config=/, "");
+      const parsed = JSON.parse(payload) as { path: string; enabled: boolean }[];
+      expect(parsed).toEqual(
+        expect.arrayContaining([
+          { path: join(dir, "alpha"), enabled: true },
+          { path: join(dir, "beta"), enabled: true },
+        ]),
+      );
+      expect(parsed).toHaveLength(2);
+    });
+  });
+
+  test("ignores plain-directory and file entries that lack a SKILL.md", () => {
+    withSkillsDir(
+      ["real", "bare"],
+      (dir) => {
+        const args = buildCodexSkillsArgs(dir);
+        const parsed = JSON.parse(args[1].replace(/^skills\.config=/, "")) as { path: string }[];
+        expect(parsed.map((e) => e.path)).toEqual([join(dir, "real")]);
+      },
+      { withoutSkillMd: ["bare"] },
+    );
+  });
+});
+
+describe("createCodexRuntime — skills argv", () => {
+  function captureArgs(opts: Partial<AgentRunOptions>): Promise<readonly string[]> {
+    return new Promise((resolve) => {
+      let captured: readonly string[] = [];
+      const spawnFn: SpawnFn = (_cmd, args) => {
+        captured = args;
+        const child = makeFakeChild();
+        queueMicrotask(() => child.emitClose(0));
+        return child as unknown as ReturnType<SpawnFn>;
+      };
+      const runtime = createCodexRuntime({ model: "gpt-5-codex", spawnFn });
+      runtime.run(baseOpts(opts)).then(() => resolve(captured));
+    });
+  }
+
+  test("threads a skills dir into -c args before the positional input", async () => {
+    const root = mkdtempSync(join(tmpdir(), "evolving-codex-skillsargv-"));
+    try {
+      mkdirSync(join(root, "memo"), { recursive: true });
+      writeFileSync(join(root, "memo", "SKILL.md"), "# memo\n");
+      const args = await captureArgs({ role: "worker", skillsDir: root });
+      const ci = args.indexOf("-c");
+      expect(ci).toBeGreaterThanOrEqual(0);
+      expect(args[ci + 1]).toContain("skills.config=");
+      expect(args[ci + 1]).toContain(join(root, "memo"));
+      // -c precedes the trailing composed-input positional.
+      expect(ci).toBeLessThan(args.length - 1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("adds no -c args when skillsDir is unset", async () => {
+    const args = await captureArgs({ role: "worker" });
+    expect(args).not.toContain("-c");
   });
 });
 

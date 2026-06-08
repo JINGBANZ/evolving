@@ -50,6 +50,7 @@ interface RecordedCall {
   timeoutMs: number;
   role?: AgentRole;
   logPath?: string;
+  skillsDir?: string;
 }
 
 interface FakeRuntimeOptions {
@@ -67,6 +68,7 @@ function fakeRuntime(opts: FakeRuntimeOptions) {
         timeoutMs: o.timeoutMs,
         role: o.role,
         logPath: o.logPath,
+        skillsDir: o.skillsDir,
       });
       const r = opts.responses[i++];
       if (!r) throw new Error(`fake runtime ran out of responses at call ${i}`);
@@ -543,6 +545,55 @@ describe("runAgent — logPath role gating", () => {
     expect(calls).toHaveLength(2);
     expect(calls[0]?.logPath).toBe("/tmp/evolving.log.jsonl");
     expect(calls[1]?.logPath).toBe("/tmp/evolving.log.jsonl");
+  });
+});
+
+describe("runAgent — skills dir role gating", () => {
+  const withSkills = (runtime: AgentRuntime) => ({
+    ...baseDeps(runtime),
+    skillsBaseDir: "/repo/.evolving/skills",
+  });
+
+  test("scout/worker/gatekeeper get <base>/<role>; off-pipeline roles get none", async () => {
+    const cases: {
+      run: (deps: ReturnType<typeof withSkills>) => Promise<unknown>;
+      expect: string | undefined;
+    }[] = [
+      { run: (d) => runScout(d, "x"), expect: "/repo/.evolving/skills/scout" },
+      { run: (d) => runWorker(d, "x"), expect: "/repo/.evolving/skills/worker" },
+      { run: (d) => runGatekeeper(d, "x"), expect: "/repo/.evolving/skills/gatekeeper" },
+      { run: (d) => runRetrospector(d, "x"), expect: undefined },
+      { run: (d) => runPrWriter(d, "x"), expect: undefined },
+    ];
+    const responseFor: Record<string, string> = {
+      scout: validScoutTaskJson,
+      worker: '{"commitHash":"abc","notes":"."}',
+      gatekeeper: '{"status":"keep","reason":"ok","simplification":false,"learnings":"x"}',
+      retrospector: JSON.stringify({ windowSize: 20, patterns: [], suggestions: [] }),
+      "pr-writer": JSON.stringify({ title: "t", body: "b" }),
+    };
+    for (const c of cases) {
+      // One generic response keyed off whichever role runs; each case runs one role.
+      const { runtime, calls } = fakeRuntime({
+        responses: [
+          { output: responseFor.scout, tokensUsed: 0, durationMs: 0, status: "ok" },
+          { output: responseFor.worker, tokensUsed: 0, durationMs: 0, status: "ok" },
+          { output: responseFor.gatekeeper, tokensUsed: 0, durationMs: 0, status: "ok" },
+          { output: responseFor.retrospector, tokensUsed: 0, durationMs: 0, status: "ok" },
+          { output: responseFor["pr-writer"], tokensUsed: 0, durationMs: 0, status: "ok" },
+        ],
+      });
+      await c.run(withSkills(runtime));
+      expect(calls[0]?.skillsDir).toBe(c.expect);
+    }
+  });
+
+  test("no skillsBaseDir configured → skillsDir stays undefined for in-pipeline roles", async () => {
+    const { runtime, calls } = fakeRuntime({
+      responses: [{ output: validScoutTaskJson, tokensUsed: 0, durationMs: 0, status: "ok" }],
+    });
+    await runScout(baseDeps(runtime), "x");
+    expect(calls[0]?.skillsDir).toBeUndefined();
   });
 });
 

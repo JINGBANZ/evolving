@@ -116,6 +116,15 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     return makeResult(startedAt, errorMessage(err), 0, "error");
   }
 
+  // `run.skillsDir` is intentionally NOT wired here. `claude -p` does not
+  // auto-invoke model-invocable Agent Skills in headless mode (verified on
+  // v2.1.168), and there is no per-run flag to redirect skill discovery to an
+  // arbitrary dir beyond `--add-dir` — which would only help once a
+  // `.claude/skills/` view exists AND upstream supports headless invocation.
+  // We deliberately do not inject skills into the system prompt (that is the
+  // whole point of the skills design — see ADR 033). Forward-compat TODO: when
+  // Claude Code gains headless skill invocation, expose `run.skillsDir` via a
+  // staged `.claude/skills/` view + `--add-dir`, mirroring the codex adapter.
   const args = [
     "-p",
     "--output-format=stream-json",

@@ -136,6 +136,7 @@ interface Layout {
   logPath: string;
   lockPath: string;
   promptsDir: string;
+  skillsDir: string;
   worktreeRoot: string;
   lastInstall: string;
   violationsDir: string;
@@ -173,6 +174,7 @@ function runLayout(cwd: string, runId: string): Layout {
     logPath: paths.logFile,
     lockPath: paths.lockFile,
     promptsDir: paths.promptsDir,
+    skillsDir: paths.skillsDir,
     worktreeRoot: paths.worktreeDir,
     lastInstall: paths.lastInstall,
     violationsDir: paths.violationsDir,
@@ -418,6 +420,7 @@ export async function runCommand(
         runtime,
         rolePrompts,
         logPath: layout.logPath,
+        skillsDir: layout.skillsDir,
         sandbox,
         runId: layout.runId,
         worktreeRoot: layout.worktreeRoot,

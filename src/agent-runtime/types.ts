@@ -80,6 +80,23 @@ export interface AgentRunOptions {
    */
   logPath?: string;
   /**
+   * Absolute path to this run's per-phase skills directory
+   * (`.evolving/skills/<phase>/`). Set by `runAgent` only for the in-pipeline
+   * phases (Scout / Worker / Gatekeeper); `undefined` for the off-pipeline
+   * Retrospector / PR-writer and whenever no skills root is configured.
+   *
+   * Adapters map it to their backend's NATIVE skill-discovery mechanism so a
+   * skill's body is loaded on demand (progressive disclosure) rather than
+   * injected into the system prompt:
+   *   - `codex` enumerates `<dir>/<skill>/SKILL.md` and exposes each to
+   *     `codex exec` (see the adapter for the exact lever + ADR 033).
+   *   - `claude-code` currently IGNORES it: `claude -p` does not auto-invoke
+   *     model-invocable skills in headless mode (verified v2.1.168), so there
+   *     is nothing to wire yet. See the adapter's forward-compat note.
+   * The system prompt is never widened from this field.
+   */
+  skillsDir?: string;
+  /**
    * Optional real-time activity hook. The adapter calls this synchronously
    * whenever a recognized activity event is parsed from the agent's
    * output stream. The orchestrator threads it from `runCycle` so the CLI

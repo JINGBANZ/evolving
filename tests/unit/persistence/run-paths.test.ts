@@ -28,9 +28,10 @@ describe("resolveRunPaths", () => {
     expect(p.worktreeDir).toBe(join(userRepoRoot, ".evolving", "worktrees", runId));
   });
 
-  test("shared dirs (prompts, retrospectives) are run-independent under .evolving/", () => {
+  test("shared dirs (prompts, skills, retrospectives) are run-independent under .evolving/", () => {
     const p = resolveRunPaths(userRepoRoot, runId);
     expect(p.promptsDir).toBe(join(userRepoRoot, ".evolving", "prompts"));
+    expect(p.skillsDir).toBe(join(userRepoRoot, ".evolving", "skills"));
     expect(p.retrospectivesDir).toBe(join(userRepoRoot, ".evolving", "retrospectives"));
   });
 
@@ -38,6 +39,7 @@ describe("resolveRunPaths", () => {
     const a = resolveRunPaths(userRepoRoot, "aaaaaaaa");
     const b = resolveRunPaths(userRepoRoot, "bbbbbbbb");
     expect(a.promptsDir).toBe(b.promptsDir);
+    expect(a.skillsDir).toBe(b.skillsDir);
     expect(a.retrospectivesDir).toBe(b.retrospectivesDir);
   });
 

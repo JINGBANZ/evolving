@@ -855,6 +855,10 @@ project/
     │   ├── gatekeeper.md
     │   ├── retrospector.md
     │   └── pr-writer.md
+    ├── skills/                  # per-phase domain skills (optional; created on demand, not scaffolded)
+    │   └── worker/              # e.g. a <name>/SKILL.md dropped under scout/, worker/, or gatekeeper/
+    │       └── react-perf/
+    │           └── SKILL.md
     ├── retrospectives/          # Retrospector output, per-run filenames (gitignored)
     │   └── 2026-04-30T14-22-01Z-3f9a1b2c.md
     ├── runs/
@@ -868,9 +872,11 @@ project/
         └── 3f9a1b2c/            # this run's git worktree, on branch evolving/3f9a1b2c
 ```
 
-`.evolving/config.json` and `.evolving/prompts/` are tracked; everything else under `.evolving/` is gitignored.
+`.evolving/config.json`, `.evolving/prompts/`, and `.evolving/skills/` are tracked; everything else under `.evolving/` is gitignored.
 
-`.evolving/prompts/` and `.evolving/retrospectives/` are shared across runs; everything keyed by `runId` is owned by one run for its lifetime.
+`.evolving/prompts/`, `.evolving/skills/`, and `.evolving/retrospectives/` are shared across runs; everything keyed by `runId` is owned by one run for its lifetime.
+
+**Skills.** `.evolving/skills/<phase>/<name>/SKILL.md` directories attach domain knowledge to a phase by location alone — created on demand, loaded through each backend's native mechanism, never injected into the system prompt. See [skills.md](./skills.md) for the full model and [ADR 033](./decisions/033-skills-per-phase-convention.md) for the rationale.
 
 ---
 

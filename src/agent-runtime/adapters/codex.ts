@@ -20,6 +20,8 @@
  */
 
 import type { ChildProcess } from "node:child_process";
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { isRecord, numberOr, stringOr } from "../../util/coerce.js";
 import { errorMessage } from "../../util/errors.js";
 import type {
@@ -52,6 +54,47 @@ export interface CodexRuntimeOptions {
   binary?: string;
 }
 
+/**
+ * Discover the skills under a per-phase skills directory and translate them
+ * into `codex exec` arguments that expose each skill to Codex's NATIVE
+ * Agent-Skills mechanism — progressive disclosure, so only a skill's
+ * name+description sits in context until Codex decides to load its body. The
+ * system prompt is never touched (ADR 033).
+ *
+ * A "skill" is a subdirectory containing a `SKILL.md`, i.e.
+ * `<skillsDir>/<name>/SKILL.md`. Each is passed by ABSOLUTE path (the skills
+ * root lives outside the worktree), so nothing is staged or written.
+ *
+ * Returns `[]` when no skills dir is set, the dir is absent, or it holds no
+ * skills — the common case until a user opts in by dropping a skill in, so
+ * default Codex runs get zero extra args.
+ *
+ * ⚠️ VERIFY THE LEVER. The exact `-c skills.config` key/shape Codex accepts
+ * for per-run skill enablement could not be verified in this environment
+ * (no `codex` binary) and the feature has shown path/flag drift across
+ * versions (`.agents/skills` vs `~/.codex/skills`, `--enable skills` gating).
+ * This emits the documented `[[skills.config]]` `{ path, enabled }` entries
+ * via `-c`; confirm against the installed `codex --version` and adjust this
+ * one helper if the syntax differs. The skip-if-absent e2e test is the real
+ * validation gate. See ADR 033 "Open risk".
+ */
+export function buildCodexSkillsArgs(skillsDir: string | undefined): string[] {
+  if (skillsDir === undefined || !existsSync(skillsDir)) return [];
+  let entries: string[];
+  try {
+    entries = readdirSync(skillsDir, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && existsSync(join(skillsDir, d.name, "SKILL.md")))
+      .map((d) => join(skillsDir, d.name));
+  } catch {
+    // A skills root that races away between existsSync and readdir is treated
+    // as "no skills" — never fail an agent run over a discovery hiccup.
+    return [];
+  }
+  if (entries.length === 0) return [];
+  const config = entries.map((path) => ({ path, enabled: true }));
+  return ["-c", `skills.config=${JSON.stringify(config)}`];
+}
+
 export function createCodexRuntime(opts: CodexRuntimeOptions): AgentRuntime {
   const spawnFn = opts.spawnFn ?? defaultSpawn;
   const binary = opts.binary ?? "codex";
@@ -78,6 +121,8 @@ async function runOnceCodex(
     "--sandbox",
     sandbox,
     "--ephemeral",
+    // Native per-phase skills (progressive disclosure, no prompt pollution).
+    ...buildCodexSkillsArgs(run.skillsDir),
     "--json",
     composedInput,
   ];
