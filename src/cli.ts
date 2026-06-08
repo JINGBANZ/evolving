@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { createRequire } from "node:module";
+import { dashboardCommand } from "./cli/dashboard.js";
 import { historyCommand } from "./cli/history.js";
 import { initCommand } from "./cli/init.js";
 import { listCommand } from "./cli/list.js";
@@ -37,6 +38,9 @@ const sinceRaw = readFlagValue(restArgs, "--since");
 const since = sinceRaw === undefined ? undefined : Number(sinceRaw);
 const base = readFlagValue(restArgs, "--base");
 const dryRun = restArgs.includes("--dry-run");
+const portRaw = readFlagValue(restArgs, "--port");
+const port = portRaw === undefined ? undefined : Number(portRaw);
+const host = readFlagValue(restArgs, "--host");
 const io = { print: (line: string) => console.log(line) };
 
 const cwd = process.cwd();
@@ -149,6 +153,21 @@ const dispatch = async (): Promise<never> => {
     console.error(`run produced an unrecognized exit kind: ${JSON.stringify(_exhaustive)}`);
     process.exit(1);
   }
+  if (command === "dashboard") {
+    if (portRaw !== undefined && !Number.isFinite(port)) {
+      console.error(`dashboard: --port requires a number, got '${portRaw}'`);
+      process.exit(1);
+    }
+    const r = await dashboardCommand({ cwd, run, port, host }, io);
+    if (r.kind === "ok") process.exit(0);
+    if (r.kind === "run-not-found" || r.kind === "run-ambiguous") {
+      console.error(`dashboard aborted: ${r.reason}`);
+      process.exit(1);
+    }
+    const _exhaustive: never = r;
+    console.error(`dashboard produced an unrecognized exit kind: ${JSON.stringify(_exhaustive)}`);
+    process.exit(1);
+  }
   if (command === "list") {
     await listCommand({ cwd }, io);
     process.exit(0);
@@ -199,6 +218,11 @@ function printHelp(): void {
       `  evolving history [--run <runId>] [--all] [--since <cycle>]\n` +
       `      Show per-cycle outcomes — table + summary footer + sparklines.\n` +
       `      Default shows the last 50 cycles.\n` +
+      `\n` +
+      `  evolving dashboard [--run <runId>] [--port <port>] [--host <addr>]\n` +
+      `      Serve a read-only live browser view of the run's cycle log,\n` +
+      `      auto-updating as cycles complete (SSE). Binds 127.0.0.1:4317 by\n` +
+      `      default; on a VPS, view it from your desktop over an SSH tunnel.\n` +
       `\n` +
       `  evolving retrospect [--run <runId>]\n` +
       `      Off-pipeline analysis of recent cycles. Writes a markdown\n` +
