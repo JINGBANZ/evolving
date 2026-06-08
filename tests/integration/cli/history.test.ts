@@ -114,22 +114,6 @@ describe("historyCommand", () => {
     });
   });
 
-  test("--label <name> resolves and reads from the labeled run's log file", async () => {
-    await withTempDir(async (cwd) => {
-      const runId = "abcdef01";
-      const paths = resolveRunPaths(cwd, runId);
-      mkdirSync(paths.runDir, { recursive: true });
-      writeFileSync(paths.labelFile, "perf\n");
-      writeLog(paths.logFile, [keepEntry(1, "labeled-task")]);
-
-      const { io, lines } = captureIO();
-      const r = await historyCommand({ cwd, label: "perf" }, io);
-      expect(r.kind).toBe("ok");
-      const out = lines.join("\n");
-      expect(out).toContain("labeled-task");
-    });
-  });
-
   test("auto-resolves when exactly one run-dir exists and no selector is passed", async () => {
     await withTempDir(async (cwd) => {
       const runId = "deadbeef";

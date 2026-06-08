@@ -18,7 +18,6 @@ describe("resolveRunPaths", () => {
     expect(p.runDir).toBe(runDir);
     expect(p.lockFile).toBe(join(runDir, "lock"));
     expect(p.logFile).toBe(join(runDir, "log.jsonl"));
-    expect(p.labelFile).toBe(join(runDir, "label"));
     expect(p.lastInstall).toBe(join(runDir, "last-install"));
     expect(p.violationsDir).toBe(join(runDir, "violations"));
   });
@@ -50,7 +49,6 @@ describe("resolveRunPaths", () => {
       "runDir",
       "lockFile",
       "logFile",
-      "labelFile",
       "lastInstall",
       "violationsDir",
       "worktreeDir",

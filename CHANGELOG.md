@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.2](https://github.com/JINGBANZ/evolving/compare/v0.1.1...v0.1.2) (2026-06-05)
+
+
+### Features
+
+* **cli:** show discard phase/code/reason in the live cycle summary ([0d3701c](https://github.com/JINGBANZ/evolving/commit/0d3701ca81dc2d1a90360775a2cd2a19dc91e3ba))
+
+
+### Bug Fixes
+
+* **codex:** close child stdin so codex exec doesn't block on EOF ([f3751af](https://github.com/JINGBANZ/evolving/commit/f3751af3e1c24cee2a94951e355053dae065fedf))
+
 ## [0.1.1](https://github.com/JINGBANZ/evolving/compare/v0.1.0...v0.1.1) (2026-06-04)
 
 

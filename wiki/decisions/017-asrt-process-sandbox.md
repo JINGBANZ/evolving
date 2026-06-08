@@ -29,7 +29,7 @@ See [`sandbox.md`](../sandbox.md) for the policy details (deny-write list, deny-
 
 ## Alternatives considered
 
-- **Custom seccomp / Landlock profiles.** Rejected: too brittle. Cross-platform parity (Linux + macOS) means writing two unrelated implementations, neither of which we have leverage in. ASRT abstracts the platform split; rolling our own would land us maintaining a sandboxing layer that isn't core to the project.
+- **Custom seccomp / Landlock profiles.** Rejected: too brittle. Cross-platform parity (Linux + macOS) means writing two unrelated implementations, neither of which we have leverage in. ASRT abstracts the platform split; rolling our own would land us maintaining a sandboxing layer that isn't core to the project. (Landlock has one upside worth recording: being a userns-free LSM, it is *not* subject to the Ubuntu 24.04 unprivileged-user-namespace restriction that bwrap has to work around — see [sandbox.md](../sandbox.md#ubuntu-2404-apparmor-user-namespace-restriction). It stays rejected as a *replacement* because it's Linux-only and coarser than ASRT's policy and can't cover macOS, but it is the natural candidate if a future Linux defense-in-depth layer is ever wanted.)
 - **Docker containers per cycle.** Rejected: too heavy. Container start latency adds seconds to every cycle; users have to install and configure Docker; CI matrices balloon; macOS requires a VM. Process-level sandboxing gives equivalent filesystem and network isolation at near-zero startup cost.
 - **No sandbox; rely on TS-layer tool checks.** Rejected: that's the model the redesign exists to replace. See [ADR 015](./015-worktree-sandbox-architecture.md) for why TS-only enforcement leaks at the `runCommand` boundary.
 - **Build our own thin wrapper directly over `bwrap`/`sandbox-exec`.** Tempting, but ASRT already does this at production quality with violation event surfacing, network ask-callback semantics, and macOS `TMPDIR` handling we'd otherwise re-derive. The pinned-version posture mitigates the experimental-namespace risk.
@@ -38,12 +38,12 @@ See [`sandbox.md`](../sandbox.md) for the policy details (deny-write list, deny-
 
 **Easier:**
 - Filesystem and network policy enforcement is one well-tested dependency away. Both Linux and macOS work out of the box (within ASRT's coverage).
-- Violation events flow into the cycle log automatically. `evolving sandbox-violations` and the per-cycle violations column in `evolving history` (S-R3-4 visibility) are direct consumers of ASRT's `SandboxViolationStore`.
+- Violation events flow into the cycle log automatically. The per-cycle violations column in `evolving history` (S-R3-4 visibility) is a direct consumer of ASRT's `SandboxViolationStore`.
 - Defense-in-depth: even orchestrator-owned spawns (test runner, metric runner, setup) flow through the same sandbox config as the agent's `runCommand`. A Makefile bug that reads `~/.aws/credentials` produces the same violation regardless of who triggered the spawn.
 
 **Harder:**
 - Pre-1.0 stability. ASRT's API may break across minor versions. We pin, manually audit upgrade diffs, and hold our own Zod schema as the contract surface.
-- Sandbox bypasses are real (Codex CLI hit GHSA-w5fx-fh39-j5rw at v0.38.0). The model is defense-in-depth, not perfect. Documented in README so users understand the residual risk surface.
+- Sandbox bypasses are real (Codex CLI hit GHSA-w5fx-fh39-j5rw at v0.38.0). The model is defense-in-depth, not perfect. The residual risk surface is documented in [sandbox.md](../sandbox.md).
 - Linux corp distros that disable unprivileged user namespaces fail preflight. No silent fallback; users either enable `unprivileged_userns_clone=1` or use macOS.
 - Windows-native is not supported in v1; users must use WSL2 (which ASRT covers via bwrap).
 - A Linux-specific gap: macOS `sandbox-exec` does not currently enforce `fsRead.deny` on credential roots in our profile (a known drift item tracked in `wiki/status.md`). Tripwire integration tests fail under `EVOLVING_E2E=1` on macOS until the profile-to-ASRT translation is fixed; users on macOS should treat the credential-deny list as best-effort until then.

@@ -146,6 +146,15 @@ async function runOnceCodex(
     return makeResult(startedAt, errorMessage(err), 0, "error");
   }
 
+  // Codex takes its prompt from argv, never from stdin. But `codex exec`
+  // (≥0.136) still tries to read stdin whenever stdin isn't a TTY and blocks
+  // until EOF ("Reading additional input from stdin..." on its stderr). The
+  // shared spawn leaves stdin an open pipe — the claude-code adapter streams
+  // its user message over stdin, so the seam can't close it globally — so we
+  // close it here. Without this, codex never gets EOF and hangs the entire
+  // phase, surfacing only as a timeout with zero tokens and no output.
+  child.stdin?.end();
+
   const collected: CollectedEvents = { finalText: "", totalTokens: 0, errors: [] };
   let stderrBuf = "";
   child.stdout?.setEncoding("utf8");

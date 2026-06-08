@@ -27,7 +27,7 @@ function runCli(cwd: string, args: string[]): { status: number | null; stderr: s
 }
 
 describe("CLI dispatcher — git-repo preflight", () => {
-  for (const command of ["init", "merge", "run", "history", "retrospect"] as const) {
+  for (const command of ["init", "pr", "run", "history", "retrospect"] as const) {
     test(`${command}: exits 1 with friendly message when cwd is not a git repo`, () => {
       const cwd = mkdtempSync(join(tmpdir(), `evolving-dispatch-${command}-`));
       assertInsideTmpdir(cwd);

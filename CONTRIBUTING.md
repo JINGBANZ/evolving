@@ -33,7 +33,7 @@ bun install
 
 The test suite exercises the real sandbox layer. You need:
 
-- **Linux:** `apt install bubblewrap socat ripgrep`. On Ubuntu 24.04+: `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` (matches what CI does — see [`.github/workflows/ci.yml`](./.github/workflows/ci.yml)).
+- **Linux:** `apt install bubblewrap socat ripgrep`. On Ubuntu 24.04+, bwrap also needs the unprivileged-userns AppArmor restriction relaxed — either the quick global toggle (`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, what [CI](./.github/workflows/ci.yml) does on its throwaway runners) or, to keep your host hardened, a per-binary profile scoped to bwrap. Both, with the trade-offs, are in [`wiki/sandbox.md`](./wiki/sandbox.md#ubuntu-2404-apparmor-user-namespace-restriction).
 - **macOS:** `brew install ripgrep`. `sandbox-exec` is built in.
 - **Windows:** not supported — use WSL2.
 
@@ -113,7 +113,7 @@ Core wiki pages describe *what the system is*; ADRs describe *why we picked this
 
 ## Reporting bugs and proposing features
 
-- **Bugs:** open a [GitHub Issue](https://github.com/JINGBANZ/evolving/issues) with a reproducer, the command you ran, and the relevant log excerpt from `.evolving/runs/<runId>/log.jsonl`. Cycle outcomes (`keep`/`discard`/`crash`/`idle`) and any sandbox violations (`evolving sandbox-violations --run <runId>`) are usually the most useful signal.
+- **Bugs:** open a [GitHub Issue](https://github.com/JINGBANZ/evolving/issues) with a reproducer, the command you ran, and the relevant log excerpt from `.evolving/runs/<runId>/log.jsonl`. Cycle outcomes (`keep`/`discard`/`crash`/`idle`) shown by `evolving history --run <runId>` — including its sandbox-violations column — are usually the most useful signal.
 - **Features:** open an issue first to discuss before writing code, especially anything that touches the agent contract, the runtime interface, or the sandbox layer.
 
 ## Security

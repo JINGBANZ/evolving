@@ -15,7 +15,7 @@
  *     count exceeds the cap.
  *   - History reload between cycles, log-entry persistence after each.
  *   - Branch / clean-tree pre-flight per spec §8.
- *   - Resolves `--run`/`--label` to a per-run state tree and threads
+ *   - Resolves `--run` to a per-run state tree and threads
  *     the run-keyed `worktreeRoot` + sandbox into `runCycle` (spec §5.3).
  *
  * Most behavior is exposed via injectable seams (`io.print`, `now`,
@@ -47,6 +47,7 @@ import { type RunRecord, resolveRun } from "../persistence/run-registry.js";
 import { createSandboxManager, type SandboxManager } from "../sandbox/manager.js";
 import { buildSandboxProfile } from "../sandbox/profile.js";
 import type { Config } from "../schema/config.js";
+import type { CycleEntry } from "../schema/log-entry.js";
 import type { TestResult } from "../schema/test-result.js";
 import { errorMessage } from "../util/errors.js";
 import { truncate } from "../util/strings.js";
@@ -56,8 +57,6 @@ export interface RunCommandOptions {
   cwd: string;
   /** Select a specific run by 8-hex `runId`. */
   run?: string;
-  /** Select a specific run by user-assigned label. */
-  label?: string;
   /** When true, run exactly one cycle and exit. */
   once?: boolean;
 }
@@ -122,13 +121,12 @@ export type RunCommandExit =
   | { kind: "run-ambiguous"; reason: string; runs: readonly RunRecord[] };
 
 /**
- * Resolution table for `--run` / `--label` / no-selector:
+ * Resolution table for `--run` / no-selector:
  *
- *   --run <id>     → resolveRun({runId})  ─→ ok | not-found | ambiguous
- *   --label <name> → resolveRun({label})  ─→ ok | not-found | ambiguous
- *   (none)         → resolveRun({})       ─→ ok        : auto-resolve sole run
- *                                            not-found : run-not-found exit
- *                                            ambiguous : ambiguous exit
+ *   --run <id> → resolveRun({runId})  ─→ ok | not-found | ambiguous
+ *   (none)     → resolveRun({})       ─→ ok        : auto-resolve sole run
+ *                                        not-found : run-not-found exit
+ *                                        ambiguous : ambiguous exit
  */
 interface Layout {
   runId: string;
@@ -154,7 +152,6 @@ async function resolveLayout(
   const result = await resolveRun({
     userRepoRoot: opts.cwd,
     runId: opts.run,
-    label: opts.label,
   });
 
   if (result.kind === "ok") {
@@ -193,10 +190,8 @@ export async function runCommand(
     return { kind: "run-not-found", reason: layoutResult.reason };
   }
   if (layoutResult.kind === "ambiguous") {
-    const lines = layoutResult.runs.map((r) =>
-      r.label ? `  ${r.runId} (${r.label})` : `  ${r.runId}`,
-    );
-    const reason = `multiple runs exist; pass --run <runId> or --label <name> to select one:\n${lines.join("\n")}`;
+    const lines = layoutResult.runs.map((r) => `  ${r.runId}`);
+    const reason = `multiple runs exist; pass --run <runId> to select one:\n${lines.join("\n")}`;
     io.print(reason);
     return { kind: "run-ambiguous", reason, runs: layoutResult.runs };
   }
@@ -593,16 +588,22 @@ const defaultSandboxFactory = (args: SandboxFactoryArgs): SandboxManager => {
   return createSandboxManager({ profile });
 };
 
-function formatCycleSummary(entry: {
-  cycle: number;
-  status: string;
-  duration_s: number;
-  tokens: { scout: number; worker: number; gatekeeper: number };
-}): string {
+export function formatCycleSummary(entry: CycleEntry): string {
   const tok = entry.tokens.scout + entry.tokens.worker + entry.tokens.gatekeeper;
   const sec = entry.duration_s.toFixed(1);
-  return `cycle ${entry.cycle}: ${entry.status} · ${sec}s · ${tok} tokens`;
+  // A bare `discard` hides *why* the cycle was thrown away — a timeout, a
+  // runtime fault, and a Gatekeeper rejection all look identical otherwise.
+  // Surface the phase/code/reason inline (the same shape `render-history`
+  // uses), so the live run is self-explanatory without grepping the log.
+  const status =
+    entry.status === "discard"
+      ? `discard (${entry.phase} phase: ${entry.code} — ${truncate(entry.reason, SUMMARY_REASON_MAX)})`
+      : entry.status;
+  return `cycle ${entry.cycle}: ${status} · ${sec}s · ${tok} tokens`;
 }
+
+/** Cap on the discard `reason` shown in the live cycle summary. */
+const SUMMARY_REASON_MAX = 120;
 
 /**
  * Renders an agent activity event as a one-line progress entry. Returns

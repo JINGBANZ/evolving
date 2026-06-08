@@ -169,7 +169,6 @@ Emphasis beyond "don't regress" — e.g. raising coverage on a project whose run
 | `.evolving/worktrees/<runId>/`       | Per-run git worktree on `evolving/<runId>`                   | No (gitignored) |
 | `.evolving/runs/<runId>/log.jsonl`   | Append-only cycle history for the run                        | No (gitignored) |
 | `.evolving/runs/<runId>/lock`        | Per-run PID-keyed lockfile                                   | No (gitignored) |
-| `.evolving/runs/<runId>/label`       | Optional human-readable run alias (single line)              | No (gitignored) |
 | `.evolving/runs/<runId>/last-install` | SHA-256 stamp of the marker file at last successful install | No (gitignored) |
 | `.evolving/runs/<runId>/violations/<cycle>.jsonl` | Per-cycle ASRT violation log                   | No (gitignored) |
 | `.evolving/retrospectives/*.md`      | Retrospector output — suggested prompt edits for human review (filename includes runId) | No (gitignored) |
@@ -209,18 +208,15 @@ Any failure at any phase — including test runner crashes — resets git to che
 
 ```bash
 npx evolving init                                                  # provisions a fresh per-run worktree; prints the runId
-npx evolving run        [--run <runId> | --label <name>] [--once]  # runs the cycle loop against an existing run
-npx evolving history    [--run <runId> | --label <name>] [--all] [--since <cycle>]
-npx evolving retrospect [--run <runId> | --label <name>]           # analyze recent cycles, propose prompt edits for human review
-npx evolving pr         [--run <runId> | --label <name>] [--base <branch>] [--dry-run]  # draft and open a GitHub PR from a run's kept commits
-npx evolving merge      [--run <runId> | --label <name>] [--into <branch>]  # interactive merge of evolving/<runId> into the user's main branch
+npx evolving run        [--run <runId>] [--once]                   # runs the cycle loop against an existing run
+npx evolving history    [--run <runId>] [--all] [--since <cycle>]
+npx evolving retrospect [--run <runId>]                            # analyze recent cycles, propose prompt edits for human review
+npx evolving pr         [--run <runId>] [--base <branch>] [--dry-run]  # draft and open a GitHub PR from a run's kept commits
 npx evolving list                                                  # enumerate runs; auto-cleans orphaned run dirs
-npx evolving uninstall  [--run <runId> | --label <name>]           # remove a run's worktree, branch, and state dir
-npx evolving label <runId> <name>                                  # assign / clear a human-readable run alias
-npx evolving sandbox-violations [--run <runId> | --label <name>] [--cycle <n>] [--since <cycle>]
+npx evolving uninstall  [--run <runId>]                            # remove a run's worktree, branch, and state dir
 ```
 
-Every command that operates on an existing run accepts either `--run <runId>` (the 8-hex run identifier) or `--label <name>` (a user-assigned alias). When neither is passed and exactly one run exists, the command auto-resolves it; with multiple runs and no selector, the command lists the available runs and exits. See [decisions/016](./decisions/016-random-suffixed-runs.md) for the parallel-run model and [decisions/015](./decisions/015-worktree-sandbox-architecture.md) for the safety boundary collapse.
+Every command that operates on an existing run accepts `--run <runId>` (the 8-hex run identifier). When it's omitted and exactly one run exists, the command auto-resolves it; with multiple runs and no selector, the command lists the available runs and exits. See [decisions/016](./decisions/016-random-suffixed-runs.md) for the parallel-run model and [decisions/015](./decisions/015-worktree-sandbox-architecture.md) for the safety boundary collapse.
 
 **`evolving init`** is the user's first interaction. It provisions a fresh per-run worktree under `.evolving/worktrees/<runId>/` and a per-run state tree under `.evolving/runs/<runId>/`. The command runs the sandbox preflight (bwrap on Linux, sandbox-exec on macOS — fails the run cleanly if neither is available), generates an 8-hex `runId`, acquires the run lock, creates the `evolving/<runId>` worktree, auto-detects the project's package manager from `package.json#packageManager` and lockfile markers, runs the detected setup command (e.g. `bun install --frozen-lockfile --ignore-scripts`, `npm ci --ignore-scripts`, `pipenv install`) through the sandbox, stamps the marker hash, scaffolds `.evolving/prompts/`, and ensures `.gitignore`. The user types the evolving goal and picks a runtime backend (and, for the API-key backend, picks a model from a curated list); the command writes `.evolving/config.json` populated with the detected `setup` block. Each step records a rollback hook so a partial failure leaves no state behind. On success, the command prints the `runId`. From there, `evolving run` starts the loop. See [specification.md §11](./specification.md#11-init-phase-details) for the file layout and the full procedure.
 
@@ -230,15 +226,11 @@ Every command that operates on an existing run accepts either `--run <runId>` (t
 
 **`evolving pr`** drafts and opens a GitHub pull request from a run's kept commits. It invokes the PR Writer agent with the project goal, the commit list (decorated with Worker notes from the cycle log), and a diff-stat block; validates the `{ title, body }` output; pushes the branch to `origin`; and calls `gh pr create`. `--dry-run` prints the drafted PR and the prospective `gh` argv without pushing or creating anything. See [specification.md §15](./specification.md#15-evolving-pr-flow) for the full procedure.
 
-**`evolving merge`** is how the human brings agent work back to their main branch. It shows the diff, asks for confirmation, and merges `evolving/<runId>` into the target branch (default `main`; override with `--into`). The orchestrator never touches the user's main branch on its own — if it advances while evolving is running, the human reconciles manually.
+The human brings agent work back to their main branch by opening a PR with `evolving pr` (above); the orchestrator never touches the user's main branch on its own.
 
-**`evolving list`** prints a per-run summary table — runId, label, lock state (`live (PID N)` / `stale` / `none`), branch HEAD, last-cycle status, recent violation count. It also reaps orphans: a run directory with no live lock and no registered worktree is auto-removed with a one-line stderr notice, so a crashed `init` cannot leave permanent debris.
+**`evolving list`** prints a per-run summary table — runId, lock state (`live (PID N)` / `stale` / `none`), branch HEAD, last-cycle status, recent violation count. It also reaps orphans: a run directory with no live lock and no registered worktree is auto-removed with a one-line stderr notice, so a crashed `init` cannot leave permanent debris.
 
 **`evolving uninstall`** is the explicit cleanup. It refuses if the run holds a live lock; otherwise it removes the worktree, deletes the `evolving/<runId>` branch, and removes the run state dir. Re-running against an already-removed run is a no-op error (`run-not-found`) — idempotent at the script level.
-
-**`evolving label <runId> <name>`** assigns a human-readable alias to a run; an empty `<name>` clears the existing label. Labels must be unique across active runs (self-overwrite is fine). The label lets the user type `evolving merge --label perf` instead of `--run a3f2c1d8`.
-
-**`evolving sandbox-violations`** pretty-prints the per-cycle ASRT violation log so a user whose Makefile or build script tries to read a sandboxed path (e.g. `~/.aws/credentials`) can diagnose the failure without parsing JSON. `--cycle N` narrows to one cycle; `--since N` restricts to cycles `≥ N`; both filters AND when both are passed.
 
 ### What a run looks like
 
@@ -267,7 +259,7 @@ The agent runtime is the pluggable boundary that drives each pipeline phase as a
 - **Auto-deployment** — evolving never pushes to remote or triggers deploys.
 - **Cloud service / hosted mode** — v1 is a local CLI tool only.
 - **Autonomous prompt editing** — the Retrospector only *suggests* prompt edits; humans apply them. Automating this would collapse the human/agent separation of concerns that principle #4 relies on.
-- **`evolving finalize` (v2 candidate, not built).** Post-process a long `evolving/<runId>` branch into a set of file-disjoint "clean" branches built from the merge-base, one per logical group — so `evolving merge` has reviewable PR-shaped units instead of dozens of tiny cycle commits. Named here so the idea isn't lost; design deferred.
+- **`evolving finalize` (v2 candidate, not built).** Post-process a long `evolving/<runId>` branch into a set of file-disjoint "clean" branches built from the merge-base, one per logical group — so `evolving pr` has reviewable PR-shaped units instead of dozens of tiny cycle commits. Named here so the idea isn't lost; design deferred.
 
 ---
 
