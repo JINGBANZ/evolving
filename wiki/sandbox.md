@@ -31,6 +31,46 @@ ASRT (`@anthropic-ai/sandbox-runtime`) is a regular npm dependency — no separa
 
 Preflight is implemented in [`src/sandbox/preflight.ts`](../src/sandbox/preflight.ts) and runs as the first step of `evolving init` — see [specification.md §11](./specification.md) for the init phase order.
 
+### Ubuntu 24.04+: AppArmor user-namespace restriction
+
+Ubuntu 23.10+ enables `kernel.apparmor_restrict_unprivileged_userns=1` by default. It permits `unshare(CLONE_NEWUSER)` but **strips capabilities** from the resulting namespace — which breaks bwrap, because both bwrap and ASRT's seccomp layer need a *capability-bearing, nestable* user namespace. A cycle fails at spawn with `apply-seccomp: write /proc/self/setgroups (nested userns is capability-restricted; caller must provide CAP_SYS_ADMIN)`. The `init` preflight does not detect this AppArmor policy, so it surfaces at run time rather than at `init`.
+
+Two ways to satisfy it, trading breadth of relaxation against setup cost:
+
+**A. Global toggle — simplest; for throwaway / CI hosts.**
+
+```
+sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+```
+
+Lifts the restriction for *every* binary on the host. This is what [CI](../.github/workflows/ci.yml) does, because each runner is a disposable VM. Avoid it on a shared or long-lived machine — it reopens the unprivileged-userns local-privilege-escalation surface system-wide.
+
+**B. Per-binary AppArmor profile — recommended for persistent dev machines.**
+
+Keep the global restriction on and grant the userns capability to `bwrap` alone. Ubuntu's stock `bwrap-userns-restrict` profile also claims `profile bwrap` and strips child capabilities (exactly the part that breaks ASRT's nested userns), so disable it first, then install a permissive bwrap-scoped profile:
+
+```
+# disable Ubuntu's child-cap-stripping profile (reversible; file not deleted)
+sudo mkdir -p /etc/apparmor.d/disable
+sudo ln -sf /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/
+sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
+
+# grant userns to /usr/bin/bwrap only
+sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/bwrap>
+}
+EOF
+sudo apparmor_parser -r /etc/apparmor.d/bwrap
+```
+
+Now every other binary and every direct `unshare()` stays blocked; only bwrap can create the capability-bearing namespace the sandbox needs. Reverse with `sudo rm /etc/apparmor.d/bwrap /etc/apparmor.d/disable/bwrap-userns-restrict && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict`. The residual exposure is narrow but real — bwrap becomes a userns lever for any local user — so option B is still a relaxation, just one scoped to a single binary instead of the whole host.
+
+A user-namespace-free engine such as Landlock would sidestep this restriction entirely, but is rejected on cross-platform grounds — see [decisions/017](./decisions/017-asrt-process-sandbox.md).
+
 ## Filesystem policy
 
 The profile is built by [`src/sandbox/profile.ts`](../src/sandbox/profile.ts) (`buildSandboxProfile(inputs) → SandboxProfile`) — a pure function that takes the user repo root, the worktree root, the run id, the per-run sandbox `$HOME` and `$TMPDIR` paths, the network policy, the env passthrough list, and the user's `$HOME`, and produces the deny / allow lists below. No I/O, no platform branching; the profile is the single source of truth that both Linux and macOS enforcement targets are derived from.
