@@ -49,11 +49,20 @@ export async function verifySandboxSpawn(): Promise<boolean> {
     // Minimal profile: default-allow reads, the scratch dir writable, no git or
     // credential rules, no network. Enough for bwrap to stand up a sandbox and
     // run `true` — which is all we need to probe the userns + seccomp path.
+    // `network: "deny"` keeps the probe self-contained: it exercises the
+    // userns + seccomp path (which is what the AppArmor restriction this probe
+    // exists to catch actually breaks) without needing `socat` or starting
+    // ASRT's HTTP-proxy/network-bridge processes. Trade-off: it does *not*
+    // exercise `network: "allow"` (the config default), so a host where the
+    // sandbox itself works but the proxy bridge can't start would still pass
+    // preflight and fail at cycle time. That bridge gap is separate from this
+    // PR's scope and pre-existing — preflight has never checked `socat` — and
+    // the network mode isn't even known yet at `init`-time preflight.
     const profile: SandboxProfile = {
       fsRead: { allow: [], deny: [] },
       fsWrite: { allow: [root], deny: [] },
       allowGitConfig: true,
-      network: { mode: "deny" }, // no socat/proxy; the userns+seccomp path is what we probe
+      network: { mode: "deny" },
       env: { home, tmp, passthrough: [] },
     };
     const manager = createSandboxManager({ profile });

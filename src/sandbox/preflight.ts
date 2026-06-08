@@ -85,16 +85,19 @@ export async function sandboxPreflight(deps?: PreflightDeps): Promise<PreflightR
         installHint: "Enable kernel.unprivileged_userns_clone=1, or use macOS.",
       };
     }
-    // The static checks above are proxies — they pass on Ubuntu 24.04, whose
+    // The static checks above are proxies — a host can pass both yet still be
+    // unable to run the sandbox. Ubuntu 24.04 is the motivating case: its
     // AppArmor policy lets bwrap make a namespace but strips the capabilities
-    // ASRT's seccomp step needs (`unprivileged_userns_clone` is absent there, so
-    // we reach here via the `userns === null` path). Functionally verify a real
-    // sandbox can be entered; this is the only signal that catches that case.
+    // ASRT's seccomp step needs. (`unprivileged_userns_clone` is absent on those
+    // kernels, so we usually arrive via the `userns === null` branch — but a host
+    // with the flag present-and-enabled yet AppArmor-restricted reaches here
+    // too.) Functionally verify a real sandbox can be entered; this is the only
+    // signal that catches a policy-layer restriction the static flags can't see.
     if (!(await probeSandbox())) {
       return {
         ok: false,
         reason:
-          "bwrap is present but cannot create a usable sandbox (likely the Ubuntu 24.04 AppArmor user-namespace restriction)",
+          "bwrap is present but cannot create a usable sandbox (e.g. the Ubuntu 24.04 AppArmor user-namespace restriction)",
         installHint:
           "Relax the unprivileged-userns restriction — see wiki/sandbox.md (Ubuntu 24.04+ AppArmor user-namespace restriction): the sysctl toggle, or a per-binary AppArmor profile scoped to /usr/bin/bwrap.",
       };
@@ -103,6 +106,11 @@ export async function sandboxPreflight(deps?: PreflightDeps): Promise<PreflightR
   }
 
   if (platform === "darwin") {
+    // Intentionally no functional probe here: the Ubuntu-24.04 AppArmor class of
+    // failure is Linux-specific, and on macOS the presence of the built-in
+    // `sandbox-exec` is a strong signal that Seatbelt will run. Kept deliberately
+    // asymmetric with the Linux branch — extend with a probe only if a macOS
+    // analogue of the policy-layer gap turns up.
     if (!hasCommand("sandbox-exec")) {
       return {
         ok: false,
