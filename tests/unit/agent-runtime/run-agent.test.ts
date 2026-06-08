@@ -595,6 +595,25 @@ describe("runAgent — skills dir role gating", () => {
     await runScout(baseDeps(runtime), "x");
     expect(calls[0]?.skillsDir).toBeUndefined();
   });
+
+  test("configuring skills does NOT widen the system prompt (no prompt pollution)", async () => {
+    // The load-bearing invariant of ADR 033: skills reach the adapter via
+    // `skillsDir`, never via the assembled system prompt. Same role + input
+    // with vs without a skills root must produce a byte-identical prompt.
+    const ok = { output: validScoutTaskJson, tokensUsed: 0, durationMs: 0, status: "ok" } as const;
+    const withSkills = fakeRuntime({ responses: [ok] });
+    await runScout(
+      { ...baseDeps(withSkills.runtime), skillsBaseDir: "/repo/.evolving/skills" },
+      "x",
+    );
+    const without = fakeRuntime({ responses: [ok] });
+    await runScout(baseDeps(without.runtime), "x");
+
+    expect(withSkills.calls[0]?.systemPrompt).toBe(without.calls[0]?.systemPrompt);
+    // ...and the only observable difference is the side-channel skillsDir.
+    expect(withSkills.calls[0]?.skillsDir).toBe("/repo/.evolving/skills/scout");
+    expect(without.calls[0]?.skillsDir).toBeUndefined();
+  });
 });
 
 describe("runAgent — AbortSignal plumbing", () => {

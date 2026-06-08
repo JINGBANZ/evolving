@@ -6,8 +6,11 @@
  * environment (no `codex` binary) and the feature has shown flag/path drift
  * across Codex versions. This test runs a real `codex exec` with a skill
  * present and asserts the invocation is ACCEPTED (status `ok`) — i.e. the
- * generated `-c` argument did not make Codex reject the run. If the lever
- * differs on the installed `codex --version`, this trips.
+ * generated `-c` argument did not make Codex reject the run. This is a
+ * tripwire for outright rejection, NOT proof the skill loaded: `-c` is a
+ * generic override layer that may ignore an unknown key silently. Confirming
+ * the skill actually loads needs a human eyeballing a live run. If the lever
+ * differs on the installed `codex --version`, this still trips.
  *
  * Skipped by default. Opt in with `EVOLVING_E2E=1` AND a logged-in `codex`
  * on PATH; it also self-skips when the `codex` binary is absent so a

@@ -61,22 +61,27 @@ export interface CodexRuntimeOptions {
  * name+description sits in context until Codex decides to load its body. The
  * system prompt is never touched (ADR 033).
  *
- * A "skill" is a subdirectory containing a `SKILL.md`, i.e.
- * `<skillsDir>/<name>/SKILL.md`. Each is passed by ABSOLUTE path (the skills
- * root lives outside the worktree), so nothing is staged or written.
+ * A "skill" is a real subdirectory containing a `SKILL.md`, i.e.
+ * `<skillsDir>/<name>/SKILL.md` (a symlinked directory reports as a non-dir
+ * Dirent and is conservatively skipped — no surprise traversal). Each is
+ * passed by ABSOLUTE path (the skills root lives outside the worktree), so
+ * nothing is staged or written.
  *
  * Returns `[]` when no skills dir is set, the dir is absent, or it holds no
  * skills — the common case until a user opts in by dropping a skill in, so
  * default Codex runs get zero extra args.
  *
- * ⚠️ VERIFY THE LEVER. The exact `-c skills.config` key/shape Codex accepts
- * for per-run skill enablement could not be verified in this environment
- * (no `codex` binary) and the feature has shown path/flag drift across
- * versions (`.agents/skills` vs `~/.codex/skills`, `--enable skills` gating).
- * This emits the documented `[[skills.config]]` `{ path, enabled }` entries
- * via `-c`; confirm against the installed `codex --version` and adjust this
- * one helper if the syntax differs. The skip-if-absent e2e test is the real
- * validation gate. See ADR 033 "Open risk".
+ * ⚠️ VERIFY THE LEVER. The exact key/shape Codex accepts for per-run skill
+ * enablement could not be verified in this environment (no `codex` binary)
+ * and the feature has shown path/flag drift across versions (`.agents/skills`
+ * vs `~/.codex/skills`, `--enable skills` gating). This emits a JSON
+ * `skills.config` array of `{ path, enabled }` via Codex's generic `-c`
+ * config-override (the same JSON-via-`-c` shape used for `mcp_servers.*`);
+ * confirm against the installed `codex --version` and adjust this one helper
+ * if the key/shape differs. The codex-skills-smoke e2e asserts only that
+ * Codex *accepts* the arg, not that the skill actually loaded — a generic
+ * `-c` layer may ignore an unknown key silently — so real validation still
+ * needs a human running it against a live Codex. See ADR 033 "Open risk".
  */
 export function buildCodexSkillsArgs(skillsDir: string | undefined): string[] {
   if (skillsDir === undefined || !existsSync(skillsDir)) return [];
