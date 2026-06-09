@@ -223,20 +223,23 @@ describe("buildCodexSkillsArgs — native skill discovery", () => {
     );
   });
 
-  test("emits one -c skills.config entry per skill, by absolute path, enabled", () => {
+  // The `-c` value is parsed by Codex as TOML, NOT JSON: a TOML array of
+  // inline tables `[{path="…", enabled=true}]`. Verified against codex-cli
+  // 0.138.0 (a JSON array of objects is rejected as "expected a sequence").
+  test("emits a -c skills.config TOML array of {path, enabled} inline tables", () => {
     withSkillsDir(["alpha", "beta"], (dir) => {
       const args = buildCodexSkillsArgs(dir);
       expect(args[0]).toBe("-c");
       expect(args).toHaveLength(2);
-      const payload = args[1].replace(/^skills\.config=/, "");
-      const parsed = JSON.parse(payload) as { path: string; enabled: boolean }[];
-      expect(parsed).toEqual(
-        expect.arrayContaining([
-          { path: join(dir, "alpha"), enabled: true },
-          { path: join(dir, "beta"), enabled: true },
-        ]),
-      );
-      expect(parsed).toHaveLength(2);
+      const value = args[1];
+      expect(value.startsWith("skills.config=[")).toBe(true);
+      expect(value.endsWith("]")).toBe(true);
+      // TOML inline-table syntax: bare `key=value`, double-quoted paths, not JSON.
+      expect(value).toContain(`{path="${join(dir, "alpha")}", enabled=true}`);
+      expect(value).toContain(`{path="${join(dir, "beta")}", enabled=true}`);
+      expect(value).not.toContain('"path":'); // would be JSON — wrong
+      // exactly two entries
+      expect(value.match(/enabled=true/g)).toHaveLength(2);
     });
   });
 
@@ -244,12 +247,23 @@ describe("buildCodexSkillsArgs — native skill discovery", () => {
     withSkillsDir(
       ["real", "bare"],
       (dir) => {
-        const args = buildCodexSkillsArgs(dir);
-        const parsed = JSON.parse(args[1].replace(/^skills\.config=/, "")) as { path: string }[];
-        expect(parsed.map((e) => e.path)).toEqual([join(dir, "real")]);
+        const value = buildCodexSkillsArgs(dir)[1];
+        expect(value).toContain(`{path="${join(dir, "real")}", enabled=true}`);
+        expect(value).not.toContain("bare");
+        expect(value.match(/enabled=true/g)).toHaveLength(1);
       },
       { withoutSkillMd: ["bare"] },
     );
+  });
+
+  test("escapes TOML-special characters in skill paths", () => {
+    // A skill dir name containing a double quote must not break the TOML string.
+    withSkillsDir(['weird"name'], (dir) => {
+      const value = buildCodexSkillsArgs(dir)[1];
+      expect(value).toContain(
+        `{path="${join(dir, 'weird"name').replace(/"/g, '\\"')}", enabled=true}`,
+      );
+    });
   });
 });
 

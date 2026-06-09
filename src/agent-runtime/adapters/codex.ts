@@ -71,17 +71,19 @@ export interface CodexRuntimeOptions {
  * skills — the common case until a user opts in by dropping a skill in, so
  * default Codex runs get zero extra args.
  *
- * ⚠️ VERIFY THE LEVER. The exact key/shape Codex accepts for per-run skill
- * enablement could not be verified in this environment (no `codex` binary)
- * and the feature has shown path/flag drift across versions (`.agents/skills`
- * vs `~/.codex/skills`, `--enable skills` gating). This emits a JSON
- * `skills.config` array of `{ path, enabled }` via Codex's generic `-c`
- * config-override (the same JSON-via-`-c` shape used for `mcp_servers.*`);
- * confirm against the installed `codex --version` and adjust this one helper
- * if the key/shape differs. The codex-skills-smoke e2e asserts only that
- * Codex *accepts* the arg, not that the skill actually loaded — a generic
- * `-c` layer may ignore an unknown key silently — so real validation still
- * needs a human running it against a live Codex. See ADR 033 "Open risk".
+ * The lever, verified against codex-cli 0.138.0: `skills.config` is a
+ * `-c`-settable array of `{ path, enabled }` structs that registers skills by
+ * absolute path (a skill at an arbitrary path outside Codex's default roots
+ * loads and is offered to the model — confirmed end-to-end). Two things this
+ * got wrong before and must stay right:
+ *   1. `-c <value>` is parsed as **TOML**, not JSON. The value must be a TOML
+ *      array of inline tables `[{path="…", enabled=true}]`. A JSON array of
+ *      objects is invalid TOML and Codex rejects the whole run with
+ *      "invalid type: string … expected a sequence" — a crash, not a no-op.
+ *   2. `enabled` is a required field on each entry.
+ * If a future Codex renames the key or struct, adjust this one helper; the
+ * codex-skills-smoke e2e loads a probe skill and asserts the model can read a
+ * value that exists only in that skill's body, so a drift breaks it loudly.
  */
 export function buildCodexSkillsArgs(skillsDir: string | undefined): string[] {
   if (skillsDir === undefined || !existsSync(skillsDir)) return [];
@@ -96,8 +98,20 @@ export function buildCodexSkillsArgs(skillsDir: string | undefined): string[] {
     return [];
   }
   if (entries.length === 0) return [];
-  const config = entries.map((path) => ({ path, enabled: true }));
-  return ["-c", `skills.config=${JSON.stringify(config)}`];
+  // TOML array of inline tables — NOT JSON (the `-c` value is parsed as TOML).
+  const tables = entries.map((p) => `{path=${tomlBasicString(p)}, enabled=true}`).join(", ");
+  return ["-c", `skills.config=[${tables}]`];
+}
+
+/** Encode a string as a TOML basic string (double-quoted, backslash/quote/control escaped). */
+function tomlBasicString(value: string): string {
+  const escaped = value
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, "\\n")
+    .replace(/\t/g, "\\t")
+    .replace(/\r/g, "\\r");
+  return `"${escaped}"`;
 }
 
 export function createCodexRuntime(opts: CodexRuntimeOptions): AgentRuntime {

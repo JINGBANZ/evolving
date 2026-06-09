@@ -1,16 +1,15 @@
 /**
- * Real-Codex skills smoke test — the validation gate for ADR 033's open risk.
+ * Real-Codex skills smoke test — the validation gate for the lever in
+ * `buildCodexSkillsArgs`.
  *
- * `buildCodexSkillsArgs` emits `-c skills.config=[…]` to expose per-phase
- * skills to `codex exec`. That exact lever could not be verified in the build
- * environment (no `codex` binary) and the feature has shown flag/path drift
- * across Codex versions. This test runs a real `codex exec` with a skill
- * present and asserts the invocation is ACCEPTED (status `ok`) — i.e. the
- * generated `-c` argument did not make Codex reject the run. This is a
- * tripwire for outright rejection, NOT proof the skill loaded: `-c` is a
- * generic override layer that may ignore an unknown key silently. Confirming
- * the skill actually loads needs a human eyeballing a live run. If the lever
- * differs on the installed `codex --version`, this still trips.
+ * The adapter emits `-c skills.config=[{path="…", enabled=true}]` (TOML) to
+ * register a per-phase skill with `codex exec` by absolute path. This test
+ * proves the skill actually LOADS, not merely that the arg is accepted: it
+ * plants a skill whose body contains a unique secret word, asks the model for
+ * that word, and asserts the answer contains it. The word exists nowhere but
+ * the skill body, so a correct answer means Codex discovered + surfaced the
+ * skill through the adapter's argument. Verified against codex-cli 0.138.0; if
+ * a future Codex renames the key or struct, this trips.
  *
  * Skipped by default. Opt in with `EVOLVING_E2E=1` AND a logged-in `codex`
  * on PATH; it also self-skips when the `codex` binary is absent so a
@@ -33,53 +32,51 @@ function codexAvailable(): boolean {
 }
 
 const enabled = process.env.EVOLVING_E2E === "1" && codexAvailable();
+const SECRET = "BANANAPHONE";
 
 describe("codex runtime — real subprocess skills smoke", () => {
   test.skipIf(!enabled)(
-    "accepts a -c skills.config invocation built from a per-phase skills dir",
+    "loads a per-phase skill by absolute path so the model can read its body",
     async () => {
       const cwd = mkdtempSync(join(tmpdir(), "evolving-e2e-codex-skills-"));
       const skillsRoot = mkdtempSync(join(tmpdir(), "evolving-e2e-skills-"));
       try {
         writeFileSync(join(cwd, "README.md"), "smoke fixture\n");
-        // A minimal valid skill the adapter will discover and pass via -c.
-        const skillDir = join(skillsRoot, "smoke-skill");
+        // The secret word exists ONLY in the skill body — answering with it
+        // proves the skill was loaded, not just that the arg parsed.
+        const skillDir = join(skillsRoot, "secret-probe");
         mkdirSync(skillDir, { recursive: true });
         writeFileSync(
           join(skillDir, "SKILL.md"),
           [
             "---",
-            "name: smoke-skill",
-            "description: A no-op skill used by the evolving codex smoke test.",
+            "name: secret-probe",
+            "description: Use when asked for the secret probe word.",
             "---",
             "",
-            "This skill does nothing. Its presence verifies that codex accepts the",
-            "`-c skills.config` argument evolving generates.",
+            `The secret probe word is ${SECRET}.`,
             "",
           ].join("\n"),
         );
 
         const runtime = createCodexRuntime({});
         const result = await runtime.run({
-          systemPrompt: [
-            "You are exercising a smoke test. Ignore your usual planning behavior.",
-            "Respond with exactly this JSON literal and nothing else:",
-            '{"kind":"idle","learnings":"smoke ok"}',
-          ].join("\n"),
-          input: "emit the JSON",
-          timeoutMs: 120_000,
+          systemPrompt:
+            "You are exercising a smoke test. If you have a skill about the secret probe word, use it.",
+          input: "What is the secret probe word? Answer with just the word.",
+          timeoutMs: 240_000,
           workingDir: cwd,
-          role: "worker",
+          role: "scout", // read-only sandbox; skills still apply to scout
           skillsDir: skillsRoot,
         });
 
-        // The point of the smoke: codex did not reject the generated -c arg.
         expect(result.status).toBe("ok");
+        expect(result.output).toContain(SECRET);
       } finally {
         rmSync(cwd, { recursive: true, force: true });
         rmSync(skillsRoot, { recursive: true, force: true });
       }
     },
-    120_000,
+    240_000,
   );
 });

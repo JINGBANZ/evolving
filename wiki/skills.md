@@ -42,7 +42,7 @@ Skills live at the `.evolving/` root, outside any run's git worktree, so they ar
 
 | Backend | Native skills in headless mode | Behavior |
 | --- | --- | --- |
-| `codex` | Yes | The adapter enumerates `<phase>/<name>/SKILL.md` and exposes each to `codex exec`. Skills load natively with progressive disclosure. |
+| `codex` | Yes | The adapter enumerates `<phase>/<name>/SKILL.md` and registers each with `codex exec` by absolute path via `-c skills.config=[{path="…", enabled=true}]`. Skills load natively with progressive disclosure. Verified against codex-cli 0.138.0. |
 | `claude-code` | No (as of v2.1.168) | `claude -p` does not auto-invoke model-invocable skills in headless mode, and offers no per-run skills-dir redirect. The adapter ignores `skillsDir` — skills are inert here until upstream adds headless invocation. It deliberately does **not** fall back to prompt injection. |
 | `ai-sdk` | n/a | Ships an empty tool palette; no skill mechanism. |
 
