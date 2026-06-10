@@ -208,7 +208,14 @@ function filterEnv(
   for (const [key, val] of Object.entries(source)) {
     if (key.startsWith("LC_") && val != null) out[key] = val;
   }
-  if (platform === "darwin") {
+  // Force TMPDIR to the sandbox-private tmp on every supported platform
+  // (Windows-native is rejected at preflight). macOS always has TMPDIR set by
+  // the OS, and on Linux the orchestrator can inherit one from its parent
+  // (e.g. a Claude Code session, where ASRT injects `/tmp/claude`); in both
+  // cases the inherited value points outside the sandbox mount, so a toolchain
+  // that consults `$TMPDIR` would write to a path the sandbox can't reach.
+  // Overriding it unconditionally keeps temp files in the per-run state dir.
+  if (platform !== "win32") {
     out.TMPDIR = profile.env.tmp;
   }
   // Passthrough must not clobber the keys we explicitly manage above:
@@ -219,8 +226,7 @@ function filterEnv(
   // forwarded `LC_*` locale vars — those have intentional sandbox values.
   // Derive the managed set from the keys actually assigned to `out` so it can
   // never drift from them (a hardcoded list silently leaking the real value
-  // the moment the two disagree). TMPDIR is only managed on the platforms
-  // where it was set above.
+  // the moment the two disagree).
   const managed = new Set(Object.keys(out));
   for (const key of profile.env.passthrough) {
     if (managed.has(key)) continue;
@@ -286,16 +292,18 @@ export function createSandboxManager(opts: CreateSandboxManagerOpts): SandboxMan
       asrt.updateConfig(asrtConfig);
       const sourceEnv = spawnOpts.env ?? process.env;
       const filteredEnv = filterEnv(sourceEnv, profile, platform);
-      // ASRT's macOS wrapper hardcodes a `TMPDIR` override into the
-      // sandboxed command via an `env` invocation, sourced from
-      // `process.env.CLAUDE_TMPDIR` (default `/tmp/claude`). That
-      // override clobbers the TMPDIR we set in the spawn env, so the
-      // only way to point bun/cargo/etc. at our worktree-private tmp is
-      // to set CLAUDE_TMPDIR on this orchestrator's own process before
-      // `wrapWithSandbox` reads it. Restored after the spawn so a value
-      // set by the host shell isn't lost across calls.
+      // ASRT's wrapper hardcodes a `TMPDIR` override into the sandboxed
+      // command via an `env` invocation, sourced from
+      // `process.env.CLAUDE_TMPDIR` (default `/tmp/claude`). That override
+      // clobbers the TMPDIR we set in the spawn env, so the only way to point
+      // bun/cargo/etc. at our worktree-private tmp is to set CLAUDE_TMPDIR on
+      // this orchestrator's own process before `wrapWithSandbox` reads it.
+      // This injection isn't macOS-specific: under a Claude Code session on
+      // Linux, ASRT applies it too, and `/tmp/claude` is unmounted inside the
+      // sandbox — so we set it on every supported platform. Restored after the
+      // spawn so a value set by the host shell isn't lost across calls.
       const priorClaudeTmpdir = process.env.CLAUDE_TMPDIR;
-      if (platform === "darwin") {
+      if (platform !== "win32") {
         process.env.CLAUDE_TMPDIR = profile.env.tmp;
       }
       try {
