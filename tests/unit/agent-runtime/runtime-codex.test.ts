@@ -1,9 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildCodexSkillsArgs } from "../../../src/agent-runtime/adapters/codex.js";
 import {
   type AgentRunOptions,
   createCodexRuntime,
@@ -183,125 +182,84 @@ describe("createCodexRuntime — argv assembly", () => {
   });
 });
 
-describe("buildCodexSkillsArgs — native skill discovery", () => {
-  function withSkillsDir(
-    skills: string[],
-    fn: (dir: string) => void,
-    opts: { withoutSkillMd?: string[] } = {},
-  ): void {
+describe("createCodexRuntime — skills staging", () => {
+  // Codex has no flag to load an external skill; it only scans discovery roots.
+  // The adapter stages the phase's skills into a throwaway HOME's
+  // `.agents/skills/` and runs codex with HOME there (CODEX_HOME pinned for
+  // auth). Verified against codex-cli 0.138.0. Args carry no `-c skills.config`.
+  function makeSkillsDir(names: string[], opts: { withoutSkillMd?: string[] } = {}): string {
     const root = mkdtempSync(join(tmpdir(), "evolving-codex-skills-"));
-    try {
-      for (const name of skills) {
-        const skillDir = join(root, name);
-        mkdirSync(skillDir, { recursive: true });
-        if (!opts.withoutSkillMd?.includes(name)) {
-          writeFileSync(join(skillDir, "SKILL.md"), `# ${name}\n`);
-        }
+    for (const name of names) {
+      mkdirSync(join(root, name), { recursive: true });
+      if (!opts.withoutSkillMd?.includes(name)) {
+        writeFileSync(join(root, name, "SKILL.md"), `# ${name}\n`);
       }
-      fn(root);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
     }
+    return root;
   }
 
-  test("returns [] when no skills dir is set", () => {
-    expect(buildCodexSkillsArgs(undefined)).toEqual([]);
-  });
+  interface Captured {
+    args: readonly string[];
+    env: NodeJS.ProcessEnv | undefined;
+    stagedSkills: string[] | null; // entries under <HOME>/.agents/skills, read before cleanup
+  }
 
-  test("returns [] when the dir does not exist", () => {
-    expect(buildCodexSkillsArgs("/no/such/skills/dir")).toEqual([]);
-  });
-
-  test("returns [] when the dir holds no skills (no SKILL.md subdirs)", () => {
-    withSkillsDir(
-      ["not-a-skill"],
-      (dir) => {
-        // `not-a-skill/` exists but has no SKILL.md, so it is not a skill.
-        expect(buildCodexSkillsArgs(dir)).toEqual([]);
-      },
-      { withoutSkillMd: ["not-a-skill"] },
-    );
-  });
-
-  // The `-c` value is parsed by Codex as TOML, NOT JSON: a TOML array of
-  // inline tables `[{path="…", enabled=true}]`. Verified against codex-cli
-  // 0.138.0 (a JSON array of objects is rejected as "expected a sequence").
-  test("emits a -c skills.config TOML array of {path, enabled} inline tables", () => {
-    withSkillsDir(["alpha", "beta"], (dir) => {
-      const args = buildCodexSkillsArgs(dir);
-      expect(args[0]).toBe("-c");
-      expect(args).toHaveLength(2);
-      const value = args[1];
-      expect(value.startsWith("skills.config=[")).toBe(true);
-      expect(value.endsWith("]")).toBe(true);
-      // TOML inline-table syntax: bare `key=value`, double-quoted paths, not JSON.
-      expect(value).toContain(`{path="${join(dir, "alpha")}", enabled=true}`);
-      expect(value).toContain(`{path="${join(dir, "beta")}", enabled=true}`);
-      expect(value).not.toContain('"path":'); // would be JSON — wrong
-      // exactly two entries
-      expect(value.match(/enabled=true/g)).toHaveLength(2);
-    });
-  });
-
-  test("ignores plain-directory and file entries that lack a SKILL.md", () => {
-    withSkillsDir(
-      ["real", "bare"],
-      (dir) => {
-        const value = buildCodexSkillsArgs(dir)[1];
-        expect(value).toContain(`{path="${join(dir, "real")}", enabled=true}`);
-        expect(value).not.toContain("bare");
-        expect(value.match(/enabled=true/g)).toHaveLength(1);
-      },
-      { withoutSkillMd: ["bare"] },
-    );
-  });
-
-  test("escapes TOML-special characters in skill paths", () => {
-    // A skill dir name containing a double quote must not break the TOML string.
-    withSkillsDir(['weird"name'], (dir) => {
-      const value = buildCodexSkillsArgs(dir)[1];
-      expect(value).toContain(
-        `{path="${join(dir, 'weird"name').replace(/"/g, '\\"')}", enabled=true}`,
-      );
-    });
-  });
-});
-
-describe("createCodexRuntime — skills argv", () => {
-  function captureArgs(opts: Partial<AgentRunOptions>): Promise<readonly string[]> {
+  function run(opts: Partial<AgentRunOptions>): Promise<Captured> {
     return new Promise((resolve) => {
-      let captured: readonly string[] = [];
-      const spawnFn: SpawnFn = (_cmd, args) => {
-        captured = args;
+      const captured: Captured = { args: [], env: undefined, stagedSkills: null };
+      const spawnFn: SpawnFn = (_cmd, args, options) => {
+        captured.args = args;
+        captured.env = options.env;
+        // Read the staged dir synchronously, before the adapter's finally
+        // cleanup removes it.
+        const home = options.env?.HOME;
+        if (home) {
+          try {
+            captured.stagedSkills = readdirSync(join(home, ".agents", "skills"));
+          } catch {
+            captured.stagedSkills = [];
+          }
+        }
         const child = makeFakeChild();
         queueMicrotask(() => child.emitClose(0));
         return child as unknown as ReturnType<SpawnFn>;
       };
-      const runtime = createCodexRuntime({ model: "gpt-5-codex", spawnFn });
-      runtime.run(baseOpts(opts)).then(() => resolve(captured));
+      createCodexRuntime({ model: "gpt-5-codex", spawnFn })
+        .run(baseOpts(opts))
+        .then(() => resolve(captured));
     });
   }
 
-  test("threads a skills dir into -c args before the positional input", async () => {
-    const root = mkdtempSync(join(tmpdir(), "evolving-codex-skillsargv-"));
+  test("stages SKILL.md skills into a temp HOME and pins CODEX_HOME; no -c", async () => {
+    const skillsDir = makeSkillsDir(["alpha", "bare"], { withoutSkillMd: ["bare"] });
     try {
-      mkdirSync(join(root, "memo"), { recursive: true });
-      writeFileSync(join(root, "memo", "SKILL.md"), "# memo\n");
-      const args = await captureArgs({ role: "worker", skillsDir: root });
-      const ci = args.indexOf("-c");
-      expect(ci).toBeGreaterThanOrEqual(0);
-      expect(args[ci + 1]).toContain("skills.config=");
-      expect(args[ci + 1]).toContain(join(root, "memo"));
-      // -c precedes the trailing composed-input positional.
-      expect(ci).toBeLessThan(args.length - 1);
+      const c = await run({ role: "worker", skillsDir });
+      expect(c.env?.HOME).toBeDefined();
+      expect(c.env?.HOME).not.toBe(skillsDir); // a fresh temp dir, not the source
+      expect(typeof c.env?.CODEX_HOME).toBe("string");
+      expect((c.env?.CODEX_HOME ?? "").length).toBeGreaterThan(0);
+      // Only the real skill staged; the SKILL.md-less `bare` dir is skipped.
+      expect(c.stagedSkills?.sort()).toEqual(["alpha"]);
+      expect(c.args).not.toContain("-c");
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      rmSync(skillsDir, { recursive: true, force: true });
     }
   });
 
-  test("adds no -c args when skillsDir is unset", async () => {
-    const args = await captureArgs({ role: "worker" });
-    expect(args).not.toContain("-c");
+  test("no skillsDir → no env override and no skills args", async () => {
+    const c = await run({ role: "worker" });
+    expect(c.env).toBeUndefined();
+    expect(c.args).not.toContain("-c");
+  });
+
+  test("a skills dir with no SKILL.md skills → no env override", async () => {
+    const skillsDir = makeSkillsDir(["not-a-skill"], { withoutSkillMd: ["not-a-skill"] });
+    try {
+      const c = await run({ role: "worker", skillsDir });
+      expect(c.env).toBeUndefined();
+    } finally {
+      rmSync(skillsDir, { recursive: true, force: true });
+    }
   });
 });
 

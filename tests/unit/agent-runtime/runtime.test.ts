@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   type AgentRunOptions,
   type ClaudeCodeSpawnFn,
@@ -224,6 +227,63 @@ describe("createClaudeCodeRuntime — argv assembly", () => {
     expect(parsed.type).toBe("user");
     expect(parsed.message.role).toBe("user");
     expect(parsed.message.content).toBe("hello agent");
+  });
+
+  test("stages per-phase skills and exposes them via --add-dir", async () => {
+    // Claude Code scans an added dir's `.claude/skills/`; the adapter stages
+    // the phase's skills into a temp dir and points `--add-dir` at it.
+    // Verified surfaced to the model in headless `-p` against v2.1.170.
+    const skillsDir = mkdtempSync(join(tmpdir(), "evolving-claude-skills-"));
+    mkdirSync(join(skillsDir, "alpha"), { recursive: true });
+    writeFileSync(join(skillsDir, "alpha", "SKILL.md"), "# alpha\n");
+    mkdirSync(join(skillsDir, "bare"), { recursive: true }); // no SKILL.md → skipped
+    try {
+      const cap: { args: readonly string[]; stagedSkills: string[] | null } = {
+        args: [],
+        stagedSkills: null,
+      };
+      const spawnFn: ClaudeCodeSpawnFn = (_cmd, args) => {
+        cap.args = args;
+        const addIdx = args.indexOf("--add-dir");
+        if (addIdx >= 0) {
+          // Read the staged dir before the adapter's teardown cleans it up.
+          cap.stagedSkills = readdirSync(join(args[addIdx + 1] as string, ".claude", "skills"));
+        }
+        const child = makeFakeChild();
+        queueMicrotask(() => {
+          child.stdout.emit("data", systemInitLine());
+          child.stdout.emit("data", resultLine("ok"));
+          child.emitClose(0);
+        });
+        return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
+      };
+      const runtime = createClaudeCodeRuntime({ spawnFn, allowedDomains: ["api.anthropic.com"] });
+      await runtime.run(baseOpts({ role: "worker", skillsDir }));
+
+      const addIdx = cap.args.indexOf("--add-dir");
+      expect(addIdx).toBeGreaterThanOrEqual(0);
+      expect(cap.args[addIdx + 1]).not.toBe(skillsDir); // a fresh temp dir
+      expect(cap.stagedSkills?.sort()).toEqual(["alpha"]); // `bare` (no SKILL.md) skipped
+    } finally {
+      rmSync(skillsDir, { recursive: true, force: true });
+    }
+  });
+
+  test("no skillsDir → no --add-dir flag", async () => {
+    let captured: readonly string[] = [];
+    const spawnFn: ClaudeCodeSpawnFn = (_cmd, args) => {
+      captured = args;
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        child.stdout.emit("data", systemInitLine());
+        child.stdout.emit("data", resultLine("ok"));
+        child.emitClose(0);
+      });
+      return child as unknown as ReturnType<ClaudeCodeSpawnFn>;
+    };
+    const runtime = createClaudeCodeRuntime({ spawnFn, allowedDomains: ["api.anthropic.com"] });
+    await runtime.run(baseOpts({ role: "worker" }));
+    expect(captured).not.toContain("--add-dir");
   });
 
   test("honors a custom binary path", async () => {

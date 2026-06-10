@@ -29,6 +29,7 @@ import {
   parseClaudeStreamLine,
 } from "./claude-stream.js";
 import { formatExitError, makeResult } from "./result.js";
+import { stageSkills } from "./skills-staging.js";
 import { defaultSpawn, type SpawnFn, StdoutLineBuffer } from "./spawn.js";
 import { StallDetector } from "./stall-detector.js";
 
@@ -116,15 +117,14 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     return makeResult(startedAt, errorMessage(err), 0, "error");
   }
 
-  // `run.skillsDir` is intentionally NOT wired here. `claude -p` does not
-  // auto-invoke model-invocable Agent Skills in headless mode (verified on
-  // v2.1.168), and there is no per-run flag to redirect skill discovery to an
-  // arbitrary dir beyond `--add-dir` — which would only help once a
-  // `.claude/skills/` view exists AND upstream supports headless invocation.
-  // We deliberately do not inject skills into the system prompt (that is the
-  // whole point of the skills design — see ADR 033). Forward-compat TODO: when
-  // Claude Code gains headless skill invocation, expose `run.skillsDir` via a
-  // staged `.claude/skills/` view + `--add-dir`, mirroring the codex adapter.
+  // Stage this phase's skills into a throwaway dir laid out as
+  // `<dir>/.claude/skills/`, exposed via `--add-dir`. Claude Code discovers
+  // skills under an added directory's `.claude/skills/` and surfaces them to
+  // the model in headless `-p` mode (verified v2.1.170) — without any
+  // system-prompt injection, the whole point of the design (ADR 033). `null`
+  // when there are no skills; cleaned up in `teardown()` and the pre-abort
+  // return below. The skills are never injected into the system prompt.
+  const staging = stageSkills(run.skillsDir, ".claude/skills");
   const args = [
     "-p",
     "--output-format=stream-json",
@@ -134,6 +134,7 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     // "When using --print, --output-format=stream-json requires --verbose"
     // and the cycle records a runtime_error crash before the agent runs.
     "--verbose",
+    ...(staging ? ["--add-dir", staging.dir] : []),
     "--settings",
     JSON.stringify(settings),
     "--system-prompt",
@@ -166,6 +167,7 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     // the success / fail / abort paths do — and short-circuit before
     // launching a child only to immediately kill it.
     run.signal.removeEventListener("abort", onExternalAbort);
+    staging?.cleanup();
     return makeResult(startedAt, "", 0, "aborted");
   }
   const timer = setTimeout(() => {
@@ -189,6 +191,7 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
     clearTimeout(timer);
     stallDetector.stop();
     run.signal?.removeEventListener("abort", onExternalAbort);
+    staging?.cleanup();
   };
 
   let child: ChildProcess;

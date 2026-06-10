@@ -20,7 +20,7 @@
  */
 
 import type { ChildProcess } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { isRecord, numberOr, stringOr } from "../../util/coerce.js";
 import { errorMessage } from "../../util/errors.js";
@@ -33,6 +33,7 @@ import type {
 } from "../types.js";
 import { AbortTimeoutGuard } from "./abort-guard.js";
 import { formatExitError, makeResult } from "./result.js";
+import { stageSkills } from "./skills-staging.js";
 import { defaultSpawn, type SpawnFn, StdoutLineBuffer } from "./spawn.js";
 
 export type { SpawnFn };
@@ -55,63 +56,12 @@ export interface CodexRuntimeOptions {
 }
 
 /**
- * Discover the skills under a per-phase skills directory and translate them
- * into `codex exec` arguments that expose each skill to Codex's NATIVE
- * Agent-Skills mechanism — progressive disclosure, so only a skill's
- * name+description sits in context until Codex decides to load its body. The
- * system prompt is never touched (ADR 033).
- *
- * A "skill" is a real subdirectory containing a `SKILL.md`, i.e.
- * `<skillsDir>/<name>/SKILL.md` (a symlinked directory reports as a non-dir
- * Dirent and is conservatively skipped — no surprise traversal). Each is
- * passed by ABSOLUTE path (the skills root lives outside the worktree), so
- * nothing is staged or written.
- *
- * Returns `[]` when no skills dir is set, the dir is absent, or it holds no
- * skills — the common case until a user opts in by dropping a skill in, so
- * default Codex runs get zero extra args.
- *
- * The lever, verified against codex-cli 0.138.0: `skills.config` is a
- * `-c`-settable array of `{ path, enabled }` structs that registers skills by
- * absolute path (a skill at an arbitrary path outside Codex's default roots
- * loads and is offered to the model — confirmed end-to-end). Two things this
- * got wrong before and must stay right:
- *   1. `-c <value>` is parsed as **TOML**, not JSON. The value must be a TOML
- *      array of inline tables `[{path="…", enabled=true}]`. A JSON array of
- *      objects is invalid TOML and Codex rejects the whole run with
- *      "invalid type: string … expected a sequence" — a crash, not a no-op.
- *   2. `enabled` is a required field on each entry.
- * If a future Codex renames the key or struct, adjust this one helper; the
- * codex-skills-smoke e2e loads a probe skill and asserts the model can read a
- * value that exists only in that skill's body, so a drift breaks it loudly.
+ * The real `CODEX_HOME` (where Codex keeps auth + config), so that overriding
+ * `HOME` for the staged-skills run does not lose authentication. Defaults to
+ * `$CODEX_HOME`, else `$HOME/.codex`, matching Codex's own resolution.
  */
-export function buildCodexSkillsArgs(skillsDir: string | undefined): string[] {
-  if (skillsDir === undefined || !existsSync(skillsDir)) return [];
-  let entries: string[];
-  try {
-    entries = readdirSync(skillsDir, { withFileTypes: true })
-      .filter((d) => d.isDirectory() && existsSync(join(skillsDir, d.name, "SKILL.md")))
-      .map((d) => join(skillsDir, d.name));
-  } catch {
-    // A skills root that races away between existsSync and readdir is treated
-    // as "no skills" — never fail an agent run over a discovery hiccup.
-    return [];
-  }
-  if (entries.length === 0) return [];
-  // TOML array of inline tables — NOT JSON (the `-c` value is parsed as TOML).
-  const tables = entries.map((p) => `{path=${tomlBasicString(p)}, enabled=true}`).join(", ");
-  return ["-c", `skills.config=[${tables}]`];
-}
-
-/** Encode a string as a TOML basic string (double-quoted, backslash/quote/control escaped). */
-function tomlBasicString(value: string): string {
-  const escaped = value
-    .replace(/\\/g, "\\\\")
-    .replace(/"/g, '\\"')
-    .replace(/\n/g, "\\n")
-    .replace(/\t/g, "\\t")
-    .replace(/\r/g, "\\r");
-  return `"${escaped}"`;
+function realCodexHome(env: NodeJS.ProcessEnv = process.env): string {
+  return env.CODEX_HOME ?? join(env.HOME ?? homedir(), ".codex");
 }
 
 export function createCodexRuntime(opts: CodexRuntimeOptions): AgentRuntime {
@@ -126,90 +76,102 @@ async function runOnceCodex(
   model: string | undefined,
   run: AgentRunOptions,
 ): Promise<AgentResult> {
-  const sandbox = sandboxFor(run.role);
-  // Codex doesn't accept a system-prompt flag; prepend it to the user input.
-  // Mirrors `runtime-backend-survey.md`'s adapter sketch.
-  const composedInput = `${run.systemPrompt}\n\n---\n\n${run.input}`;
-  const args = [
-    "exec",
-    "--cd",
-    run.workingDir,
-    // `--model` is only passed when configured; omitting it lets codex use
-    // its own default model.
-    ...(model ? ["--model", model] : []),
-    "--sandbox",
-    sandbox,
-    "--ephemeral",
-    // Native per-phase skills (progressive disclosure, no prompt pollution).
-    ...buildCodexSkillsArgs(run.skillsDir),
-    "--json",
-    composedInput,
-  ];
-
-  const startedAt = Date.now();
-  const guard = new AbortTimeoutGuard(run.signal, run.timeoutMs);
-  if (guard.preAborted) {
-    return makeResult(startedAt, "", 0, "aborted");
-  }
-
-  let child: ChildProcess;
+  // Stage this phase's skills into a throwaway HOME that Codex scans
+  // (`<HOME>/.agents/skills`); `null` when there are no skills. Cleaned up in
+  // the `finally` below. See skills-staging.ts and ADR 033.
+  const staging = stageSkills(run.skillsDir, ".agents/skills");
   try {
-    child = spawnFn(binary, args, { cwd: run.workingDir, signal: guard.abortSignal });
-  } catch (err) {
-    guard.settle();
-    return makeResult(startedAt, errorMessage(err), 0, "error");
+    const sandbox = sandboxFor(run.role);
+    // Codex doesn't accept a system-prompt flag; prepend it to the user input.
+    // Mirrors `runtime-backend-survey.md`'s adapter sketch.
+    const composedInput = `${run.systemPrompt}\n\n---\n\n${run.input}`;
+    const args = [
+      "exec",
+      "--cd",
+      run.workingDir,
+      // `--model` is only passed when configured; omitting it lets codex use
+      // its own default model.
+      ...(model ? ["--model", model] : []),
+      "--sandbox",
+      sandbox,
+      "--ephemeral",
+      "--json",
+      composedInput,
+    ];
+
+    const startedAt = Date.now();
+    const guard = new AbortTimeoutGuard(run.signal, run.timeoutMs);
+    if (guard.preAborted) {
+      return makeResult(startedAt, "", 0, "aborted");
+    }
+
+    // With skills staged, run Codex with HOME pointed at the staging dir so it
+    // discovers `<HOME>/.agents/skills`, while pinning CODEX_HOME so auth/config
+    // still resolve to the real location. No env override on the common path.
+    const env = staging
+      ? { ...process.env, HOME: staging.dir, CODEX_HOME: realCodexHome() }
+      : undefined;
+    let child: ChildProcess;
+    try {
+      child = spawnFn(binary, args, { cwd: run.workingDir, signal: guard.abortSignal, env });
+    } catch (err) {
+      guard.settle();
+      return makeResult(startedAt, errorMessage(err), 0, "error");
+    }
+
+    // Codex takes its prompt from argv, never from stdin. But `codex exec`
+    // (≥0.136) still tries to read stdin whenever stdin isn't a TTY and blocks
+    // until EOF ("Reading additional input from stdin..." on its stderr). The
+    // shared spawn leaves stdin an open pipe — the claude-code adapter streams
+    // its user message over stdin, so the seam can't close it globally — so we
+    // close it here. Without this, codex never gets EOF and hangs the entire
+    // phase, surfacing only as a timeout with zero tokens and no output.
+    child.stdin?.end();
+
+    const collected: CollectedEvents = { finalText: "", totalTokens: 0, errors: [] };
+    let stderrBuf = "";
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
+
+    const lineBuffer = new StdoutLineBuffer();
+    child.stdout?.on("data", (chunk: string) => {
+      for (const line of lineBuffer.push(chunk)) consumeJsonlLine(line, collected, run.onActivity);
+    });
+    child.stderr?.on("data", (chunk: string) => {
+      stderrBuf += chunk;
+    });
+
+    const exitCode = await new Promise<number | null>((resolve) => {
+      child.once("close", (code) => resolve(code));
+      child.once("error", () => resolve(null));
+    });
+    // Drain any final residue line that didn't end with a newline.
+    const residue = lineBuffer.flush();
+    if (residue !== null) consumeJsonlLine(residue, collected, run.onActivity);
+
+    const outcome = guard.settle();
+    if (outcome === "aborted") {
+      return makeResult(startedAt, "", collected.totalTokens, "aborted");
+    }
+    if (outcome === "timeout") {
+      return makeResult(startedAt, "", collected.totalTokens, "timeout");
+    }
+    if (exitCode === 0) {
+      return makeResult(startedAt, collected.finalText, collected.totalTokens, "ok");
+    }
+    // Non-zero exit: surface a diagnostic combining any error events the JSONL
+    // stream emitted with the tail of stderr, so the orchestrator's
+    // crash-learnings synthesizer has something specific to chew on.
+    const reasons = collected.errors.length > 0 ? collected.errors.join("; ") : "no error event";
+    return makeResult(
+      startedAt,
+      formatExitError("codex exec", exitCode, reasons, stderrBuf),
+      collected.totalTokens,
+      "error",
+    );
+  } finally {
+    staging?.cleanup();
   }
-
-  // Codex takes its prompt from argv, never from stdin. But `codex exec`
-  // (≥0.136) still tries to read stdin whenever stdin isn't a TTY and blocks
-  // until EOF ("Reading additional input from stdin..." on its stderr). The
-  // shared spawn leaves stdin an open pipe — the claude-code adapter streams
-  // its user message over stdin, so the seam can't close it globally — so we
-  // close it here. Without this, codex never gets EOF and hangs the entire
-  // phase, surfacing only as a timeout with zero tokens and no output.
-  child.stdin?.end();
-
-  const collected: CollectedEvents = { finalText: "", totalTokens: 0, errors: [] };
-  let stderrBuf = "";
-  child.stdout?.setEncoding("utf8");
-  child.stderr?.setEncoding("utf8");
-
-  const lineBuffer = new StdoutLineBuffer();
-  child.stdout?.on("data", (chunk: string) => {
-    for (const line of lineBuffer.push(chunk)) consumeJsonlLine(line, collected, run.onActivity);
-  });
-  child.stderr?.on("data", (chunk: string) => {
-    stderrBuf += chunk;
-  });
-
-  const exitCode = await new Promise<number | null>((resolve) => {
-    child.once("close", (code) => resolve(code));
-    child.once("error", () => resolve(null));
-  });
-  // Drain any final residue line that didn't end with a newline.
-  const residue = lineBuffer.flush();
-  if (residue !== null) consumeJsonlLine(residue, collected, run.onActivity);
-
-  const outcome = guard.settle();
-  if (outcome === "aborted") {
-    return makeResult(startedAt, "", collected.totalTokens, "aborted");
-  }
-  if (outcome === "timeout") {
-    return makeResult(startedAt, "", collected.totalTokens, "timeout");
-  }
-  if (exitCode === 0) {
-    return makeResult(startedAt, collected.finalText, collected.totalTokens, "ok");
-  }
-  // Non-zero exit: surface a diagnostic combining any error events the JSONL
-  // stream emitted with the tail of stderr, so the orchestrator's
-  // crash-learnings synthesizer has something specific to chew on.
-  const reasons = collected.errors.length > 0 ? collected.errors.join("; ") : "no error event";
-  return makeResult(
-    startedAt,
-    formatExitError("codex exec", exitCode, reasons, stderrBuf),
-    collected.totalTokens,
-    "error",
-  );
 }
 
 interface CollectedEvents {

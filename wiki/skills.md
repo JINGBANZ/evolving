@@ -31,22 +31,24 @@ git add .evolving/skills/worker/react-perf
 
 The defining constraint: **a skill is never injected into the system prompt.** Instead each backend loads it through its **native** Agent-Skills mechanism with *progressive disclosure* — only the skill's name and description sit in context; the body loads on demand if and when the agent decides the skill is relevant. Domain knowledge is available without taxing every cycle's context window or competing with the role prompt the human is evolving.
 
-The runtime seam is deliberately thin:
+The runtime seam:
 
 1. The orchestrator resolves the per-phase directory (`.evolving/skills/<role>/`) and passes it to the runtime as `AgentRunOptions.skillsDir` — set only for Scout / Worker / Gatekeeper.
-2. The backend adapter maps that directory to its native lever. `assembleSystemPrompt` is untouched.
+2. The backend adapter **stages** those skills into the backend's discovery layout and points the backend there. `assembleSystemPrompt` is untouched.
 
-Skills live at the `.evolving/` root, outside any run's git worktree, so they are referenced by absolute path and nothing is staged into the worktree (the clean-worktree invariant, [ADR 028](./decisions/028-clean-managed-worktree-on-reset.md), is preserved). Skill scripts run under each backend's existing per-role sandbox — skills add no new trust surface.
+Neither CLI exposes a flag to load a skill from an arbitrary directory — each only scans fixed *discovery roots*. So each adapter copies the phase's skills into a throwaway temp directory laid out the way the backend scans, runs the agent against it, then removes it. The temp dir lives **outside** the worktree, so nothing is staged into the agent's working tree (the clean-worktree invariant, [ADR 028](./decisions/028-clean-managed-worktree-on-reset.md), holds). Skill scripts run under each backend's existing per-role sandbox — skills add no new trust surface.
 
 ## Backend support
 
-| Backend | Native skills in headless mode | Behavior |
-| --- | --- | --- |
-| `codex` | Yes | The adapter enumerates `<phase>/<name>/SKILL.md` and registers each with `codex exec` by absolute path via `-c skills.config=[{path="…", enabled=true}]`. Skills load natively with progressive disclosure. Verified against codex-cli 0.138.0. |
-| `claude-code` | No (as of v2.1.168) | `claude -p` does not auto-invoke model-invocable skills in headless mode, and offers no per-run skills-dir redirect. The adapter ignores `skillsDir` — skills are inert here until upstream adds headless invocation. It deliberately does **not** fall back to prompt injection. |
-| `ai-sdk` | n/a | Ships an empty tool palette; no skill mechanism. |
+Both backends surface staged skills to the model in headless mode (verified end-to-end). The shared helper is `stageSkills()`; the per-backend wiring differs only in the discovery root and how it's exposed:
 
-The asymmetry is intentional and contained: the seam is backend-neutral, so Claude Code becomes a one-adapter change the day upstream supports headless skills. See [ADR 033](./decisions/033-skills-per-phase-convention.md) for the rationale and the Codex-lever verification note.
+| Backend | Staging mechanism | Status |
+| --- | --- | --- |
+| `codex` | Copy skills to `<temp>/.agents/skills/`; run `codex exec` with `HOME=<temp>` (scans `<temp>/.agents/skills`) and `CODEX_HOME` pinned for auth. | ✅ Verified, codex-cli 0.138.0 |
+| `claude-code` | Copy skills to `<temp>/.claude/skills/`; pass `--add-dir <temp>` (Claude scans an added dir's `.claude/skills`). No env override; auth untouched. | ✅ Verified, Claude Code v2.1.170 |
+| `ai-sdk` | — | n/a (empty tool palette, no skill mechanism) |
+
+See [ADR 033](./decisions/033-skills-per-phase-convention.md) for the rationale, the rejected alternatives, and the verification record.
 
 ## Authoring a skill
 
