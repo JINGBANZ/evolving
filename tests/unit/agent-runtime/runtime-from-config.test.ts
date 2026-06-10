@@ -30,20 +30,6 @@ describe("runtimeFromConfig", () => {
     expect(typeof runtime.run).toBe("function");
   });
 
-  test("returns an AI SDK runtime when backend is ai-sdk", () => {
-    const config: Config = {
-      ...baseConfig,
-      runtime: {
-        backend: "ai-sdk",
-        model: "deepseek/deepseek-v4",
-        timeoutMinutes: 5,
-        timeBudget: { scout: 1, worker: 3, gatekeeper: 1 },
-      },
-    };
-    const runtime = runtimeFromConfig(config);
-    expect(typeof runtime.run).toBe("function");
-  });
-
   // Defensive default arm — unreachable in normal TS code thanks to the
   // discriminated-union exhaustiveness check, but covered here so the
   // dispatcher file holds the project-wide 95% coverage floor and so a

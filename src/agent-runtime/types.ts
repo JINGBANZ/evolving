@@ -20,8 +20,8 @@ export type AgentRole = "scout" | "worker" | "gatekeeper" | "retrospector" | "pr
  * user can see what the agent is doing during multi-minute calls. Not
  * every adapter emits every kind:
  *   - `claude-code` emits `assistant-text` and `tool-use`.
- *   - `ai-sdk` and `codex` currently emit nothing (no intermediate
- *     event channel they can subscribe to).
+ *   - `codex` currently emits nothing (no intermediate event channel it
+ *     can subscribe to).
  *
  * `input` is the raw, unredacted tool input from the model — adapters
  * surface it as-is; the CLI is responsible for picking out the
@@ -42,10 +42,9 @@ export interface AgentResult {
    * - `ok` — the agent produced a structured result.
    * - `stalled` — the runtime detected event-stream inactivity past its
    *   threshold and aborted. Currently produced by the `claude-code` backend
-   *   only; `ai-sdk` calls `generateText` which has no intermediate event
-   *   channel. Distinct from `timeout` so the orchestrator can distinguish
-   *   "agent stopped emitting events" from "wall-clock budget elapsed
-   *   regardless of activity."
+   *   only — `codex` has no stall detector wired. Distinct from `timeout` so
+   *   the orchestrator can distinguish "agent stopped emitting events" from
+   *   "wall-clock budget elapsed regardless of activity."
    * - `timeout` — the wall-clock budget timer fired.
    * - `error` — anything else (SDK error, non-stop finishReason, etc.).
    * - `aborted` — the caller-supplied AbortSignal fired; the child was killed
@@ -62,13 +61,12 @@ export interface AgentRunOptions {
   timeoutMs: number;
   workingDir: string;
   /**
-   * Which pipeline phase this run belongs to. Adapters whose sandbox or
-   * permission model varies per role (e.g., the `codex` adapter's
-   * `--sandbox=read-only|workspace-write` flag) read this to configure
-   * the invocation. Adapters that derive scope from the tool palette
-   * alone (`claude-code`, `ai-sdk`) ignore it. Optional so tests that
-   * exercise an adapter directly without going through `runAgent` need
-   * not synthesize a role; production callers in `runAgent` always set it.
+   * Which pipeline phase this run belongs to. Each adapter maps it to its
+   * host's confinement primitives — the `codex` adapter's
+   * `--sandbox=read-only|workspace-write` flag, the `claude-code` adapter's
+   * per-role inline `--settings` JSON. Optional so tests that exercise an
+   * adapter directly without going through `runAgent` need not synthesize a
+   * role; production callers in `runAgent` always set it.
    */
   role?: AgentRole;
   /**
@@ -76,7 +74,7 @@ export interface AgentRunOptions {
    * `sandbox.filesystem.allowRead` to include this path. The orchestrator
    * (`run-agent.ts`) populates it only when `role === "retrospector"`;
    * other roles pass `undefined`. Adapters that don't need log access
-   * (Codex, ai-sdk) ignore the field. ADR 019.
+   * (Codex) ignore the field. ADR 019.
    */
   logPath?: string;
   /**

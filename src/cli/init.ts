@@ -33,7 +33,6 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { providerEnvVarFor } from "../agent-runtime/runtime.js";
 import { GitError, runGit } from "../git/run-git.js";
 import { addWorktree, removeWorktree } from "../git/worktree.js";
 import { acquireLock, releaseLock } from "../persistence/lockfile.js";
@@ -160,7 +159,6 @@ type RuntimeFor<K extends BackendName> = Extract<Config["runtime"], { backend: K
 
 type BackendInitResult<K extends BackendName> = {
   runtime: RuntimeFor<K>;
-  envWrites?: Record<string, string>;
 };
 
 type BackendInitMap = {
@@ -181,26 +179,6 @@ const SETUP_TIMEOUT_MS = 15 * 60_000;
  */
 const MAX_GOAL_REFINE_ROUNDS = 5;
 
-const MODEL_PRESETS: SelectOption[] = [
-  { value: "deepseek/deepseek-v4", label: "DeepSeek V4", description: "DeepSeek" },
-];
-
-/**
- * Backends wired through the schema, dispatcher, and `BACKEND_INIT` registry
- * but **hidden from the interactive picker** in `defaultPrompts.backend`.
- *
- * The ai-sdk adapter is fully functional — its schema variant, runtime
- * dispatcher arm, init handler, tests, and `runtime.md` documentation all
- * remain in place — so a user who wants to drive a non-Anthropic, non-Codex
- * provider can still set `runtime.backend = "ai-sdk"` (with the matching
- * `model` and `<PROVIDER>_API_KEY`) by editing `.evolving/config.json` by
- * hand. The init flow simply doesn't lead them there: claude-code and codex
- * are the two paths we actively support.
- *
- * To re-surface ai-sdk, drop it from this list.
- */
-const HIDDEN_AT_INIT: readonly BackendName[] = ["ai-sdk"];
-
 const BACKEND_INIT: BackendInitMap = {
   "claude-code": {
     label: "Claude Code (uses your Claude subscription; no API key required)",
@@ -211,39 +189,6 @@ const BACKEND_INIT: BackendInitMap = {
           timeoutMinutes: DEFAULT_TIMEOUT_MINUTES,
           timeBudget: { ...DEFAULT_TIME_BUDGET },
         },
-      };
-    },
-  },
-  "ai-sdk": {
-    label: "Bring-your-own API key",
-    async promptRuntime(prompts) {
-      const model = await prompts.select({
-        question: "Model:",
-        options: MODEL_PRESETS,
-      });
-      if (model.length === 0) {
-        throw new Error("no model selected");
-      }
-      const envVar = providerEnvVarFor(model);
-      if (!envVar) {
-        throw new Error(`no provider package wired for model '${model}'`);
-      }
-      const envWrites: Record<string, string> = {};
-      if (!process.env[envVar]) {
-        const key = (await prompts.text(`API key (${envVar}): `)).trim();
-        if (key.length === 0) {
-          throw new Error(`${envVar} cannot be empty`);
-        }
-        envWrites[envVar] = key;
-      }
-      return {
-        runtime: {
-          backend: "ai-sdk",
-          model,
-          timeoutMinutes: DEFAULT_TIMEOUT_MINUTES,
-          timeBudget: { ...DEFAULT_TIME_BUDGET },
-        },
-        envWrites,
       };
     },
   },
@@ -548,7 +493,6 @@ export async function initCommand(
       goal: string;
       testCommand: string;
       runtime: Config["runtime"];
-      envWrites?: Record<string, string>;
     };
     try {
       // Backend + raw goal — the one field the user fills out.
@@ -603,7 +547,7 @@ export async function initCommand(
       ).trim();
       if (confirmed.length > 0) testCommand = confirmed;
 
-      answers = { goal, testCommand, runtime: backend.runtime, envWrites: backend.envWrites };
+      answers = { goal, testCommand, runtime: backend.runtime };
     } catch (err) {
       const reason = errorMessage(err);
       io.print(`init aborted: ${reason}`);
@@ -623,10 +567,6 @@ export async function initCommand(
     });
     await writeFile(configPath, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
     io.print(`wrote ${configPath}`);
-    if (answers.envWrites && Object.keys(answers.envWrites).length > 0) {
-      const written = await mergeEnvFile(opts.cwd, answers.envWrites);
-      io.print(`wrote ${written.join(", ")} to .env`);
-    }
   }
 
   // 11. Prompts scaffold + .gitignore + scaffold commit.
@@ -702,32 +642,6 @@ async function commitScaffold(cwd: string, promptsDir: string): Promise<boolean>
   return true;
 }
 
-async function mergeEnvFile(cwd: string, entries: Record<string, string>): Promise<string[]> {
-  const path = join(cwd, ".env");
-  let existing = "";
-  try {
-    existing = await readFile(path, "utf8");
-  } catch (err) {
-    if (errnoCode(err) !== "ENOENT") throw err;
-  }
-  const written: string[] = [];
-  const overwriteRe = (name: string) => new RegExp(`^${name}=.*$`, "m");
-  let next = existing;
-  for (const [name, value] of Object.entries(entries)) {
-    const line = `${name}=${value}`;
-    if (overwriteRe(name).test(next)) {
-      next = next.replace(overwriteRe(name), () => line);
-    } else {
-      const sep = next.length === 0 || next.endsWith("\n") ? "" : "\n";
-      next = `${next}${sep}${line}\n`;
-    }
-    written.push(name);
-  }
-  if (!next.endsWith("\n")) next += "\n";
-  await writeFile(path, next, "utf8");
-  return written;
-}
-
 function isBackendName(value: string): value is BackendName {
   return (BACKEND_NAMES as readonly string[]).includes(value);
 }
@@ -780,13 +694,7 @@ export function defaultPrompts(
     backend: async () => {
       return await askSelect({
         question: "Runtime backend:",
-        // `ai-sdk` is intentionally hidden from the interactive picker. The
-        // adapter, schema variant, and BACKEND_INIT entry remain wired so
-        // power users can opt in by editing `.evolving/config.json` directly
-        // (`runtime.backend = "ai-sdk"` + `model = "<provider>/<model>"`),
-        // but the canonical init paths surface only the two backends we
-        // actively support: claude-code and codex.
-        options: BACKEND_NAMES.filter((name) => !HIDDEN_AT_INIT.includes(name)).map((name) => ({
+        options: BACKEND_NAMES.map((name) => ({
           value: name,
           label: BACKEND_INIT[name].label,
         })),
