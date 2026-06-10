@@ -25,11 +25,51 @@ ASRT (`@anthropic-ai/sandbox-runtime`) is a regular npm dependency — no separa
 
 | Platform | Required binary | Additional check | Install hint |
 |----------|----------------|------------------|--------------|
-| **Linux (incl. WSL2)** | `bwrap` (bubblewrap) on `PATH` | `/proc/sys/kernel/unprivileged_userns_clone == 1` | `apt install bubblewrap` / `dnf install bubblewrap`. The kernel flag is enabled on most consumer distros; corp distros may disable it — ask sysadmin. |
+| **Linux (incl. WSL2)** | `bwrap` (bubblewrap) on `PATH` | `unprivileged_userns_clone` flag, then a functional probe that builds and enters a real minimal sandbox | `apt install bubblewrap` / `dnf install bubblewrap`. The kernel flag is enabled on most consumer distros; corp distros may disable it — ask sysadmin. |
 | **macOS** | `sandbox-exec` (built in) | none | Built into macOS; no install. |
 | **Windows native** | unsupported in v1 | — | Use WSL2. |
 
-Preflight is implemented in [`src/sandbox/preflight.ts`](../src/sandbox/preflight.ts) and runs as the first step of `evolving init` — see [specification.md §11](./specification.md) for the init phase order.
+Preflight is implemented in [`src/sandbox/preflight.ts`](../src/sandbox/preflight.ts) and runs as the first step of `evolving init` — see [specification.md §11](./specification.md) for the init phase order. The static checks (binary present, `unprivileged_userns_clone`) are proxies that can't see policy-layer restrictions, so on Linux they're backed by a **functional probe** ([`src/sandbox/verify-spawn.ts`](../src/sandbox/verify-spawn.ts)) that runs `true` through the real ASRT/bwrap path and refuses with a pointer to the section below if it can't. The probe is the authoritative signal; the static reads only decide which fix to suggest. It initializes ASRT and resets it, so it's a one-shot startup cost rather than a flag read.
+
+### Ubuntu 24.04+: AppArmor user-namespace restriction
+
+Ubuntu 23.10+ enables `kernel.apparmor_restrict_unprivileged_userns=1` by default. It permits `unshare(CLONE_NEWUSER)` but **strips capabilities** from the resulting namespace — which breaks bwrap, because both bwrap and ASRT's seccomp layer need a *capability-bearing, nestable* user namespace. A cycle would otherwise fail at spawn with `apply-seccomp: write /proc/self/setgroups (nested userns is capability-restricted; caller must provide CAP_SYS_ADMIN)`. The `init` preflight catches this up front via its functional probe (above) and refuses with a hint pointing here, so the failure surfaces at `init` rather than mid-cycle.
+
+Two ways to satisfy it, trading breadth of relaxation against setup cost:
+
+**A. Global toggle — simplest; for throwaway / CI hosts.**
+
+```
+sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+```
+
+Lifts the restriction for *every* binary on the host. This is what [CI](../.github/workflows/ci.yml) does, because each runner is a disposable VM. Avoid it on a shared or long-lived machine — it reopens the unprivileged-userns local-privilege-escalation surface system-wide.
+
+**B. Per-binary AppArmor profile — recommended for persistent dev machines.**
+
+Keep the global restriction on and grant the userns capability to `bwrap` alone. Ubuntu's stock `bwrap-userns-restrict` profile also claims `profile bwrap` and strips child capabilities (exactly the part that breaks ASRT's nested userns), so disable it first, then install a permissive bwrap-scoped profile:
+
+```
+# disable Ubuntu's child-cap-stripping profile (reversible; file not deleted)
+sudo mkdir -p /etc/apparmor.d/disable
+sudo ln -sf /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/
+sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
+
+# grant userns to /usr/bin/bwrap only
+sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/bwrap>
+}
+EOF
+sudo apparmor_parser -r /etc/apparmor.d/bwrap
+```
+
+Now every other binary and every direct `unshare()` stays blocked; only bwrap can create the capability-bearing namespace the sandbox needs. Reverse with `sudo rm /etc/apparmor.d/bwrap /etc/apparmor.d/disable/bwrap-userns-restrict && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict`. The residual exposure is narrow but real — bwrap becomes a userns lever for any local user — so option B is still a relaxation, just one scoped to a single binary instead of the whole host.
+
+A user-namespace-free engine such as Landlock would sidestep this restriction entirely, but is rejected on cross-platform grounds — see [decisions/017](./decisions/017-asrt-process-sandbox.md).
 
 ## Filesystem policy
 
@@ -109,7 +149,7 @@ What ASRT covers vs. what we accept as residual risk:
 
 ## Violation surfacing
 
-> **Platform note:** ASRT only generates `SandboxViolationEvent`s on **macOS**, via `startMacOSSandboxLogMonitor` parsing the system sandbox log. On Linux, bwrap enforces filesystem deny by mounting tmpfs / `/dev/null` over denied paths — the kernel returns `ENOENT` / `EACCES` to the syscall, but ASRT records no event. `getViolations()` therefore always returns `[]` on Linux, and `CycleEntry.violations` will always be `undefined` there even when the agent attempted denied access. The deny still **fires** (the agent can't read the file); we just don't surface it as an observability artifact. The downstream readers (`evolving history`, `evolving sandbox-violations`) handle the empty state gracefully.
+> **Platform note:** ASRT only generates `SandboxViolationEvent`s on **macOS**, via `startMacOSSandboxLogMonitor` parsing the system sandbox log. On Linux, bwrap enforces filesystem deny by mounting tmpfs / `/dev/null` over denied paths — the kernel returns `ENOENT` / `EACCES` to the syscall, but ASRT records no event. `getViolations()` therefore always returns `[]` on Linux, and `CycleEntry.violations` will always be `undefined` there even when the agent attempted denied access. The deny still **fires** (the agent can't read the file); we just don't surface it as an observability artifact. The downstream reader (`evolving history`) handles the empty state gracefully.
 
 Every blocked operation generates a `SandboxViolationEvent` from ASRT (`{ line, command?, encodedCommand?, timestamp }`). The orchestrator collects events for the cycle and runs them through [`src/sandbox/violations.ts`](../src/sandbox/violations.ts) (`summarizeViolations(events, ctx) → ViolationSummary`):
 
@@ -117,10 +157,11 @@ Every blocked operation generates a `SandboxViolationEvent` from ASRT (`{ line, 
 - Paths matching `~/.ssh/`, `~/.aws/`, `~/.config/gh/` collapse to the credential root so sibling filenames don't leak into the log.
 - Counts are tallied; the top 5 by count appear in `topDeniedPaths`, with `total` showing the full count.
 
-The summary attaches to the cycle's `CycleEntry.violations` field. Two consumers:
+The summary attaches to the cycle's `CycleEntry.violations` field. One consumer:
 
 1. **`evolving history`** renders an extra column when any cycle in the window has violations: `<total>: <top denied path>` per row.
-2. **`evolving sandbox-violations [--run <runId> | --label <name>] [--cycle <n>] [--since <cycle>]`** pretty-prints the per-cycle raw event log so a user whose Makefile or build script tries to read a sandboxed path can diagnose the failure without parsing JSON.
+
+The raw per-cycle event log persists at `.evolving/runs/<runId>/violations/<cycle>.jsonl` for anyone who needs to inspect the full records directly.
 
 ## Scope of ASRT enforcement
 
@@ -130,7 +171,7 @@ The **agent's own subprocess** is sandboxed by its host adapter rather than by A
 
 ## Risks the model accepts
 
-- **`git push` to a remote the agent configures itself.** When `network: "allow"`, an agent could in principle add a remote and push. Mitigated by: no remote configured by default; `<userRepo>/.git/config` is deny-write (closes hijacking the user's existing remote); `config.worktree` is deny-write (closes `git config --worktree remote.origin.url`); under the env allowlist, no credentials are reachable for an authenticated push. With `network: "deny"`, push is impossible. Documented in README.
+- **`git push` to a remote the agent configures itself.** When `network: "allow"`, an agent could in principle add a remote and push. Mitigated by: no remote configured by default; `<userRepo>/.git/config` is deny-write (closes hijacking the user's existing remote); `config.worktree` is deny-write (closes `git config --worktree remote.origin.url`); under the env allowlist, no credentials are reachable for an authenticated push. With `network: "deny"`, push is impossible.
 - **Tampered-HEAD self-DOS** (N-R4-3). The agent can rewrite `<userRepo>/.git/worktrees/<runId>/HEAD` (it's read-write in the allow-set) to `ref: refs/heads/main`. The next agent commit attempts to update `refs/heads/main`, which is read-only-bound, so the commit fails. Self-DOS only — no escalation past the sandbox boundary. Surfaces as a failure-origin discard with `phase: "worker"` (`code: "runtime_error"`) and a tool-error about ref permissions; the next cycle's `git reset --hard <checkpoint>` rewrites HEAD back.
 - **ASRT pre-1.0 stability.** Currently `0.0.49` under the `anthropic-experimental` namespace. We pin to a specific version, manually audit upgrade diffs, and hold our own Zod schema for the policy we feed in (so a breaking config change surfaces as a Zod error at our build time, not a silent runtime escape). Same package Claude Code ships in production; volatility is bounded. See [decisions/017](./decisions/017-asrt-process-sandbox.md).
 - **Sandbox bypasses are real.** Codex CLI hit GHSA-w5fx-fh39-j5rw at v0.38.0 — a real sandbox-bypass CVE. Sandboxes are defense-in-depth, not perfect.

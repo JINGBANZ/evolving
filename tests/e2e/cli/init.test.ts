@@ -99,7 +99,11 @@ const echoRunInitAgent: RunInitAgentFn = async (args) => ({
  */
 function defaultSeams(extra: Partial<Parameters<typeof initCommand>[0]> = {}) {
   return {
-    preflightDeps: { platform: "linux" as NodeJS.Platform, hasCommand: () => true },
+    preflightDeps: {
+      platform: "linux" as NodeJS.Platform,
+      hasCommand: () => true,
+      verifySandboxSpawn: async () => true,
+    },
     runSetup: noopRunSetup,
     runInitAgent: echoRunInitAgent,
     ...extra,
@@ -278,7 +282,11 @@ describe("initCommand", () => {
         {
           cwd,
           prompts: fixedPrompts(),
-          preflightDeps: { platform: "linux", hasCommand: () => true },
+          preflightDeps: {
+            platform: "linux",
+            hasCommand: () => true,
+            verifySandboxSpawn: async () => true,
+          },
           runInitAgent: echoRunInitAgent,
           runSetup: async (args) => {
             calls.push(args.command);
@@ -320,7 +328,11 @@ describe("initCommand", () => {
         {
           cwd,
           prompts: fixedPrompts(),
-          preflightDeps: { platform: "linux", hasCommand: () => true },
+          preflightDeps: {
+            platform: "linux",
+            hasCommand: () => true,
+            verifySandboxSpawn: async () => true,
+          },
           runSetup: async () => {
             throw new Error("simulated sandbox failure");
           },
@@ -448,7 +460,11 @@ describe("initCommand", () => {
         {
           cwd,
           prompts: fixedPrompts(),
-          preflightDeps: { platform: "linux", hasCommand: () => true },
+          preflightDeps: {
+            platform: "linux",
+            hasCommand: () => true,
+            verifySandboxSpawn: async () => true,
+          },
           runSetup: async () => ({ exitCode: 1, stderr: "fake install failed" }),
           randomRunId: fixedRunIds(["fail0000"]),
         },

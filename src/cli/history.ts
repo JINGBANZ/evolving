@@ -5,7 +5,7 @@
  * count if any, and prints the renderer's output. No git, no lockfile, no
  * config: history is independent of the rest of the orchestrator.
  *
- * Resolves `--run`/`--label` to a per-run state tree and reads from the
+ * Resolves `--run` to a per-run state tree and reads from the
  * run-keyed `paths.logFile` (spec §11).
  */
 
@@ -18,8 +18,6 @@ export interface HistoryCommandOptions {
   cwd: string;
   /** Select a specific run by 8-hex `runId`. */
   run?: string;
-  /** Select a specific run by user-assigned label. */
-  label?: string;
   all?: boolean;
   since?: number;
 }
@@ -40,11 +38,10 @@ export async function historyCommand(
   const result = await resolveRun({
     userRepoRoot: opts.cwd,
     runId: opts.run,
-    label: opts.label,
   });
   if (result.kind === "ambiguous") {
-    const lines = result.runs.map((r) => (r.label ? `  ${r.runId} (${r.label})` : `  ${r.runId}`));
-    const reason = `multiple runs exist; pass --run <runId> or --label <name> to select one:\n${lines.join("\n")}`;
+    const lines = result.runs.map((r) => `  ${r.runId}`);
+    const reason = `multiple runs exist; pass --run <runId> to select one:\n${lines.join("\n")}`;
     io.print(reason);
     return { kind: "run-ambiguous", reason, runs: result.runs };
   }

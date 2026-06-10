@@ -1,6 +1,6 @@
 # 016. Random-suffixed worktree branches for parallel runs
 
-**Status:** accepted
+**Status:** accepted — the optional human-readable `label` / `--label` selector described below was later removed (runs are now selected only by `--run <runId>`); the random-suffixed-runId identity model stands.
 
 ## Context
 

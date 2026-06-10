@@ -74,6 +74,9 @@ async function withInitedRepo(
         // Stub the init agent so init doesn't spawn a real backend; the test
         // overwrites testing.command below anyway.
         runInitAgent: async (args) => ({ goal: args.rawGoal, testCommand: "sh test.sh" }),
+        // Stub the preflight sandbox probe — these tests exercise `evolving run`,
+        // not host preflight, and the real probe does its own bwrap spawn.
+        preflightDeps: { verifySandboxSpawn: async () => true },
       },
       { print: () => {} },
     );
@@ -323,24 +326,6 @@ describe.skipIf(SKIP_UNDER_OUTER_SANDBOX)("runCommand — selector resolution", 
       );
       expect(r.kind).toBe("ok");
       // The log was written under the selected run-dir.
-      expect(existsSync(paths.logFile)).toBe(true);
-    });
-  });
-
-  test("--label <name> selects the run with that label", async () => {
-    await withInitedRepo(async ({ cwd, paths }) => {
-      // Label the existing run.
-      writeFileSync(paths.labelFile, "perf\n");
-      const { io } = captureIO();
-      const r = await runCommand(
-        { cwd, label: "perf", once: true },
-        {
-          print: io.print,
-          runtimeFactory: fakeIdleRuntime,
-          installSignalHandlers: noopSignals,
-        },
-      );
-      expect(r.kind).toBe("ok");
       expect(existsSync(paths.logFile)).toBe(true);
     });
   });
