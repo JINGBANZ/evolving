@@ -1,10 +1,10 @@
 /**
- * Shared abort + timeout guard for the `codex` and `ai-sdk` adapters. Both
- * wrap a single in-flight operation (a subprocess, an in-process
- * `generateText` call) that must be cancelled when either the caller's
- * external {@link AbortSignal} fires or a per-run timeout elapses, and both
- * need the *same* TOCTOU-safe setup. Encapsulating it here removes the
- * drift-prone duplication of that correctness-critical ~15-line block.
+ * Shared abort + timeout guard for the `codex` adapter and the sandbox
+ * manager's spawns. Both wrap a single in-flight subprocess that must be
+ * cancelled when either the caller's external {@link AbortSignal} fires or a
+ * per-run timeout elapses, and both need the *same* TOCTOU-safe setup.
+ * Encapsulating it here removes the drift-prone duplication of that
+ * correctness-critical ~15-line block.
  *
  * The `claude-code` adapter deliberately does **not** use this guard: its
  * abort path is entangled with stall detection (an extra `abort()` driven by
@@ -70,7 +70,7 @@ export class AbortTimeoutGuard {
     }, timeoutMs);
   }
 
-  /** Signal to thread into the guarded subprocess / `generateText` call. */
+  /** Signal to thread into the guarded subprocess. */
   get abortSignal(): AbortSignal {
     return this.controller.signal;
   }

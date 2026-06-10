@@ -79,25 +79,6 @@ const claudeCodeRuntime = z.object({
   allowedDomains: z.array(z.string()).optional(),
 });
 
-const aiSdkRuntime = z.object({
-  backend: z.literal("ai-sdk"),
-  /**
-   * AI Gateway model id (e.g. "anthropic/claude-sonnet-4.5", "openai/gpt-5").
-   * AI SDK routes string models through Vercel AI Gateway by default — set
-   * `AI_GATEWAY_API_KEY` in the environment.
-   */
-  model: z.string().min(1),
-  /**
-   * Maximum step count for the inner tool-calling loop. Optional; the runtime
-   * picks a safe default if omitted.
-   */
-  maxSteps: z.number().int().positive().optional(),
-  timeoutMinutes: z.number().positive(),
-  timeBudget,
-  network: RuntimeNetworkSchema.optional(),
-  env: RuntimeEnvSchema.optional(),
-});
-
 const codexRuntime = z.object({
   backend: z.literal("codex"),
   /**
@@ -121,7 +102,7 @@ export const config = z.object({
   testing: z.object({
     command: z.string().min(1),
   }),
-  runtime: z.discriminatedUnion("backend", [claudeCodeRuntime, aiSdkRuntime, codexRuntime]),
+  runtime: z.discriminatedUnion("backend", [claudeCodeRuntime, codexRuntime]),
   // `setup` and `diff` are `.optional()` (no default) so the inferred output
   // type leaves them undefined when omitted.
   setup: SetupSchema.optional(),

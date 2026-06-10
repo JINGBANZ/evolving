@@ -832,110 +832,6 @@ describe("initCommand", () => {
       });
     });
 
-    test("scaffolds an ai-sdk config with a preset model and persists the API key to .env", async () => {
-      await withRepo(async (cwd) => {
-        const prevKey = process.env.DEEPSEEK_API_KEY;
-        delete process.env.DEEPSEEK_API_KEY;
-        try {
-          const { io, lines } = captureIO();
-          const textCalls: string[] = [];
-          const prompts = fixedPrompts({
-            backend: "ai-sdk",
-            select: () => "deepseek/deepseek-v4",
-            // Only answer the API-key prompt; a blank line accepts the
-            // goal-refine and test-command prompts.
-            text: (q) => {
-              textCalls.push(q);
-              return q.includes("DEEPSEEK_API_KEY") ? "sk-test-deepseek-key" : "";
-            },
-          });
-          const r = await initCommand(
-            {
-              cwd,
-              prompts,
-              ...defaultSeams(),
-              randomRunId: fixedRunIds(["aisdk000"]),
-            },
-            io,
-          );
-          expect(r.kind).toBe("ok");
-
-          const cfg = JSON.parse(readFileSync(join(cwd, ".evolving/config.json"), "utf8"));
-          expect(cfg.runtime.backend).toBe("ai-sdk");
-          expect(cfg.runtime.model).toBe("deepseek/deepseek-v4");
-
-          const envContent = readFileSync(join(cwd, ".env"), "utf8");
-          expect(envContent).toContain("DEEPSEEK_API_KEY=sk-test-deepseek-key");
-          expect(textCalls.some((q) => q.includes("DEEPSEEK_API_KEY"))).toBe(true);
-          expect(lines.some((l) => l.includes("DEEPSEEK_API_KEY") && l.includes(".env"))).toBe(
-            true,
-          );
-
-          const gitignore = readFileSync(join(cwd, ".gitignore"), "utf8");
-          expect(gitignore.split("\n").map((l) => l.trim())).toContain(".env");
-        } finally {
-          if (prevKey !== undefined) process.env.DEEPSEEK_API_KEY = prevKey;
-        }
-      });
-    });
-
-    test("ai-sdk skips the API-key prompt when the key is already in process.env", async () => {
-      await withRepo(async (cwd) => {
-        const prevKey = process.env.DEEPSEEK_API_KEY;
-        process.env.DEEPSEEK_API_KEY = "sk-already-set";
-        try {
-          const { io } = captureIO();
-          const prompts = fixedPrompts({
-            backend: "ai-sdk",
-            select: () => "deepseek/deepseek-v4",
-          });
-          const r = await initCommand(
-            {
-              cwd,
-              prompts,
-              ...defaultSeams(),
-              randomRunId: fixedRunIds(["aisdkalr"]),
-            },
-            io,
-          );
-          expect(r.kind).toBe("ok");
-          expect(existsSync(join(cwd, ".env"))).toBe(false);
-        } finally {
-          if (prevKey === undefined) delete process.env.DEEPSEEK_API_KEY;
-          else process.env.DEEPSEEK_API_KEY = prevKey;
-        }
-      });
-    });
-
-    test("rejects an empty API key for the ai-sdk backend", async () => {
-      await withRepo(async (cwd) => {
-        const prevKey = process.env.DEEPSEEK_API_KEY;
-        delete process.env.DEEPSEEK_API_KEY;
-        try {
-          const { io } = captureIO();
-          const prompts = fixedPrompts({
-            backend: "ai-sdk",
-            select: () => "deepseek/deepseek-v4",
-            text: () => "   ",
-          });
-          const r = await initCommand(
-            {
-              cwd,
-              prompts,
-              ...defaultSeams(),
-              randomRunId: fixedRunIds(["empkey00"]),
-            },
-            io,
-          );
-          expect(r.kind).toBe("input-error");
-          expect(existsSync(join(cwd, ".evolving/config.json"))).toBe(false);
-          expect(existsSync(join(cwd, ".env"))).toBe(false);
-        } finally {
-          if (prevKey !== undefined) process.env.DEEPSEEK_API_KEY = prevKey;
-        }
-      });
-    });
-
     test("rejects an unknown runtime backend", async () => {
       await withRepo(async (cwd) => {
         const { io } = captureIO();
@@ -988,8 +884,8 @@ describe("initCommand", () => {
     expect(await goalPromise).toBe("any goal");
 
     const backendPromise = prompts.backend();
-    // `ai-sdk` is hidden from the init picker (see HIDDEN_AT_INIT in init.ts),
-    // so index 1 is `claude-code` and index 2 is `codex`.
+    // The picker lists the two backends in schema order: index 1 is
+    // `claude-code`, index 2 is `codex`.
     input.write("2\n");
     expect(await backendPromise).toBe("codex");
     prompts.dispose?.();

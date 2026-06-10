@@ -66,7 +66,7 @@ When a decision is reversed, write a new ADR that supersedes the old one. Update
 - [010 — Path-scope check is symlink-aware via `realpath`, not lexical-only](./010-symlink-aware-path-scope.md)
 - [011 — `.git/` mutation block matches any path segment, not just the top level](./011-git-segment-rejection-at-any-depth.md)
 - [012 — Metric commands cannot be shell pipelines; user-config `loc` is not a thing](./012-no-compound-metric-commands.md)
-- [013 — The `ai-sdk` runtime backend uses Vercel AI SDK in-process, not a subagent CLI](./013-ai-sdk-runtime.md) (superseded by 018)
+- [013 — The `ai-sdk` runtime backend uses Vercel AI SDK in-process, not a subagent CLI](./013-ai-sdk-runtime.md) (superseded by 018; backend removed by 034)
 - [014 — Typed `crashReason` taxonomy alongside human `error` and `learnings`](./014-typed-crash-reason.md) (amended by 032)
 - [015 — Worktree-isolated agent operation replaces tool-level safety boundaries](./015-worktree-sandbox-architecture.md)
 - [016 — Random-suffixed worktree branches for parallel runs (supersedes 004)](./016-random-suffixed-runs.md)
@@ -87,3 +87,4 @@ When a decision is reversed, write a new ADR that supersedes the old one. Update
 - [031 — Automated releases via release-please + gated OIDC publish](./031-release-please-automation.md)
 - [032 — Merge `crash` into `discard`; the failure taxonomy becomes the discard `code` (amends 014)](./032-merge-crash-into-discard.md)
 - [033 — Agent-driven `evolving init` (scripted loop, CLI-owned config write)](./033-agent-driven-init.md)
+- [034 — Remove the `ai-sdk` runtime backend (supersedes 013)](./034-remove-ai-sdk-backend.md)

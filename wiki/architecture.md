@@ -247,7 +247,7 @@ Evolving is distributed as an unscoped npm package `evolving`. The CLI is the on
 
 ## 10. Agent Runtime
 
-The agent runtime is the pluggable boundary that drives each pipeline phase as an agent session. Three backends ship: `claude-code` (subprocess to Claude Code, uses the Claude subscription), `ai-sdk` (in-process Vercel AI SDK call, multi-provider via AI Gateway), and `codex` (subprocess to the OpenAI Codex CLI). The user picks via `runtime.backend` in `.evolving/config.json`. See [runtime.md](./runtime.md) for the invocation shape, tool wiring, and per-phase tripwires of each backend; [runtime-backend-survey.md](./runtime-backend-survey.md) surveys additional candidate backends not yet implemented.
+The agent runtime is the pluggable boundary that drives each pipeline phase as an agent session. Two backends ship: `claude-code` (subprocess to Claude Code, uses the Claude subscription) and `codex` (subprocess to the OpenAI Codex CLI). The user picks via `runtime.backend` in `.evolving/config.json`. See [runtime.md](./runtime.md) for the invocation shape, tool wiring, and per-phase tripwires of each backend; [runtime-backend-survey.md](./runtime-backend-survey.md) surveys additional candidate backends not yet implemented.
 
 ---
 

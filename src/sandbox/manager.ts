@@ -246,8 +246,8 @@ export function createSandboxManager(opts: CreateSandboxManagerOpts): SandboxMan
 
   return {
     async spawn(spawnOpts) {
-      // TOCTOU-safe abort + timeout wiring (shared with the codex / ai-sdk
-      // adapters). The guard registers the external-abort listener BEFORE
+      // TOCTOU-safe abort + timeout wiring (shared with the codex adapter).
+      // The guard registers the external-abort listener BEFORE
       // re-checking `signal.aborted`, closing the pre-abort race the old
       // hand-rolled block left open, and exposes the precedence-resolved
       // outcome (external abort wins over timeout) via `settle()`.

@@ -49,62 +49,6 @@ describe("config schema", () => {
     expect(config.safeParse(bad).success).toBe(false);
   });
 
-  test("accepts the ai-sdk backend with a model field", () => {
-    const ok = structuredClone(valid) as unknown as Record<string, unknown>;
-    ok.runtime = {
-      backend: "ai-sdk" as const,
-      model: "anthropic/claude-sonnet-4.5",
-      timeoutMinutes: 15,
-      timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
-    };
-    expect(config.safeParse(ok).success).toBe(true);
-  });
-
-  test("ai-sdk backend rejects an empty model string", () => {
-    const bad = structuredClone(valid) as unknown as Record<string, unknown>;
-    bad.runtime = {
-      backend: "ai-sdk" as const,
-      model: "",
-      timeoutMinutes: 15,
-      timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
-    };
-    expect(config.safeParse(bad).success).toBe(false);
-  });
-
-  test("ai-sdk backend requires a model field", () => {
-    const bad = structuredClone(valid) as unknown as Record<string, unknown>;
-    bad.runtime = {
-      backend: "ai-sdk" as const,
-      timeoutMinutes: 15,
-      timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
-    };
-    expect(config.safeParse(bad).success).toBe(false);
-  });
-
-  test("ai-sdk backend accepts maxSteps as a positive integer", () => {
-    const ok = structuredClone(valid) as unknown as Record<string, unknown>;
-    ok.runtime = {
-      backend: "ai-sdk" as const,
-      model: "openai/gpt-5",
-      maxSteps: 75,
-      timeoutMinutes: 15,
-      timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
-    };
-    expect(config.safeParse(ok).success).toBe(true);
-  });
-
-  test("ai-sdk backend rejects non-integer maxSteps", () => {
-    const bad = structuredClone(valid) as unknown as Record<string, unknown>;
-    bad.runtime = {
-      backend: "ai-sdk" as const,
-      model: "openai/gpt-5",
-      maxSteps: 3.5,
-      timeoutMinutes: 15,
-      timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
-    };
-    expect(config.safeParse(bad).success).toBe(false);
-  });
-
   test("metrics entry direction is optional", () => {
     const bad = structuredClone(valid);
     delete (bad.metrics.loc as { direction?: string }).direction;
@@ -219,8 +163,7 @@ describe("config schema", () => {
   test("rev 5: runtime.env.passthrough defaults to [] when env is supplied empty", () => {
     const ok = structuredClone(valid) as unknown as Record<string, unknown>;
     ok.runtime = {
-      backend: "ai-sdk" as const,
-      model: "openai/gpt-5",
+      backend: "claude-code" as const,
       timeoutMinutes: 15,
       timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
       env: {},
@@ -235,8 +178,7 @@ describe("config schema", () => {
   test("rev 5: runtime.env.passthrough accepts a list", () => {
     const ok = structuredClone(valid) as unknown as Record<string, unknown>;
     ok.runtime = {
-      backend: "ai-sdk" as const,
-      model: "openai/gpt-5",
+      backend: "claude-code" as const,
       timeoutMinutes: 15,
       timeBudget: { scout: 3, worker: 9, gatekeeper: 3 },
       env: { passthrough: ["FOO", "BAR"] },
