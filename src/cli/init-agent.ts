@@ -19,6 +19,10 @@
  * owns that, validating the agent's structured handoff first.
  */
 
+import {
+  INIT_AGENT_PROMPT_DEFAULT,
+  OUTPUT_JSON_ONLY_INSTRUCTION,
+} from "../agent-runtime/default-prompts.js";
 import { composeRetryInput, parseOutput } from "../agent-runtime/run-agent.js";
 import { runtimeForBackend } from "../agent-runtime/runtime.js";
 import type { AgentRuntime } from "../agent-runtime/types.js";
@@ -73,25 +77,23 @@ export class InitAgentError extends Error {
   }
 }
 
-const SYSTEM_PROMPT_BODY = `# Init onboarding agent
-
-You are helping a user set up "evolving" — a tool that autonomously iterates on this codebase toward a goal in a Scout → Worker → Gatekeeper loop. Your job this turn is to produce two things from the user's rough input:
-
-1. **goal** — a crisp, well-scoped rewrite of what the user wants evolving to work toward. Keep their intent; make it concrete, outcome-oriented, and one to three sentences. Don't invent scope they didn't ask for.
-2. **testCommand** — the single shell command the Gatekeeper should run to gate each cycle. Inspect this repository to choose well: read \`package.json\` scripts, a \`Makefile\`, \`pyproject.toml\`/\`pytest.ini\`, \`Cargo.toml\`, \`go.mod\`, lockfiles, and CI config. Prefer the project's own conventional test entrypoint (e.g. \`bun test\`, \`npm test\`, \`pytest\`, \`cargo test\`, \`go test ./...\`). If nothing is detectable, fall back to the most likely command for the ecosystem.
-
-You have read-only tools (Read, Glob, Grep). Use them to ground the test command in what the repo actually has. You cannot edit files; do not try.`;
-
+/**
+ * Assemble the full system prompt: the centralized role body
+ * ({@link INIT_AGENT_PROMPT_DEFAULT}) followed by the init-agent output schema
+ * and the shared {@link OUTPUT_JSON_ONLY_INSTRUCTION} directive — the same
+ * preamble shape the cycle loop's `assembleSystemPrompt` builds around each
+ * role prompt.
+ */
 function buildSystemPrompt(): string {
   return [
-    SYSTEM_PROMPT_BODY,
+    INIT_AGENT_PROMPT_DEFAULT,
     "## Output schema (JSON Schema — your structured output must validate against this)",
     "",
     "```json",
     JSON.stringify(initAgentOutputJsonSchema, null, 2),
     "```",
     "",
-    "Your **final** message must be **only** the JSON object that validates against this schema — no prose, commentary, or Markdown fences around it. Tool calls and reasoning earlier in your turn are fine; it is the last message that must be the bare JSON.",
+    OUTPUT_JSON_ONLY_INSTRUCTION,
   ].join("\n");
 }
 

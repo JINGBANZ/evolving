@@ -35,5 +35,5 @@ The init agent is off-pipeline: it builds a runtime directly from the chosen bac
 - `testing.command` is now whatever the user confirms, not a hardcoded `"npm test"`.
 - A new schema (`initAgentOutput`) and a new exit kind (`init-agent-failed`) are contract surface, documented in spec §11.
 - `parseOutput` / `composeRetryInput` are exported from `run-agent.ts` so the init agent shares the exact parse/retry contract instead of duplicating it; `runtimeForBackend` is extracted from `runtimeFromConfig` so backend → adapter dispatch stays single-sourced.
-- The init agent's system prompt is an inlined constant, not a scaffolded `.evolving/prompts/*.md` file — it is orchestration glue, not human-evolvable per-run DNA.
+- The init agent's system prompt lives as a centralized constant (`INIT_AGENT_PROMPT_DEFAULT` in `src/agent-runtime/default-prompts.ts`, alongside the role prompts and `OUTPUT_JSON_ONLY_INSTRUCTION`), but is **not** scaffolded to `.evolving/prompts/` — it is orchestration glue, not human-evolvable per-run DNA, and the init agent runs before the scaffold step anyway.
 - What would invalidate this: if the runtime gains a first-class interactive/multi-turn session API, the scripted loop could be replaced by a genuine conversation; if a second off-pipeline read-only agent appears, a shared dedicated role may become worth the taxonomy cost.
