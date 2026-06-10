@@ -44,6 +44,7 @@ import { type PreflightDeps, sandboxPreflight } from "../sandbox/preflight.js";
 import { buildSandboxProfile } from "../sandbox/profile.js";
 import { BACKEND_NAMES, type BackendName, type Config } from "../schema/config.js";
 import { errnoCode, errorMessage } from "../util/errors.js";
+import { defaultRunInitAgent, InitAgentError, type RunInitAgentFn } from "./init-agent.js";
 import { detectSetup, type Setup } from "./setup-detect.js";
 
 /**
@@ -123,6 +124,12 @@ export interface InitCommandOptions {
   preflightDeps?: PreflightDeps;
   /** Test seam — defaults to spawning the setup command through ASRT. */
   runSetup?: RunSetupFn;
+  /**
+   * Test seam — defaults to {@link defaultRunInitAgent}, which spawns the
+   * chosen backend to refine the goal and propose a test command. Tests
+   * inject a fake returning a canned `{ goal, testCommand }`.
+   */
+  runInitAgent?: RunInitAgentFn;
   /** Test seam — defaults to `crypto.randomBytes(4).toString("hex")`. */
   randomRunId?: () => string;
   /** Test seam — defaults to `process.platform`. */
@@ -141,6 +148,7 @@ export type InitCommandExit =
   | { kind: "reftable-not-supported"; reason: string }
   | { kind: "multi-ecosystem"; reason: string; detected: string[] }
   | { kind: "setup-failed"; reason: string }
+  | { kind: "init-agent-failed"; reason: string }
   | { kind: "windows-native"; reason: string };
 
 /**
@@ -165,6 +173,13 @@ type BackendInitMap = {
 const DEFAULT_TIME_BUDGET = { scout: 5, worker: 9, gatekeeper: 3 } as const;
 const DEFAULT_TIMEOUT_MINUTES = 15;
 const SETUP_TIMEOUT_MS = 15 * 60_000;
+
+/**
+ * Cap on agent goal-refinement rounds. A blank line accepts and exits the
+ * loop early; the cap only matters as a backstop so a non-interactive stream
+ * that never sends a blank line can't spin the agent forever.
+ */
+const MAX_GOAL_REFINE_ROUNDS = 5;
 
 const MODEL_PRESETS: SelectOption[] = [
   { value: "deepseek/deepseek-v4", label: "DeepSeek V4", description: "DeepSeek" },
@@ -259,12 +274,17 @@ const CODEX_MODEL_PRESETS: SelectOption[] = [
   { value: "gpt-5.4", label: "gpt-5.4", description: "OpenAI" },
 ];
 
-function buildConfig(args: { goal: string; runtime: Config["runtime"]; setup?: Setup }) {
+function buildConfig(args: {
+  goal: string;
+  testCommand: string;
+  runtime: Config["runtime"];
+  setup?: Setup;
+}) {
   const cfg: Record<string, unknown> = {
     version: 1,
     goal: args.goal,
     testing: {
-      command: "npm test",
+      command: args.testCommand,
     },
     runtime: args.runtime,
     safety: {
@@ -516,24 +536,88 @@ export async function initCommand(
     }
   }
 
-  // 10. Legacy: write `.evolving/config.json` (interactive prompts) only if
-  // it's missing. Existing config is left untouched.
+  // 10. Write `.evolving/config.json` only if it's missing. The user picks a
+  // backend, types a rough goal, and an agent (driven through that backend)
+  // refines the goal and proposes a Gatekeeper test command from the
+  // worktree; the user confirms the command. Existing config is untouched.
   const detectedSetup = detection.setup;
   if (!existsSync(configPath)) {
     const prompts = opts.prompts ?? defaultPrompts();
-    let answers: { goal: string; runtime: Config["runtime"]; envWrites?: Record<string, string> };
+    const runInitAgent = opts.runInitAgent ?? defaultRunInitAgent;
+    let answers: {
+      goal: string;
+      testCommand: string;
+      runtime: Config["runtime"];
+      envWrites?: Record<string, string>;
+    };
     try {
-      answers = await collectAnswers(prompts);
+      // Backend + raw goal — the one field the user fills out.
+      const rawGoal = (await prompts.goal()).trim();
+      if (rawGoal.length === 0) {
+        throw new Error("evolving goal cannot be empty");
+      }
+      const rawBackend = (await prompts.backend()).trim();
+      if (!isBackendName(rawBackend)) {
+        throw new Error(
+          `unsupported runtime backend '${rawBackend}' — supported: ${BACKEND_NAMES.join(", ")}`,
+        );
+      }
+      const backend = await BACKEND_INIT[rawBackend].promptRuntime(prompts);
+
+      // Agent refines the goal + proposes a test command from the worktree.
+      io.print("asking the agent to refine your goal and detect the test command...");
+      let agent = await runInitAgent({
+        rawGoal,
+        runtime: backend.runtime,
+        worktreeRoot,
+        setupCommand: detectedSetup?.command,
+      });
+      let goal = agent.goal;
+      let testCommand = agent.testCommand;
+
+      // Accept-or-refine loop: a blank line accepts; any text is fed back to
+      // the agent for another pass — the "scripted multi-turn" conversation.
+      // Bounded so a stream that never sends a blank line can't spin forever.
+      for (let round = 0; round < MAX_GOAL_REFINE_ROUNDS; round++) {
+        io.print(`proposed goal: ${goal}`);
+        const feedback = (
+          await prompts.text("Press enter to accept, or type adjustments to refine the goal: ")
+        ).trim();
+        if (feedback.length === 0) break;
+        agent = await runInitAgent({
+          rawGoal,
+          feedback,
+          previousGoal: goal,
+          runtime: backend.runtime,
+          worktreeRoot,
+          setupCommand: detectedSetup?.command,
+        });
+        goal = agent.goal;
+        testCommand = agent.testCommand;
+      }
+
+      // Confirm the Gatekeeper test command; the agent's suggestion is the
+      // default a blank line accepts.
+      const confirmed = (
+        await prompts.text(`Test command for Gatekeeper [${testCommand}]: `)
+      ).trim();
+      if (confirmed.length > 0) testCommand = confirmed;
+
+      answers = { goal, testCommand, runtime: backend.runtime, envWrites: backend.envWrites };
     } catch (err) {
       const reason = errorMessage(err);
       io.print(`init aborted: ${reason}`);
       await runRollback(rollback);
+      // An agent-side failure reads distinctly from a bad-input failure so the
+      // CLI's exit message points at the right cause.
+      if (err instanceof InitAgentError) return { kind: "init-agent-failed", reason };
       return { kind: "input-error", reason };
     } finally {
       prompts.dispose?.();
     }
     const cfg = buildConfig({
       goal: answers.goal,
+      testCommand: answers.testCommand,
       runtime: answers.runtime,
       setup: detectedSetup ?? undefined,
     });
@@ -616,26 +700,6 @@ async function commitScaffold(cwd: string, promptsDir: string): Promise<boolean>
   if (status.trim().length === 0) return false;
   await runGit(cwd, ["commit", "-q", "-m", "evolving: scaffold"]);
   return true;
-}
-
-async function collectAnswers(prompts: InitPrompts): Promise<{
-  goal: string;
-  runtime: Config["runtime"];
-  envWrites?: Record<string, string>;
-}> {
-  const rawGoal = await prompts.goal();
-  const goal = rawGoal.trim();
-  if (goal.length === 0) {
-    throw new Error("evolving goal cannot be empty");
-  }
-  const rawBackend = (await prompts.backend()).trim();
-  if (!isBackendName(rawBackend)) {
-    throw new Error(
-      `unsupported runtime backend '${rawBackend}' — supported: ${BACKEND_NAMES.join(", ")}`,
-    );
-  }
-  const result = await BACKEND_INIT[rawBackend].promptRuntime(prompts);
-  return { goal, runtime: result.runtime, envWrites: result.envWrites };
 }
 
 async function mergeEnvFile(cwd: string, entries: Record<string, string>): Promise<string[]> {

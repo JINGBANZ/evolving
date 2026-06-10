@@ -119,6 +119,30 @@ export const prWriterOutput = z.object({
 });
 export type PrWriterOutput = z.infer<typeof prWriterOutput>;
 
+/**
+ * Off-pipeline init-agent output. Consumed by `evolving init` (see spec §11):
+ * the agent turns the user's rough goal into a crisp, well-scoped goal
+ * statement and inspects the worktree to propose the single command the
+ * Gatekeeper should run as the per-cycle test gate. The CLI confirms the
+ * test command with the user and writes both into `.evolving/config.json`
+ * via `buildConfig` — the agent never writes the config file itself.
+ */
+export const initAgentOutput = z.object({
+  goal: z
+    .string()
+    .min(1)
+    .describe(
+      "A crisp, well-scoped rewrite of the user's goal — what evolving should iterate the codebase toward. One to three sentences; concrete and outcome-oriented.",
+    ),
+  testCommand: z
+    .string()
+    .min(1)
+    .describe(
+      "The single shell command the Gatekeeper should run to gate each cycle (e.g. `bun test`, `npm test`, `pytest`), inferred from the repository's tooling.",
+    ),
+});
+export type InitAgentOutput = z.infer<typeof initAgentOutput>;
+
 export const retrospectorOutput = z.object({
   windowSize: z.number().int().nonnegative().describe("Number of cycles analyzed."),
   patterns: z
@@ -153,3 +177,4 @@ export const workerOutputJsonSchema = z.toJSONSchema(workerOutput);
 export const gatekeeperOutputJsonSchema = z.toJSONSchema(gatekeeperOutput);
 export const retrospectorOutputJsonSchema = z.toJSONSchema(retrospectorOutput);
 export const prWriterOutputJsonSchema = z.toJSONSchema(prWriterOutput);
+export const initAgentOutputJsonSchema = z.toJSONSchema(initAgentOutput);

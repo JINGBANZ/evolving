@@ -86,3 +86,4 @@ When a decision is reversed, write a new ADR that supersedes the old one. Update
 - [030 — Test-runner exit code is authoritative; keep is gated on a baseline-relative regression (supersedes 022)](./030-exit-code-authoritative-regression-gate.md)
 - [031 — Automated releases via release-please + gated OIDC publish](./031-release-please-automation.md)
 - [032 — Merge `crash` into `discard`; the failure taxonomy becomes the discard `code` (amends 014)](./032-merge-crash-into-discard.md)
+- [033 — Agent-driven `evolving init` (scripted loop, CLI-owned config write)](./033-agent-driven-init.md)

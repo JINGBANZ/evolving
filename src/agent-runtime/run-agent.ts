@@ -408,11 +408,11 @@ function phaseTimeoutMs(role: AgentRole, config: Config): number {
   }
 }
 
-interface ParseOk<T> {
+export interface ParseOk<T> {
   ok: true;
   value: T;
 }
-interface ParseFail {
+export interface ParseFail {
   ok: false;
   error: string;
 }
@@ -437,7 +437,16 @@ function tryParseCandidate<T>(candidate: string, schema: z.ZodType<T>): Candidat
   return { ok: false, kind: "schema", error: zodErrorToString(parsed.error) };
 }
 
-function parseOutput<T>(raw: string, schema: z.ZodType<T>): ParseOk<T> | ParseFail {
+/**
+ * Robustly extract a schema-valid structured object from an agent's raw
+ * text output: try the whole fence-stripped output first, then fall back
+ * to balanced `{...}` objects embedded in prose (last one first, since
+ * agents put the corrected object last). Exported so off-pipeline callers
+ * that drive the runtime directly (e.g. `evolving init`'s onboarding agent,
+ * which runs before a `Config` exists and so can't use `runAgent`) share
+ * the exact same parse contract instead of reimplementing it.
+ */
+export function parseOutput<T>(raw: string, schema: z.ZodType<T>): ParseOk<T> | ParseFail {
   // Agents are asked to emit JSON, but they routinely narrate around it
   // ("The work is committed. Re-emitting as valid JSON: ...") — especially
   // on the schema-retry turn. Try the whole (fence-stripped) output first,
@@ -520,7 +529,7 @@ function zodErrorToString(err: z.ZodError): string {
     .join("; ");
 }
 
-function composeRetryInput(originalInput: string, badOutput: string, error: string): string {
+export function composeRetryInput(originalInput: string, badOutput: string, error: string): string {
   // The error string covers both `JSON.parse` failures ("output was not valid
   // JSON: ...") and Zod validation failures ("path: message; ..."), so the
   // intro must be neutral enough to fit either. "did not parse as the required
