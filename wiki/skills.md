@@ -44,9 +44,11 @@ Both backends surface staged skills to the model in headless mode (verified end-
 
 | Backend | Staging mechanism | Status |
 | --- | --- | --- |
-| `codex` | Copy skills to `<temp>/.agents/skills/`; run `codex exec` with `HOME=<temp>` (scans `<temp>/.agents/skills`) and `CODEX_HOME` pinned for auth. | ✅ Verified, codex-cli 0.138.0 |
+| `codex` | Copy skills to `<temp>/skills/`, symlink the real codex home (auth/config) into `<temp>`, run `codex exec` with `CODEX_HOME=<temp>` (scans `$CODEX_HOME/skills`). **`HOME` stays real** so the Worker's git commit identity keeps working. | ✅ Verified, codex-cli 0.138.0 |
 | `claude-code` | Copy skills to `<temp>/.claude/skills/`; pass `--add-dir <temp>` (Claude scans an added dir's `.claude/skills`). No env override; auth untouched. | ✅ Verified, Claude Code v2.1.170 |
 | `ai-sdk` | — | n/a (empty tool palette, no skill mechanism) |
+
+**Staging augments, it doesn't wipe.** A staged run still sees the backend's bundled skills and the user's other discovery roots — only one root is replaced (codex's temp `CODEX_HOME` shadows the user's `~/.codex/skills`; claude's `--add-dir` is purely additive). And a phase with **no** evolving skills stages nothing — the backend runs with its full normal skill set, never empty.
 
 See [ADR 033](./decisions/033-skills-per-phase-convention.md) for the rationale, the rejected alternatives, and the verification record.
 

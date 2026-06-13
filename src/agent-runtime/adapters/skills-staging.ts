@@ -57,10 +57,19 @@ export function stageSkills(skillsDir: string | undefined, subdir: string): Stag
   if (names.length === 0) return null;
 
   const dir = mkdtempSync(join(tmpdir(), "evolving-skills-"));
-  const root = join(dir, subdir);
-  mkdirSync(root, { recursive: true });
-  for (const name of names) {
-    cpSync(join(skillsDir, name), join(root, name), { recursive: true });
+  try {
+    const root = join(dir, subdir);
+    mkdirSync(root, { recursive: true });
+    for (const name of names) {
+      cpSync(join(skillsDir, name), join(root, name), { recursive: true });
+    }
+  } catch {
+    // If the temp dir is created but population fails partway (disk full, a
+    // weird skill file), remove it here — the caller only learns about the
+    // temp dir via the returned handle, so a throw would orphan it. Degrade
+    // to "no skills" rather than fail the agent run.
+    rmSync(dir, { recursive: true, force: true });
+    return null;
   }
   return {
     dir,

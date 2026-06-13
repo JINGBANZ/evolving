@@ -2,8 +2,8 @@
  * Real-Codex skills smoke test — the validation gate for the codex adapter's
  * skill staging.
  *
- * The adapter copies the phase's skills into a throwaway `$HOME/.agents/skills`
- * and runs `codex exec` with that HOME (CODEX_HOME pinned for auth). This test
+ * The adapter copies the phase's skills into a throwaway `CODEX_HOME/skills`
+ * (HOME left real) and runs `codex exec` with that CODEX_HOME. This test
  * proves the skill actually LOADS, not merely that staging ran: it plants a
  * skill whose body contains a unique secret word — in a skills dir OUTSIDE the
  * working tree — asks the model for that word, and asserts the answer contains

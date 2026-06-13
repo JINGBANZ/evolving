@@ -20,6 +20,7 @@
  */
 
 import type { ChildProcess } from "node:child_process";
+import { readdirSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { isRecord, numberOr, stringOr } from "../../util/coerce.js";
@@ -56,12 +57,42 @@ export interface CodexRuntimeOptions {
 }
 
 /**
- * The real `CODEX_HOME` (where Codex keeps auth + config), so that overriding
- * `HOME` for the staged-skills run does not lose authentication. Defaults to
+ * The real `CODEX_HOME` (where Codex keeps auth + config). Defaults to
  * `$CODEX_HOME`, else `$HOME/.codex`, matching Codex's own resolution.
  */
 function realCodexHome(env: NodeJS.ProcessEnv = process.env): string {
   return env.CODEX_HOME ?? join(env.HOME ?? homedir(), ".codex");
+}
+
+/**
+ * Turn the skills staging dir into a usable `CODEX_HOME`: symlink the real
+ * codex home's entries (auth, config, caches) into it so auth/config resolve,
+ * leaving its `skills/` (the staged skills) as the only non-mirrored entry —
+ * Codex scans `$CODEX_HOME/skills`.
+ *
+ * We override `CODEX_HOME` rather than `HOME` precisely so `HOME` stays real:
+ * the Worker commits via the agent's shell, and git reads the author identity
+ * from `~/.gitconfig` — relocating `HOME` to a bare temp dir breaks the commit
+ * with "Author identity unknown". Pinning only `CODEX_HOME` keeps git, ssh, and
+ * toolchain config intact. Best-effort: a missing real codex home just means no
+ * symlinks (Codex would fail auth regardless, the same as a normal run).
+ */
+function linkCodexHome(stagingDir: string): void {
+  let entries: string[];
+  try {
+    entries = readdirSync(realCodexHome());
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (entry === "skills") continue; // staged skills already live here
+    try {
+      symlinkSync(join(realCodexHome(), entry), join(stagingDir, entry));
+    } catch {
+      // A pre-existing entry name collision or unreadable source is non-fatal:
+      // skip it rather than abort the run.
+    }
+  }
 }
 
 export function createCodexRuntime(opts: CodexRuntimeOptions): AgentRuntime {
@@ -76,10 +107,10 @@ async function runOnceCodex(
   model: string | undefined,
   run: AgentRunOptions,
 ): Promise<AgentResult> {
-  // Stage this phase's skills into a throwaway HOME that Codex scans
-  // (`<HOME>/.agents/skills`); `null` when there are no skills. Cleaned up in
-  // the `finally` below. See skills-staging.ts and ADR 033.
-  const staging = stageSkills(run.skillsDir, ".agents/skills");
+  // Stage this phase's skills into a throwaway dir's `skills/`, which becomes a
+  // per-run `CODEX_HOME` (Codex scans `$CODEX_HOME/skills`); `null` when there
+  // are no skills. Cleaned up in the `finally` below. See skills-staging.ts.
+  const staging = stageSkills(run.skillsDir, "skills");
   try {
     const sandbox = sandboxFor(run.role);
     // Codex doesn't accept a system-prompt flag; prepend it to the user input.
@@ -105,12 +136,12 @@ async function runOnceCodex(
       return makeResult(startedAt, "", 0, "aborted");
     }
 
-    // With skills staged, run Codex with HOME pointed at the staging dir so it
-    // discovers `<HOME>/.agents/skills`, while pinning CODEX_HOME so auth/config
-    // still resolve to the real location. No env override on the common path.
-    const env = staging
-      ? { ...process.env, HOME: staging.dir, CODEX_HOME: realCodexHome() }
-      : undefined;
+    // With skills staged, run Codex with CODEX_HOME pointed at the staging dir
+    // (which holds `skills/` + symlinks to the real codex home for auth/config).
+    // HOME is deliberately left untouched so git/ssh/toolchain config keeps
+    // working — see linkCodexHome. No env override on the common (no-skills) path.
+    if (staging) linkCodexHome(staging.dir);
+    const env = staging ? { ...process.env, CODEX_HOME: staging.dir } : undefined;
     let child: ChildProcess;
     try {
       child = spawnFn(binary, args, { cwd: run.workingDir, signal: guard.abortSignal, env });

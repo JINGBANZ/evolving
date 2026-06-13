@@ -33,6 +33,29 @@ describe("stageSkills", () => {
     }
   });
 
+  test("returns null when skillsDir is a file (readdir throws, not a dir)", () => {
+    const root = mkdtempSync(join(tmpdir(), "evolving-stage-file-"));
+    const file = join(root, "not-a-dir");
+    writeFileSync(file, "x");
+    try {
+      expect(stageSkills(file, "skills")).toBeNull();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("cleans up and returns null if staging the copy fails partway", () => {
+    // A subdir containing a null byte makes `mkdirSync` throw *after* the temp
+    // dir is created — exercising the self-cleanup path so no temp dir is
+    // orphaned (the caller only learns of it via the returned handle).
+    const src = makeSkillsDir(["alpha"]);
+    try {
+      expect(stageSkills(src, `bad${String.fromCharCode(0)}subdir`)).toBeNull();
+    } finally {
+      rmSync(src, { recursive: true, force: true });
+    }
+  });
+
   test("copies each SKILL.md skill into <dir>/<subdir>/<name>/ and cleans up", () => {
     const src = makeSkillsDir(["alpha", "beta", "bare"], { withoutSkillMd: ["bare"] });
     try {

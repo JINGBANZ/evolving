@@ -184,9 +184,10 @@ describe("createCodexRuntime — argv assembly", () => {
 
 describe("createCodexRuntime — skills staging", () => {
   // Codex has no flag to load an external skill; it only scans discovery roots.
-  // The adapter stages the phase's skills into a throwaway HOME's
-  // `.agents/skills/` and runs codex with HOME there (CODEX_HOME pinned for
-  // auth). Verified against codex-cli 0.138.0. Args carry no `-c skills.config`.
+  // The adapter stages the phase's skills into a throwaway CODEX_HOME's
+  // `skills/` (symlinking the real codex home for auth) and leaves HOME real so
+  // the Worker's git commits keep their identity. Verified against codex-cli
+  // 0.138.0. Args carry no `-c skills.config`.
   function makeSkillsDir(names: string[], opts: { withoutSkillMd?: string[] } = {}): string {
     const root = mkdtempSync(join(tmpdir(), "evolving-codex-skills-"));
     for (const name of names) {
@@ -201,7 +202,7 @@ describe("createCodexRuntime — skills staging", () => {
   interface Captured {
     args: readonly string[];
     env: NodeJS.ProcessEnv | undefined;
-    stagedSkills: string[] | null; // entries under <HOME>/.agents/skills, read before cleanup
+    stagedSkills: string[] | null; // entries under <CODEX_HOME>/skills, read before cleanup
   }
 
   function run(opts: Partial<AgentRunOptions>): Promise<Captured> {
@@ -212,10 +213,10 @@ describe("createCodexRuntime — skills staging", () => {
         captured.env = options.env;
         // Read the staged dir synchronously, before the adapter's finally
         // cleanup removes it.
-        const home = options.env?.HOME;
-        if (home) {
+        const codexHome = options.env?.CODEX_HOME;
+        if (codexHome) {
           try {
-            captured.stagedSkills = readdirSync(join(home, ".agents", "skills"));
+            captured.stagedSkills = readdirSync(join(codexHome, "skills"));
           } catch {
             captured.stagedSkills = [];
           }
@@ -230,14 +231,15 @@ describe("createCodexRuntime — skills staging", () => {
     });
   }
 
-  test("stages SKILL.md skills into a temp HOME and pins CODEX_HOME; no -c", async () => {
+  test("stages SKILL.md skills under a temp CODEX_HOME, leaves HOME real; no -c", async () => {
     const skillsDir = makeSkillsDir(["alpha", "bare"], { withoutSkillMd: ["bare"] });
     try {
       const c = await run({ role: "worker", skillsDir });
-      expect(c.env?.HOME).toBeDefined();
-      expect(c.env?.HOME).not.toBe(skillsDir); // a fresh temp dir, not the source
       expect(typeof c.env?.CODEX_HOME).toBe("string");
-      expect((c.env?.CODEX_HOME ?? "").length).toBeGreaterThan(0);
+      expect(c.env?.CODEX_HOME).not.toBe(skillsDir); // a fresh temp dir, not the source
+      // HOME is NOT overridden — the Worker's git identity (~/.gitconfig) must
+      // keep resolving, so it stays whatever the parent process has.
+      expect(c.env?.HOME).toBe(process.env.HOME);
       // Only the real skill staged; the SKILL.md-less `bare` dir is skipped.
       expect(c.stagedSkills?.sort()).toEqual(["alpha"]);
       expect(c.args).not.toContain("-c");
