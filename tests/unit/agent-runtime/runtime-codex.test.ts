@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { linkCodexHome } from "../../../src/agent-runtime/adapters/codex.js";
 import {
   type AgentRunOptions,
   createCodexRuntime,
@@ -261,6 +262,56 @@ describe("createCodexRuntime — skills staging", () => {
       expect(c.env).toBeUndefined();
     } finally {
       rmSync(skillsDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("linkCodexHome", () => {
+  test("symlinks the real codex home's entries (except skills) into the staging dir", () => {
+    const realHome = mkdtempSync(join(tmpdir(), "evolving-realcodex-"));
+    const staging = mkdtempSync(join(tmpdir(), "evolving-staging-"));
+    try {
+      writeFileSync(join(realHome, "auth.json"), "{}");
+      writeFileSync(join(realHome, "config.toml"), "");
+      mkdirSync(join(realHome, "skills", "user-skill"), { recursive: true }); // must NOT be linked
+      // staging already holds our own skills/ (as the adapter sets up).
+      mkdirSync(join(staging, "skills"), { recursive: true });
+
+      linkCodexHome(staging, realHome);
+
+      // auth + config are symlinked in; the user's skills/ is left to ours.
+      expect(lstatSync(join(staging, "auth.json")).isSymbolicLink()).toBe(true);
+      expect(lstatSync(join(staging, "config.toml")).isSymbolicLink()).toBe(true);
+      expect(lstatSync(join(staging, "skills")).isSymbolicLink()).toBe(false); // ours, not a link
+      expect(readdirSync(join(staging, "skills"))).toEqual([]); // user-skill NOT pulled in
+    } finally {
+      rmSync(realHome, { recursive: true, force: true });
+      rmSync(staging, { recursive: true, force: true });
+    }
+  });
+
+  test("a missing real codex home is a no-op (no throw)", () => {
+    const staging = mkdtempSync(join(tmpdir(), "evolving-staging-"));
+    try {
+      expect(() => linkCodexHome(staging, "/no/such/codex/home")).not.toThrow();
+      expect(readdirSync(staging)).toEqual([]);
+    } finally {
+      rmSync(staging, { recursive: true, force: true });
+    }
+  });
+
+  test("an entry whose name already exists in staging is skipped, not fatal", () => {
+    const realHome = mkdtempSync(join(tmpdir(), "evolving-realcodex-"));
+    const staging = mkdtempSync(join(tmpdir(), "evolving-staging-"));
+    try {
+      writeFileSync(join(realHome, "auth.json"), "{}");
+      writeFileSync(join(staging, "auth.json"), "pre-existing"); // collision
+      expect(() => linkCodexHome(staging, realHome)).not.toThrow();
+      // The pre-existing file is untouched (symlink creation was skipped).
+      expect(lstatSync(join(staging, "auth.json")).isSymbolicLink()).toBe(false);
+    } finally {
+      rmSync(realHome, { recursive: true, force: true });
+      rmSync(staging, { recursive: true, force: true });
     }
   });
 });

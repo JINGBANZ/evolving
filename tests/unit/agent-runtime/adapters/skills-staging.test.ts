@@ -79,13 +79,13 @@ describe("stageSkills", () => {
     }
   });
 
-  test("honors the subdir layout (codex .agents/skills vs claude .claude/skills)", () => {
+  test("honors the subdir layout (codex skills/ vs claude .claude/skills/)", () => {
     const src = makeSkillsDir(["s"]);
     try {
-      const codex = stageSkills(src, ".agents/skills");
+      const codex = stageSkills(src, "skills");
       const claude = stageSkills(src, ".claude/skills");
       try {
-        expect(existsSync(join(codex?.dir ?? "", ".agents", "skills", "s", "SKILL.md"))).toBe(true);
+        expect(existsSync(join(codex?.dir ?? "", "skills", "s", "SKILL.md"))).toBe(true);
         expect(existsSync(join(claude?.dir ?? "", ".claude", "skills", "s", "SKILL.md"))).toBe(
           true,
         );

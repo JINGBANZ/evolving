@@ -76,18 +76,26 @@ function realCodexHome(env: NodeJS.ProcessEnv = process.env): string {
  * with "Author identity unknown". Pinning only `CODEX_HOME` keeps git, ssh, and
  * toolchain config intact. Best-effort: a missing real codex home just means no
  * symlinks (Codex would fail auth regardless, the same as a normal run).
+ *
+ * Writable entries (`sessions/`, `cache/`, the log/state sqlite files) are
+ * symlinked too, so during a staged run Codex writes session/log/cache data
+ * *through* them into the user's real codex home — intentional, so a staged run
+ * leaves its sessions/logs where a normal run would. Don't "fix" this into
+ * isolation or that history is lost.
+ *
+ * `realHome` is injectable for tests; production resolves it via realCodexHome().
  */
-function linkCodexHome(stagingDir: string): void {
+export function linkCodexHome(stagingDir: string, realHome: string = realCodexHome()): void {
   let entries: string[];
   try {
-    entries = readdirSync(realCodexHome());
+    entries = readdirSync(realHome);
   } catch {
     return;
   }
   for (const entry of entries) {
     if (entry === "skills") continue; // staged skills already live here
     try {
-      symlinkSync(join(realCodexHome(), entry), join(stagingDir, entry));
+      symlinkSync(join(realHome, entry), join(stagingDir, entry));
     } catch {
       // A pre-existing entry name collision or unreadable source is non-fatal:
       // skip it rather than abort the run.

@@ -6,7 +6,8 @@
  * skills (`.evolving/skills/<phase>/<name>/SKILL.md`) in front of the model we
  * copy them into a throwaway temp directory laid out the way the backend
  * scans, then point the backend at that temp dir for the run:
- *   - codex   → `<temp>/.agents/skills/`, exposed as the run's `HOME`.
+ *   - codex   → `<temp>/skills/`, exposed via `CODEX_HOME=<temp>` (the adapter
+ *               also symlinks the real codex home in for auth; `HOME` stays real).
  *   - claude  → `<temp>/.claude/skills/`, exposed via `--add-dir <temp>`.
  * The temp dir lives outside the worktree, so nothing is staged into the
  * agent's working tree (ADR 028's clean-worktree invariant holds), and it is
@@ -22,7 +23,7 @@ import { join } from "node:path";
 
 export interface StagedSkills {
   /**
-   * The throwaway temp directory to expose to the backend (the run's `HOME`
+   * The throwaway temp directory to expose to the backend (the `CODEX_HOME`
    * for codex; the `--add-dir` target for claude). The staged skills live
    * under `<dir>/<subdir>/<name>/`.
    */

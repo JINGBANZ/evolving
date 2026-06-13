@@ -58,7 +58,9 @@ describe("claude-code runtime — real subprocess skills smoke", () => {
         const runtime = createClaudeCodeRuntime({ allowedDomains: ["api.anthropic.com"] });
         const result = await runtime.run({
           systemPrompt: "You are exercising a smoke test.",
-          input: `List the exact names of every skill available to you, comma-separated. Include ${UNIQUE_SKILL} if present.`,
+          // Deliberately does NOT name the skill, so a pass means the catalog
+          // actually surfaced it (not that the model parroted the prompt).
+          input: "List the exact names of every skill currently available to you, comma-separated.",
           timeoutMs: 240_000,
           workingDir: cwd,
           role: "scout", // read-only sandbox; skills still apply to scout
