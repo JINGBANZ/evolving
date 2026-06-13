@@ -415,6 +415,36 @@ describe("createSandboxManager", () => {
     expect(process.env.CLAUDE_TMPDIR).toBe(priorEnv);
   });
 
+  test("spawn: restores a pre-existing host CLAUDE_TMPDIR after the spawn", async () => {
+    // Exercises the restore `else` branch: a host-set CLAUDE_TMPDIR must be
+    // overridden during the wrap and reassigned to its exact prior value after.
+    const sentinel = "/host/preset/tmp";
+    const prior = process.env.CLAUDE_TMPDIR;
+    process.env.CLAUDE_TMPDIR = sentinel;
+    try {
+      let claudeTmpdirAtWrap: string | undefined = "UNSET";
+      const { adapter, captured } = makeAdapter({
+        wrapImpl: async (cmd) => {
+          claudeTmpdirAtWrap = process.env.CLAUDE_TMPDIR;
+          return `WRAPPED(${cmd})`;
+        },
+      });
+      const profile = buildSandboxProfile(baseInputs);
+      const mgr = createSandboxManager({
+        profile,
+        asrt: adapter,
+        spawn: makeSpawn(undefined, captured),
+        platform: "linux",
+      });
+      await mgr.spawn({ command: "echo", cwd: "/work", timeoutMs: 1000 });
+      expect(claudeTmpdirAtWrap).toBe("/u/repo/.evolving/runs/abc12345/sandbox-tmp");
+      expect(process.env.CLAUDE_TMPDIR).toBe(sentinel);
+    } finally {
+      if (prior === undefined) delete process.env.CLAUDE_TMPDIR;
+      else process.env.CLAUDE_TMPDIR = prior;
+    }
+  });
+
   test("spawn: returns stdout/stderr/exitCode from spawn function", async () => {
     const { adapter } = makeAdapter();
     const profile = buildSandboxProfile(baseInputs);
@@ -661,10 +691,10 @@ describe("createSandboxManager", () => {
     });
     await mgr.spawn({ command: "echo", cwd: "/work", timeoutMs: 1000, env: {} });
     const env = captured.spawnCalls[0]?.env ?? {};
-    if (process.platform === "win32") {
-      expect("TMPDIR" in env).toBe(false);
-    } else {
+    if (process.platform === "linux" || process.platform === "darwin") {
       expect(env.TMPDIR).toBe("/u/repo/.evolving/runs/abc12345/sandbox-tmp");
+    } else {
+      expect("TMPDIR" in env).toBe(false);
     }
   });
 

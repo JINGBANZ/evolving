@@ -4,7 +4,7 @@
 
 ## Context
 
-The sandbox rewrites the agent's `$HOME` and (on macOS) `$TMPDIR` to private directories so toolchain configuration discovery (`~/.config`, `~/.cache`, etc.) and tempfile writes can't reach the user's real home. Those directories must (a) exist on disk before the first sandboxed spawn — bun on macOS probes `$TMPDIR` before it will use it — and (b) be inside the sandbox's filesystem write-allow set.
+The sandbox rewrites the agent's `$HOME` and `$TMPDIR` to private directories so toolchain configuration discovery (`~/.config`, `~/.cache`, etc.) and tempfile writes can't reach the user's real home. Those directories must (a) exist on disk before the first sandboxed spawn — bun on macOS probes `$TMPDIR` before it will use it — and (b) be inside the sandbox's filesystem write-allow set.
 
 The natural-first instinct is to place them inside the worktree (e.g. `<worktreeRoot>/.home/`, `<worktreeRoot>/.tmp/`) since the worktree is already in the write-allow set. That layout has a sharp failure mode: the very first `evolving run` after `evolving init` aborts the dirty-tree precheck because `bun install`'s setup spawn populated `<worktreeRoot>/.home/.bun/`, and `git status` inside the worktree sees that as untracked content. The natural-second fix — exclude `.home` and `.tmp` from the precheck via a pathspec filter — only suppresses the symptom: the directories still appear in any other `git status` the user (or a tool) runs inside the worktree, and a stray `git add -A` could capture them.
 
@@ -13,7 +13,7 @@ The natural-first instinct is to place them inside the worktree (e.g. `<worktree
 The sandbox-private `$HOME` and `$TMPDIR` live under the per-run state directory, not the worktree:
 
 - `<userRepo>/.evolving/runs/<runId>/sandbox-home/` — rewritten `$HOME`
-- `<userRepo>/.evolving/runs/<runId>/sandbox-tmp/` — rewritten `$TMPDIR` (macOS)
+- `<userRepo>/.evolving/runs/<runId>/sandbox-tmp/` — rewritten `$TMPDIR`
 
 They are pre-created at `evolving init` time, exposed on `RunPaths` as `sandboxHomeDir` / `sandboxTmpDir`, and threaded into `buildSandboxProfile` as explicit inputs. The profile's filesystem write-allow set lists them by path — they don't need to be inside the worktree for the sandbox to permit writes to them. `src/cli/run.ts` re-`mkdir`s them at startup (`recursive: true`) so a manual cleanup of `.evolving/runs/<runId>/` between cycles isn't fatal.
 

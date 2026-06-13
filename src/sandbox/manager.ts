@@ -208,14 +208,14 @@ function filterEnv(
   for (const [key, val] of Object.entries(source)) {
     if (key.startsWith("LC_") && val != null) out[key] = val;
   }
-  // Force TMPDIR to the sandbox-private tmp on every supported platform
-  // (Windows-native is rejected at preflight). macOS always has TMPDIR set by
-  // the OS, and on Linux the orchestrator can inherit one from its parent
-  // (e.g. a Claude Code session, where ASRT injects `/tmp/claude`); in both
-  // cases the inherited value points outside the sandbox mount, so a toolchain
-  // that consults `$TMPDIR` would write to a path the sandbox can't reach.
-  // Overriding it unconditionally keeps temp files in the per-run state dir.
-  if (platform !== "win32") {
+  // Force TMPDIR to the sandbox-private tmp on the two platforms the sandbox
+  // supports (Windows-native is rejected at preflight). macOS always has TMPDIR
+  // set by the OS, and on Linux the orchestrator can inherit one from its
+  // parent (e.g. a Claude Code session, where ASRT injects `/tmp/claude`); in
+  // both cases the inherited value points outside the sandbox mount, so a
+  // toolchain that consults `$TMPDIR` would write to a path the sandbox can't
+  // reach. Overriding it keeps temp files in the per-run state dir.
+  if (platform === "linux" || platform === "darwin") {
     out.TMPDIR = profile.env.tmp;
   }
   // Passthrough must not clobber the keys we explicitly manage above:
@@ -300,10 +300,10 @@ export function createSandboxManager(opts: CreateSandboxManagerOpts): SandboxMan
       // this orchestrator's own process before `wrapWithSandbox` reads it.
       // This injection isn't macOS-specific: under a Claude Code session on
       // Linux, ASRT applies it too, and `/tmp/claude` is unmounted inside the
-      // sandbox — so we set it on every supported platform. Restored after the
+      // sandbox — so we set it on both supported platforms. Restored after the
       // spawn so a value set by the host shell isn't lost across calls.
       const priorClaudeTmpdir = process.env.CLAUDE_TMPDIR;
-      if (platform !== "win32") {
+      if (platform === "linux" || platform === "darwin") {
         process.env.CLAUDE_TMPDIR = profile.env.tmp;
       }
       try {
