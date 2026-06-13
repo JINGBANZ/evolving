@@ -179,4 +179,60 @@ describe("dashboard SSE stream", () => {
     cleanups.push(() => sse.close());
     expect(await sse.waitFor(() => sse.frames.some((f) => f.includes("ping")))).toBe(true);
   });
+
+  test("buffers a line written in two halves across polls and emits it once, intact", async () => {
+    const log = tempLog();
+    writeFileSync(log, "");
+    const { base } = await serve(log);
+    const sse = openSse(`${base}/events`);
+    cleanups.push(() => sse.close());
+
+    const full = entry(1);
+    const cut = Math.floor(full.length / 2);
+    // Write a partial line, let at least one poll observe it, then finish it.
+    appendFileSync(log, full.slice(0, cut));
+    await new Promise((r) => setTimeout(r, 60));
+    appendFileSync(log, `${full.slice(cut)}\n`);
+
+    expect(await sse.waitFor(() => sse.datas.length >= 1)).toBe(true);
+    await new Promise((r) => setTimeout(r, 60));
+    // Exactly one event, and it parses — the old string-buffer re-read the
+    // partial bytes and produced a duplicated, unparseable prefix.
+    expect(sse.datas).toHaveLength(1);
+    expect(JSON.parse(sse.datas[0]).cycle).toBe(1);
+  });
+
+  test("decodes a multi-byte UTF-8 char split across a poll boundary", async () => {
+    const log = tempLog();
+    writeFileSync(log, "");
+    const { base } = await serve(log);
+    const sse = openSse(`${base}/events`);
+    cleanups.push(() => sse.close());
+
+    const obj = { cycle: 1, status: "idle", timestamp: "t", note: "café—✓" };
+    const bytes = Buffer.from(`${JSON.stringify(obj)}\n`, "utf8");
+    // Split two bytes from the end, inside the 3-byte ✓ (U+2713) sequence.
+    appendFileSync(log, bytes.subarray(0, bytes.length - 2));
+    await new Promise((r) => setTimeout(r, 60));
+    appendFileSync(log, bytes.subarray(bytes.length - 2));
+
+    expect(await sse.waitFor(() => sse.datas.length >= 1)).toBe(true);
+    expect(JSON.parse(sse.datas[0]).note).toBe("café—✓"); // no U+FFFD corruption
+  });
+
+  test("survives the log being deleted mid-stream and resyncs when recreated", async () => {
+    const log = tempLog();
+    writeFileSync(log, `${entry(1)}\n`);
+    const { base } = await serve(log);
+    const sse = openSse(`${base}/events`);
+    cleanups.push(() => sse.close());
+    expect(await sse.waitFor(() => sse.datas.length >= 1)).toBe(true);
+
+    rmSync(log);
+    await new Promise((r) => setTimeout(r, 60));
+    writeFileSync(log, `${entry(1)}\n${entry(2)}\n`);
+
+    // No crash/unhandled rejection; the rotation reset re-streams from the top.
+    expect(await sse.waitFor(() => sse.datas.some((d) => JSON.parse(d).cycle === 2))).toBe(true);
+  });
 });

@@ -76,14 +76,17 @@ export async function dashboardCommand(
     port,
   });
 
+  // A wildcard bind (0.0.0.0 / ::) isn't a usable URL — it's still reachable
+  // via loopback, so show that for the local hint.
+  const localHost = host === "0.0.0.0" || host === "::" ? "localhost" : host;
   io.print(`dashboard live for run ${result.run.runId}`);
-  io.print(`  local:  http://${host}:${server.port}`);
+  io.print(`  local:  http://${localHost}:${server.port}`);
   if (host === "127.0.0.1" || host === "localhost") {
     // Loopback-only bind: a VPS operator reaches this from a desktop over an
     // SSH tunnel, so nothing is exposed publicly. This one-shot tunnel dies
     // with the SSH process; a persistent tunnel (autossh / Tailscale) that
     // survives reboots is a future improvement — see the PR's "Future work".
-    io.print("  remote: ssh -N -L " + `${server.port}:localhost:${server.port} <user>@<vps-host>`);
+    io.print(`  remote: ssh -N -L ${server.port}:localhost:${server.port} <user>@<vps-host>`);
     io.print(`          then open http://localhost:${server.port} on your desktop`);
   }
   io.print("Ctrl+C to stop.");

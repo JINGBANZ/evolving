@@ -55,17 +55,20 @@ const HEARTBEAT_MS = 15000;
 const DEFAULT_POLL_MS = 1000;
 
 /**
- * Read the slice `[from, size)` of a file as UTF-8. Streamed so a large log
- * isn't loaded whole on every poll — only the freshly-appended bytes. Callers
- * only invoke this when `size > from`, so the range is always non-empty.
+ * Read the byte slice `[from, size)` of a file. Streamed so a large log isn't
+ * loaded whole on every poll — only the freshly-appended bytes. Returns raw
+ * bytes (not a decoded string) so the caller can split on the `\n` byte and
+ * decode only complete lines — a multi-byte UTF-8 char straddling a poll
+ * boundary would otherwise decode to U+FFFD. Callers only invoke this when
+ * `size > from`, so the range is always non-empty.
  */
-async function readSlice(path: string, from: number, size: number): Promise<string> {
-  return await new Promise<string>((resolve, reject) => {
+async function readBytes(path: string, from: number, size: number): Promise<Buffer> {
+  return await new Promise<Buffer>((resolve, reject) => {
     const chunks: Buffer[] = [];
     const stream = createReadStream(path, { start: from, end: size - 1 });
     stream.on("data", (c) => chunks.push(c as Buffer));
     stream.on("error", reject);
-    stream.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    stream.on("end", () => resolve(Buffer.concat(chunks)));
   });
 }
 
@@ -98,9 +101,13 @@ function handleEvents(
   res.write(`retry: ${SSE_RETRY_MS}\n\n`);
 
   const lastEventId = Number(req.headers["last-event-id"]);
-  // Resume from the client's last byte offset if it reconnected; else from 0.
-  let offset = Number.isFinite(lastEventId) && lastEventId > 0 ? lastEventId : 0;
-  let pending = "";
+  // `consumed` is the absolute byte offset of the end of the last complete line
+  // emitted — it's the SSE event `id`, and a reconnecting client's
+  // `Last-Event-ID` resumes from it. `pending` holds the bytes after `consumed`
+  // that don't yet form a complete line; the byte cursor we read from is
+  // `consumed + pending.length`, so a partial line is never re-read.
+  let consumed = Number.isFinite(lastEventId) && lastEventId > 0 ? lastEventId : 0;
+  let pending: Buffer = Buffer.alloc(0);
   let stopped = false;
 
   const pollMs = opts.pollIntervalMs ?? DEFAULT_POLL_MS;
@@ -111,25 +118,35 @@ function handleEvents(
 
   const tick = async (): Promise<void> => {
     if (stopped) return;
-    const size = await fileSize(opts.logFile);
-    if (size > offset) {
-      const slice = await readSlice(opts.logFile, offset, size);
-      pending += slice;
-      let nl = pending.indexOf("\n");
-      while (nl !== -1) {
-        const line = pending.slice(0, nl);
-        offset += Buffer.byteLength(`${line}\n`, "utf8");
-        const trimmed = line.trim();
-        if (trimmed.length > 0) {
-          res.write(`id: ${offset}\nevent: cycle\ndata: ${trimmed}\n\n`);
-        }
-        pending = pending.slice(nl + 1);
-        nl = pending.indexOf("\n");
+    try {
+      const size = await fileSize(opts.logFile);
+      const readFrom = consumed + pending.length;
+      if (size < readFrom) {
+        // File shrank/rotated (e.g. a fresh run reused the path) — restart.
+        consumed = 0;
+        pending = Buffer.alloc(0);
+        return;
       }
-    } else if (size < offset) {
-      // File shrank/rotated (e.g. a fresh run reused the path) — restart.
-      offset = 0;
-      pending = "";
+      if (size === readFrom) return; // nothing new appended
+      const chunk = await readBytes(opts.logFile, readFrom, size);
+      // `buf` is the byte stream starting at absolute offset `consumed`.
+      let buf = pending.length > 0 ? Buffer.concat([pending, chunk]) : chunk;
+      let nl = buf.indexOf(0x0a);
+      while (nl !== -1) {
+        const text = buf.subarray(0, nl).toString("utf8").trim();
+        consumed += nl + 1; // advance past the line + its newline
+        if (!stopped && text.length > 0) {
+          res.write(`id: ${consumed}\nevent: cycle\ndata: ${text}\n\n`);
+        }
+        buf = buf.subarray(nl + 1);
+        nl = buf.indexOf(0x0a);
+      }
+      pending = buf; // leftover partial line (possibly empty)
+    } catch {
+      // A read can lose a race with rotation/deletion (the file vanished
+      // between the stat and the open). Treat it as "nothing this tick"; the
+      // next poll re-stats and resyncs. Swallowing here also prevents an
+      // unhandled rejection from the `void tick()` call sites below.
     }
   };
 

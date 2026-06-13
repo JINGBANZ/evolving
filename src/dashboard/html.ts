@@ -42,7 +42,7 @@ export function renderDashboardHtml(runId: string): string {
   .badge { padding: .1rem .5rem; border-radius: 999px; font-size: .8rem; }
   .keep    { background: #1a4d2e; color: #4ade80; }
   .discard { background: #4d1a1a; color: #f87171; }
-  .crash   { background: #5c2d00; color: #fbbf24; }
+  .broke   { background: #5c2d00; color: #fbbf24; }
   .idle    { background: #21262d; color: #8b949e; }
   tr.new { animation: flash 1s ease-out; }
   @keyframes flash { from { background: #1f6feb33; } to { background: transparent; } }
@@ -69,7 +69,13 @@ const rows = document.getElementById("rows");
 const empty = document.getElementById("empty");
 const statusEl = document.getElementById("status");
 const summaryEl = document.getElementById("summary");
-const counts = { keep: 0, discard: 0, crash: 0, idle: 0, total: 0 };
+const counts = { keep: 0, discard: 0, idle: 0, total: 0 };
+
+// Mirror src/schema/log-entry.ts isCycleCompleted: a discard ran to a verdict
+// only for these codes; every other code means the cycle broke before one.
+function brokeBeforeVerdict(e) {
+  return e.status === "discard" && e.code !== "rejected" && e.code !== "regression";
+}
 
 function esc(s) { const d = document.createElement("div"); d.textContent = s == null ? "" : String(s); return d.innerHTML; }
 function fmtTime(iso) { try { return new Date(iso).toLocaleTimeString(); } catch { return iso || ""; } }
@@ -88,7 +94,6 @@ function renderSummary() {
     "<span><b>" + counts.total + "</b> cycles</span>" +
     "<span><b>" + counts.keep + "</b> kept</span>" +
     "<span><b>" + counts.discard + "</b> discarded</span>" +
-    "<span><b>" + counts.crash + "</b> crashes</span>" +
     "<span><b>" + counts.idle + "</b> idle</span>";
 }
 
@@ -100,12 +105,20 @@ function addEntry(e) {
 
   const tr = document.createElement("tr");
   tr.className = "new";
+  // Detail column mirrors src/cli/render-history.ts: a discard that broke
+  // before a verdict (or has no task) shows phase/code/reason; a Gatekeeper
+  // rejection shows the task; keep shows its description; idle shows learnings.
   const detail = e.status === "keep" ? (e.description || e.task || "")
-    : e.status === "crash" ? (e.error || e.crashReason || "")
-    : (e.learnings || "");
+    : e.status === "idle" ? (e.learnings || "")
+    : (brokeBeforeVerdict(e) || !e.task)
+      ? "(" + e.phase + " phase: " + e.code + " — " + e.reason + ")"
+      : e.task;
+  // Failure-origin discards get the amber badge so "broke" reads differently
+  // from a clean Gatekeeper rejection.
+  const badge = brokeBeforeVerdict(e) ? "broke" : e.status;
   tr.innerHTML =
     "<td>" + esc(e.cycle) + "</td>" +
-    '<td><span class="badge ' + esc(e.status) + '">' + esc(e.status) + "</span></td>" +
+    '<td><span class="badge ' + esc(badge) + '">' + esc(e.status) + "</span></td>" +
     "<td>" + esc(fmtTime(e.timestamp)) + "</td>" +
     "<td>" + esc(e.duration_s != null ? e.duration_s + "s" : "—") + "</td>" +
     "<td>" + fmtTokens(e.tokens) + "</td>" +
