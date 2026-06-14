@@ -1,4 +1,4 @@
-# 033. Per-phase skills by directory convention, loaded natively (no prompt injection)
+# 035. Per-phase skills by directory convention, loaded natively (no prompt injection)
 
 **Status:** accepted
 

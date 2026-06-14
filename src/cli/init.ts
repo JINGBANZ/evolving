@@ -33,7 +33,6 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { providerEnvVarFor } from "../agent-runtime/runtime.js";
 import { GitError, runGit } from "../git/run-git.js";
 import { addWorktree, removeWorktree } from "../git/worktree.js";
 import { acquireLock, releaseLock } from "../persistence/lockfile.js";
@@ -44,6 +43,7 @@ import { type PreflightDeps, sandboxPreflight } from "../sandbox/preflight.js";
 import { buildSandboxProfile } from "../sandbox/profile.js";
 import { BACKEND_NAMES, type BackendName, type Config } from "../schema/config.js";
 import { errnoCode, errorMessage } from "../util/errors.js";
+import { defaultRunInitAgent, InitAgentError, type RunInitAgentFn } from "./init-agent.js";
 import { detectSetup, type Setup } from "./setup-detect.js";
 
 /**
@@ -123,6 +123,12 @@ export interface InitCommandOptions {
   preflightDeps?: PreflightDeps;
   /** Test seam — defaults to spawning the setup command through ASRT. */
   runSetup?: RunSetupFn;
+  /**
+   * Test seam — defaults to {@link defaultRunInitAgent}, which spawns the
+   * chosen backend to refine the goal and propose a test command. Tests
+   * inject a fake returning a canned `{ goal, testCommand }`.
+   */
+  runInitAgent?: RunInitAgentFn;
   /** Test seam — defaults to `crypto.randomBytes(4).toString("hex")`. */
   randomRunId?: () => string;
   /** Test seam — defaults to `process.platform`. */
@@ -141,6 +147,7 @@ export type InitCommandExit =
   | { kind: "reftable-not-supported"; reason: string }
   | { kind: "multi-ecosystem"; reason: string; detected: string[] }
   | { kind: "setup-failed"; reason: string }
+  | { kind: "init-agent-failed"; reason: string }
   | { kind: "windows-native"; reason: string };
 
 /**
@@ -152,7 +159,6 @@ type RuntimeFor<K extends BackendName> = Extract<Config["runtime"], { backend: K
 
 type BackendInitResult<K extends BackendName> = {
   runtime: RuntimeFor<K>;
-  envWrites?: Record<string, string>;
 };
 
 type BackendInitMap = {
@@ -166,25 +172,12 @@ const DEFAULT_TIME_BUDGET = { scout: 5, worker: 9, gatekeeper: 3 } as const;
 const DEFAULT_TIMEOUT_MINUTES = 15;
 const SETUP_TIMEOUT_MS = 15 * 60_000;
 
-const MODEL_PRESETS: SelectOption[] = [
-  { value: "deepseek/deepseek-v4", label: "DeepSeek V4", description: "DeepSeek" },
-];
-
 /**
- * Backends wired through the schema, dispatcher, and `BACKEND_INIT` registry
- * but **hidden from the interactive picker** in `defaultPrompts.backend`.
- *
- * The ai-sdk adapter is fully functional — its schema variant, runtime
- * dispatcher arm, init handler, tests, and `runtime.md` documentation all
- * remain in place — so a user who wants to drive a non-Anthropic, non-Codex
- * provider can still set `runtime.backend = "ai-sdk"` (with the matching
- * `model` and `<PROVIDER>_API_KEY`) by editing `.evolving/config.json` by
- * hand. The init flow simply doesn't lead them there: claude-code and codex
- * are the two paths we actively support.
- *
- * To re-surface ai-sdk, drop it from this list.
+ * Cap on agent goal-refinement rounds. A blank line accepts and exits the
+ * loop early; the cap only matters as a backstop so a non-interactive stream
+ * that never sends a blank line can't spin the agent forever.
  */
-const HIDDEN_AT_INIT: readonly BackendName[] = ["ai-sdk"];
+const MAX_GOAL_REFINE_ROUNDS = 5;
 
 const BACKEND_INIT: BackendInitMap = {
   "claude-code": {
@@ -196,39 +189,6 @@ const BACKEND_INIT: BackendInitMap = {
           timeoutMinutes: DEFAULT_TIMEOUT_MINUTES,
           timeBudget: { ...DEFAULT_TIME_BUDGET },
         },
-      };
-    },
-  },
-  "ai-sdk": {
-    label: "Bring-your-own API key",
-    async promptRuntime(prompts) {
-      const model = await prompts.select({
-        question: "Model:",
-        options: MODEL_PRESETS,
-      });
-      if (model.length === 0) {
-        throw new Error("no model selected");
-      }
-      const envVar = providerEnvVarFor(model);
-      if (!envVar) {
-        throw new Error(`no provider package wired for model '${model}'`);
-      }
-      const envWrites: Record<string, string> = {};
-      if (!process.env[envVar]) {
-        const key = (await prompts.text(`API key (${envVar}): `)).trim();
-        if (key.length === 0) {
-          throw new Error(`${envVar} cannot be empty`);
-        }
-        envWrites[envVar] = key;
-      }
-      return {
-        runtime: {
-          backend: "ai-sdk",
-          model,
-          timeoutMinutes: DEFAULT_TIMEOUT_MINUTES,
-          timeBudget: { ...DEFAULT_TIME_BUDGET },
-        },
-        envWrites,
       };
     },
   },
@@ -259,12 +219,17 @@ const CODEX_MODEL_PRESETS: SelectOption[] = [
   { value: "gpt-5.4", label: "gpt-5.4", description: "OpenAI" },
 ];
 
-function buildConfig(args: { goal: string; runtime: Config["runtime"]; setup?: Setup }) {
+function buildConfig(args: {
+  goal: string;
+  testCommand: string;
+  runtime: Config["runtime"];
+  setup?: Setup;
+}) {
   const cfg: Record<string, unknown> = {
     version: 1,
     goal: args.goal,
     testing: {
-      command: "npm test",
+      command: args.testCommand,
     },
     runtime: args.runtime,
     safety: {
@@ -516,33 +481,92 @@ export async function initCommand(
     }
   }
 
-  // 10. Legacy: write `.evolving/config.json` (interactive prompts) only if
-  // it's missing. Existing config is left untouched.
+  // 10. Write `.evolving/config.json` only if it's missing. The user picks a
+  // backend, types a rough goal, and an agent (driven through that backend)
+  // refines the goal and proposes a Gatekeeper test command from the
+  // worktree; the user confirms the command. Existing config is untouched.
   const detectedSetup = detection.setup;
   if (!existsSync(configPath)) {
     const prompts = opts.prompts ?? defaultPrompts();
-    let answers: { goal: string; runtime: Config["runtime"]; envWrites?: Record<string, string> };
+    const runInitAgent = opts.runInitAgent ?? defaultRunInitAgent;
+    let answers: {
+      goal: string;
+      testCommand: string;
+      runtime: Config["runtime"];
+    };
     try {
-      answers = await collectAnswers(prompts);
+      // Backend + raw goal — the one field the user fills out.
+      const rawGoal = (await prompts.goal()).trim();
+      if (rawGoal.length === 0) {
+        throw new Error("evolving goal cannot be empty");
+      }
+      const rawBackend = (await prompts.backend()).trim();
+      if (!isBackendName(rawBackend)) {
+        throw new Error(
+          `unsupported runtime backend '${rawBackend}' — supported: ${BACKEND_NAMES.join(", ")}`,
+        );
+      }
+      const backend = await BACKEND_INIT[rawBackend].promptRuntime(prompts);
+
+      // Agent refines the goal + proposes a test command from the worktree.
+      io.print("asking the agent to refine your goal and detect the test command...");
+      let agent = await runInitAgent({
+        rawGoal,
+        runtime: backend.runtime,
+        worktreeRoot,
+        setupCommand: detectedSetup?.command,
+      });
+      let goal = agent.goal;
+      let testCommand = agent.testCommand;
+
+      // Accept-or-refine loop: a blank line accepts; any text is fed back to
+      // the agent for another pass — the "scripted multi-turn" conversation.
+      // Bounded so a stream that never sends a blank line can't spin forever.
+      for (let round = 0; round < MAX_GOAL_REFINE_ROUNDS; round++) {
+        io.print(`proposed goal: ${goal}`);
+        const feedback = (
+          await prompts.text("Press enter to accept, or type adjustments to refine the goal: ")
+        ).trim();
+        if (feedback.length === 0) break;
+        agent = await runInitAgent({
+          rawGoal,
+          feedback,
+          previousGoal: goal,
+          runtime: backend.runtime,
+          worktreeRoot,
+          setupCommand: detectedSetup?.command,
+        });
+        goal = agent.goal;
+        testCommand = agent.testCommand;
+      }
+
+      // Confirm the Gatekeeper test command; the agent's suggestion is the
+      // default a blank line accepts.
+      const confirmed = (
+        await prompts.text(`Test command for Gatekeeper [${testCommand}]: `)
+      ).trim();
+      if (confirmed.length > 0) testCommand = confirmed;
+
+      answers = { goal, testCommand, runtime: backend.runtime };
     } catch (err) {
       const reason = errorMessage(err);
       io.print(`init aborted: ${reason}`);
       await runRollback(rollback);
+      // An agent-side failure reads distinctly from a bad-input failure so the
+      // CLI's exit message points at the right cause.
+      if (err instanceof InitAgentError) return { kind: "init-agent-failed", reason };
       return { kind: "input-error", reason };
     } finally {
       prompts.dispose?.();
     }
     const cfg = buildConfig({
       goal: answers.goal,
+      testCommand: answers.testCommand,
       runtime: answers.runtime,
       setup: detectedSetup ?? undefined,
     });
     await writeFile(configPath, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
     io.print(`wrote ${configPath}`);
-    if (answers.envWrites && Object.keys(answers.envWrites).length > 0) {
-      const written = await mergeEnvFile(opts.cwd, answers.envWrites);
-      io.print(`wrote ${written.join(", ")} to .env`);
-    }
   }
 
   // 11. Prompts scaffold + .gitignore + scaffold commit.
@@ -618,52 +642,6 @@ async function commitScaffold(cwd: string, promptsDir: string): Promise<boolean>
   return true;
 }
 
-async function collectAnswers(prompts: InitPrompts): Promise<{
-  goal: string;
-  runtime: Config["runtime"];
-  envWrites?: Record<string, string>;
-}> {
-  const rawGoal = await prompts.goal();
-  const goal = rawGoal.trim();
-  if (goal.length === 0) {
-    throw new Error("evolving goal cannot be empty");
-  }
-  const rawBackend = (await prompts.backend()).trim();
-  if (!isBackendName(rawBackend)) {
-    throw new Error(
-      `unsupported runtime backend '${rawBackend}' — supported: ${BACKEND_NAMES.join(", ")}`,
-    );
-  }
-  const result = await BACKEND_INIT[rawBackend].promptRuntime(prompts);
-  return { goal, runtime: result.runtime, envWrites: result.envWrites };
-}
-
-async function mergeEnvFile(cwd: string, entries: Record<string, string>): Promise<string[]> {
-  const path = join(cwd, ".env");
-  let existing = "";
-  try {
-    existing = await readFile(path, "utf8");
-  } catch (err) {
-    if (errnoCode(err) !== "ENOENT") throw err;
-  }
-  const written: string[] = [];
-  const overwriteRe = (name: string) => new RegExp(`^${name}=.*$`, "m");
-  let next = existing;
-  for (const [name, value] of Object.entries(entries)) {
-    const line = `${name}=${value}`;
-    if (overwriteRe(name).test(next)) {
-      next = next.replace(overwriteRe(name), () => line);
-    } else {
-      const sep = next.length === 0 || next.endsWith("\n") ? "" : "\n";
-      next = `${next}${sep}${line}\n`;
-    }
-    written.push(name);
-  }
-  if (!next.endsWith("\n")) next += "\n";
-  await writeFile(path, next, "utf8");
-  return written;
-}
-
 function isBackendName(value: string): value is BackendName {
   return (BACKEND_NAMES as readonly string[]).includes(value);
 }
@@ -716,13 +694,7 @@ export function defaultPrompts(
     backend: async () => {
       return await askSelect({
         question: "Runtime backend:",
-        // `ai-sdk` is intentionally hidden from the interactive picker. The
-        // adapter, schema variant, and BACKEND_INIT entry remain wired so
-        // power users can opt in by editing `.evolving/config.json` directly
-        // (`runtime.backend = "ai-sdk"` + `model = "<provider>/<model>"`),
-        // but the canonical init paths surface only the two backends we
-        // actively support: claude-code and codex.
-        options: BACKEND_NAMES.filter((name) => !HIDDEN_AT_INIT.includes(name)).map((name) => ({
+        options: BACKEND_NAMES.map((name) => ({
           value: name,
           label: BACKEND_INIT[name].label,
         })),

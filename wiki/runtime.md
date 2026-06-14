@@ -2,7 +2,7 @@
 
 The runtime is the component that drives each agent session — pipeline phases (Scout, Worker, Gatekeeper, Retrospector) and off-pipeline roles (PR Writer, Retrospector). Given a system prompt, an input, a role, and a working directory, it runs the agent to completion and returns the final structured output.
 
-It is a pluggable boundary. Three backends ship: `claude-code` (drives a Claude Code subprocess), `ai-sdk` (in-process Vercel AI SDK call against any provider, defaulting to AI Gateway), and `codex` (drives the OpenAI Codex CLI as a subprocess). Users pick via `runtime.backend` in `.evolving/config.json`. The interface admits more backends without orchestrator changes — see [runtime-backend-survey.md](./runtime-backend-survey.md) for evaluations of candidate backends not yet implemented.
+It is a pluggable boundary. Two backends ship: `claude-code` (drives a Claude Code subprocess) and `codex` (drives the OpenAI Codex CLI as a subprocess). Users pick via `runtime.backend` in `.evolving/config.json`. The interface admits more backends without orchestrator changes — see [runtime-backend-survey.md](./runtime-backend-survey.md) for evaluations of candidate backends not yet implemented.
 
 ## Interface
 
@@ -102,56 +102,6 @@ Sandbox-violation entries in the cycle log come from two channels under the `Vio
 
 - **`sandbox.failIfUnavailable: true` on every emitted settings payload.** Per [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md), the documented Claude Code default is `false` — a missing sandbox dependency would silently fall back to *unsandboxed* agent bash. `buildClaudeSettings` is the single emitter of this flag and must keep it set explicitly for every role.
 - **Stream-json schema drift.** `parseClaudeStreamLine` reads `system-init`, `system-violation`, `assistant-text`, and `result` shapes from Claude Code's stdout. The parser tolerates unknown shapes by returning `null`, but the four it *does* read (notably `result.usage` with its four token fields and `system-violation`'s `tool` / `message`) are load-bearing. When upgrading the Claude Code CLI, audit those shapes — a silent rename to `usage.input` or a restructured `system-violation` would zero out token accounting or drop violations from the cycle log without crashing.
-
-## Backend: `ai-sdk`
-
-### In-process call to Vercel AI SDK
-
-Each phase calls `generateText({ model, system, prompt, tools, stopWhen, abortSignal })` from `ai@6` directly in-process. No subprocess, no IPC, no MCP server. The `tools` parameter is an empty `ToolSet` — the ai-sdk adapter ships without a tool palette per [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md), and the "drop ai-sdk entirely vs. resurface as the canonical BYOK path" decision is deferred. The adapter is hidden from the `evolving init` interactive picker via `HIDDEN_AT_INIT`; power users who opt in via `.evolving/config.json` get a Claude-Code-shaped session with no tool calls.
-
-### Configuration shape
-
-```jsonc
-"runtime": {
-  "backend": "ai-sdk",
-  "model": "deepseek/deepseek-v4",          // <provider>/<model>; provider must be wired
-  "maxSteps": 50,                            // optional; default 50
-  "timeoutMinutes": 15,
-  "timeBudget": { "scout": 5, "worker": 9, "gatekeeper": 3 }
-}
-```
-
-### Provider routing
-
-Models are passed as strings (`"<provider>/<model>"`). The runtime resolves the `<provider>` prefix against a small registry in `src/agent-runtime/adapters/ai-sdk.ts` (`MODEL_PROVIDERS`) that maps each prefix to a provider-native package (e.g. `@ai-sdk/deepseek`) and the env var that package reads its API key from (e.g. `DEEPSEEK_API_KEY`). Adding a new provider is a three-step change: install the `@ai-sdk/<provider>` package, add a `MODEL_PROVIDERS` entry, and (optionally) add a preset to the init flow's curated model list. An unknown prefix throws `UnknownProviderError` at runtime construction, before any cycle starts.
-
-### Inner loop step cap
-
-`maxSteps` (default 50) caps the number of model→tool→model turns inside a single phase. AI SDK's own default is `stepCountIs(1)` — i.e. no tool loop — so any tool-using runtime must override. The orchestrator's `runtime.timeoutMinutes` outer bound and the per-phase `runtime.timeBudget.<phase>` are still in force above this.
-
-### Tool injection
-
-The adapter passes an empty `ToolSet` to `generateText`. Pending a deferred follow-up ADR (drop ai-sdk entirely vs. resurface as the canonical BYOK path), the backend runs without tool calls. Sessions return whatever text the model produces from prompt + system content alone.
-
-### Status mapping
-
-- `finishReason === "stop"` → `status: "ok"`, `output: result.text`.
-- Any other `finishReason` (`tool-calls` from step-cap exhaustion, `length` from truncated output, `error`, etc.) → `status: "error"` with `output: "agent ended with finishReason=<reason>: <text>"`. The diagnostic shape parallels the `claude-code` backend's `errorOutputOf` so crash-learnings consumes a uniform format.
-- `abortSignal` aborted by the timeout timer → `status: "timeout"`.
-- `abortSignal` aborted by the caller-supplied `AgentRunOptions.signal` → `status: "aborted"` (distinguished from timeout at the adapter level; the race-guarded `AbortController` merges both signals).
-- `generateText` itself throwing (auth, network) → `status: "error"` with the error message as output.
-
-Stall detection is **not** implemented for this backend. AI SDK's `generateText` is a single Promise resolution with no intermediate event channel; mid-call inactivity is not observable without switching to `streamText`. A hung provider request thus surfaces as a wall-clock `timeout` rather than a `stalled` signal. If stall granularity becomes important here, the path is `generateText` → `streamText` plus a chunk-arrival timestamp — same shape as the `claude-code` backend tracks today.
-
-### Token accounting
-
-Token totals come from `result.totalUsage.inputTokens + outputTokens`. AI SDK's `LanguageModelUsage` exposes the cache breakdown via `inputTokenDetails` (`noCacheTokens` / `cacheReadTokens` / `cacheWriteTokens`); the top-level `inputTokens` is the total input including those cached portions, so a single sum covers everything that hit the wire. Each field can be `undefined` if the provider didn't report it; the runtime defaults to 0 to keep `safety.maxTokensPerCycle` arithmetic well-defined.
-
-### Maintenance invariants
-
-- **AI SDK has no built-in tools to disable.** Unlike Claude Code, there is no `tools: []` lever — tools are *only* what the runtime passes in. The current `ToolSet` is empty per [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md); a future ADR decides whether to keep the backend at all.
-- **The `ai` package is pinned in `package.json`.** When upgrading, audit `LanguageModelUsage` (token field shape), `GenerateTextResult.finishReason` enum members, and the `tool({ inputSchema, execute })` shape — all three are read directly by the runtime.
-- **`stopWhen` must be set.** The AI SDK default is `stepCountIs(1)`, which means no tool loop. The runtime sets `stepCountIs(maxSteps)` explicitly; do not drop this in any refactor.
 
 ## Backend: `codex`
 

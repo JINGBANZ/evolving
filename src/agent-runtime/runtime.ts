@@ -1,11 +1,9 @@
 /**
  * Agent runtime — the pluggable boundary that drives each pipeline phase
- * (Scout, Worker, Gatekeeper, Retrospector) as an agent session. Three
+ * (Scout, Worker, Gatekeeper, Retrospector) as an agent session. Two
  * adapter modules ship under `./adapters/`: `claude-code` (spawns the
  * `claude` CLI per phase, driving it via stream-json on stdin/stdout
- * with per-role inline `--settings` JSON), `ai-sdk` (in-process call to
- * AI SDK v6's `generateText` with an empty `ToolSet`; hidden from
- * `evolving init`'s interactive picker), and `codex` (spawns
+ * with per-role inline `--settings` JSON) and `codex` (spawns
  * `codex exec --json` per phase with per-role `--sandbox` flags).
  *
  * This module is the public surface: it re-exports each adapter's
@@ -17,31 +15,21 @@
  * **Per-role scope is the adapter's responsibility, not the orchestrator's.**
  * `claude-code` emits per-role inline `--settings` JSON gating reads, writes,
  * shell, and network at the kernel + permission layers; `codex` flips
- * `--sandbox=read-only|workspace-write` per role; `ai-sdk` runs without
- * tool calls. The orchestrator passes the role through `AgentRunOptions`
- * and lets each adapter map it to its host's confinement primitives. Per
+ * `--sandbox=read-only|workspace-write` per role. The orchestrator passes
+ * the role through `AgentRunOptions` and lets each adapter map it to its
+ * host's confinement primitives. Per
  * [ADR 019](../../wiki/decisions/019-claude-code-sandbox-supersedes-runcommand.md).
  *
- * **Streaming.** `claude-code` and `codex` parse JSONL event streams from
- * the subprocess line-by-line — claude-code also tracks event arrival
- * timestamps for stall detection. `ai-sdk` is a single `generateText`
- * Promise resolution with no intermediate event channel.
+ * **Streaming.** Both adapters parse JSONL event streams from the
+ * subprocess line-by-line — claude-code also tracks event arrival
+ * timestamps for stall detection.
  */
 
 import type { Config } from "../schema/config.js";
-import { createAiSdkRuntime } from "./adapters/ai-sdk.js";
 import { createClaudeCodeRuntime, type SpawnFn } from "./adapters/claude-code.js";
 import { createCodexRuntime } from "./adapters/codex.js";
 import type { AgentRuntime } from "./types.js";
 
-export {
-  type AiSdkRuntimeOptions,
-  createAiSdkRuntime,
-  type GenerateTextFn,
-  providerEnvVarFor,
-  resolveModel,
-  UnknownProviderError,
-} from "./adapters/ai-sdk.js";
 export {
   type ClaudeCodeRuntimeOptions,
   createClaudeCodeRuntime,
@@ -77,19 +65,26 @@ export interface RuntimeFromConfigOverrides {
  * Construct the right `AgentRuntime` for the configured backend. Called once
  * per `evolving run` invocation; the returned runtime is reused across every
  * cycle's three phases.
- *
- * Note: for `backend: "ai-sdk"`, construction resolves the model id to a
- * provider package (failing fast on an unknown prefix) but does not validate
- * the provider's API key (e.g. `DEEPSEEK_API_KEY`). A missing key surfaces
- * as a `cycle 1: discard` with the auth error in the log — caught by the
- * adapter's try/catch around `generateText`.
  */
 export function runtimeFromConfig(
   config: Config,
   overrides: RuntimeFromConfigOverrides = {},
 ): AgentRuntime {
-  const r = config.runtime;
-  // Exhaustiveness check — if a third backend lands in the config schema
+  return runtimeForBackend(config.runtime, overrides);
+}
+
+/**
+ * Construct an `AgentRuntime` from a bare `runtime` block, without a
+ * surrounding {@link Config}. {@link runtimeFromConfig} delegates here for
+ * the cycle loop; `evolving init`'s onboarding agent calls it directly,
+ * since at init time the config does not exist yet (it is what init is
+ * building). Single source of truth for backend → adapter dispatch.
+ */
+export function runtimeForBackend(
+  r: Config["runtime"],
+  overrides: RuntimeFromConfigOverrides = {},
+): AgentRuntime {
+  // Exhaustiveness check — if a new backend lands in the config schema
   // and nobody updates this switch, TS fails compile here via the
   // `const _exhaustive: never` pattern used elsewhere in `src/cli.ts`. The
   // tests cover every reachable arm + a synthetic "totally-not-a-backend"
@@ -103,8 +98,6 @@ export function runtimeFromConfig(
         allowedDomains: r.allowedDomains ?? ["api.anthropic.com"],
         spawnFn: overrides.claudeCodeSpawn,
       });
-    case "ai-sdk":
-      return createAiSdkRuntime({ model: r.model, maxSteps: r.maxSteps });
     case "codex":
       return createCodexRuntime({ model: r.model });
     default: {

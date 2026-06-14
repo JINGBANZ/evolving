@@ -597,7 +597,7 @@ describe("runAgent — skills dir role gating", () => {
   });
 
   test("configuring skills does NOT widen the system prompt (no prompt pollution)", async () => {
-    // The load-bearing invariant of ADR 033: skills reach the adapter via
+    // The load-bearing invariant of ADR 035: skills reach the adapter via
     // `skillsDir`, never via the assembled system prompt. Same role + input
     // with vs without a skills root must produce a byte-identical prompt.
     const ok = { output: validScoutTaskJson, tokensUsed: 0, durationMs: 0, status: "ok" } as const;

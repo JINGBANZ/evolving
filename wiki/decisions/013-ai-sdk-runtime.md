@@ -1,8 +1,8 @@
 # 013. The `ai-sdk` runtime backend uses Vercel AI SDK in-process, not a subagent CLI
 
-**Status:** superseded by [018](./018-adapters-bring-their-own-tools.md)
+**Status:** superseded by [018](./018-adapters-bring-their-own-tools.md); backend removed by [034](./034-remove-ai-sdk-backend.md)
 
-> See [runtime.md §Backend: `ai-sdk`](../runtime.md#backend-ai-sdk) for what the backend does and how it works. This ADR records why AI SDK was chosen over the alternatives.
+> The `ai-sdk` backend has since been removed entirely — see [ADR 034](./034-remove-ai-sdk-backend.md). This ADR is retained for the historical rationale: why AI SDK was chosen over the alternatives at the time.
 
 ## Context
 
@@ -17,7 +17,7 @@ The full evaluation of standalone-agent candidates is in [runtime-backend-survey
 
 ## Decision
 
-The new backend uses Vercel AI SDK v6 in-process — one `generateText` call per phase, multi-provider via the standard `provider/model` string id. The runtime resolves each prefix against a small registry that maps it to a provider-native `@ai-sdk/<provider>` package (e.g. `@ai-sdk/deepseek`); each package reads its own API key from the environment (`DEEPSEEK_API_KEY`, etc.). `evolving init` captures the key at setup time and writes it to a gitignored `.env`. The implementation shape is in [runtime.md §Backend: `ai-sdk`](../runtime.md#backend-ai-sdk).
+The new backend uses Vercel AI SDK v6 in-process — one `generateText` call per phase, multi-provider via the standard `provider/model` string id. The runtime resolves each prefix against a small registry that maps it to a provider-native `@ai-sdk/<provider>` package (e.g. `@ai-sdk/deepseek`); each package reads its own API key from the environment (`DEEPSEEK_API_KEY`, etc.). `evolving init` captures the key at setup time and writes it to a gitignored `.env`. (The implementation has since been removed — see [ADR 034](./034-remove-ai-sdk-backend.md).)
 
 Evolving's existing `Tool<T>[]` palette adapts to AI SDK's `ToolSet` rather than being replaced — preserving the Tool Layer Contract from [specification.md §3](../specification.md#3-tool-permissions-per-agent) (Zod input schemas, the per-tool hard backstop, `isError` propagation).
 
@@ -38,7 +38,7 @@ Evolving's existing `Tool<T>[]` palette adapts to AI SDK's `ToolSet` rather than
 
 **Harder:**
 - A second SDK to track. Major releases break the surface (e.g. v4 → v5 renamed `parameters` → `inputSchema` and `maxSteps` → `stopWhen`); adopting v7 will need a similar audit. Pin the version in `package.json` and budget for a periodic upgrade.
-- AI SDK's defaults bite: `stopWhen` defaults to `stepCountIs(1)` (no tool loop) and `tools` is heavily overloaded so test seams need explicit shape wrangling. The runtime sets `stepCountIs(maxSteps)` explicitly and the maintenance invariant in [runtime.md §Backend: `ai-sdk`](../runtime.md#backend-ai-sdk) calls this out.
+- AI SDK's defaults bite: `stopWhen` defaults to `stepCountIs(1)` (no tool loop) and `tools` is heavily overloaded so test seams need explicit shape wrangling. The runtime set `stepCountIs(maxSteps)` explicitly to work around this (the backend has since been removed — see [ADR 034](./034-remove-ai-sdk-backend.md)).
 - `result.finishReason` carries more states than `claude-code`'s `subtype` does. The runtime maps any non-`stop` reason (`tool-calls`, `length`, `error`, …) to `status: "error"` with a diagnostic, which is correct for Evolving's "schema-parse, retry once, crash on second failure" pattern but discards a nuance: a `tool-calls` finish is the runtime's own step cap firing, not a model fault. A future improvement could distinguish them.
 
 **What would invalidate this:**

@@ -299,6 +299,27 @@ When done, emit a one-line plain-text summary of what you resolved (e.g. \`Merge
 If you cannot resolve a conflict (the two sides are genuinely incompatible and a merged version doesn't exist), leave the conflict markers in place and explain in your summary which file you couldn't merge. The orchestrator will detect the residual markers, abort the rebase, and surface your explanation.
 `;
 
+/**
+ * System prompt for the off-pipeline init agent (spec §11) that `evolving init`
+ * drives to refine the user's rough goal and propose a Gatekeeper test command.
+ * Like {@link OUTPUT_JSON_ONLY_INSTRUCTION}, it lives here with the role prompts
+ * but is **not** one of them: it is orchestration glue, not human-evolvable
+ * per-run DNA, so it is deliberately absent from {@link PROMPT_FILES} and never
+ * scaffolded to `.evolving/prompts/`. The init agent also runs *before* the
+ * scaffold step, so a disk copy would not be read anyway. The output-schema
+ * block and the JSON-only directive are appended by the caller
+ * (`src/cli/init-agent.ts`), mirroring how the orchestrator assembles the
+ * shared preamble around each role prompt.
+ */
+export const INIT_AGENT_PROMPT_DEFAULT = `# Init onboarding agent
+
+You are helping a user set up "evolving" — a tool that autonomously iterates on this codebase toward a goal in a Scout → Worker → Gatekeeper loop. Your job this turn is to produce two things from the user's rough input:
+
+1. **goal** — a crisp, well-scoped rewrite of what the user wants evolving to work toward. Keep their intent; make it concrete, outcome-oriented, and one to three sentences. Don't invent scope they didn't ask for.
+2. **testCommand** — the single shell command the Gatekeeper should run to gate each cycle. Inspect this repository to choose well: read \`package.json\` scripts, a \`Makefile\`, \`pyproject.toml\`/\`pytest.ini\`, \`Cargo.toml\`, \`go.mod\`, lockfiles, and CI config. Prefer the project's own conventional test entrypoint (e.g. \`bun test\`, \`npm test\`, \`pytest\`, \`cargo test\`, \`go test ./...\`). If nothing is detectable, fall back to the most likely command for the ecosystem.
+
+You have read-only tools (Read, Glob, Grep). Use them to ground the test command in what the repo actually has. You cannot edit files; do not try.`;
+
 export const PROMPT_FILES = {
   "scout.md": SCOUT_PROMPT_DEFAULT,
   "worker.md": WORKER_PROMPT_DEFAULT,

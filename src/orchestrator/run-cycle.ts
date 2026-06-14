@@ -103,7 +103,7 @@ export interface CycleDeps {
    * Absolute path to the shared per-phase skills root (`.evolving/skills/`).
    * Forwarded to {@link RunAgentBase.skillsBaseDir}; `runAgent` derives the
    * per-phase subdir and the adapter maps it to its native skill discovery.
-   * Optional so tests that don't exercise skills can omit it. See ADR 033.
+   * Optional so tests that don't exercise skills can omit it. See ADR 035.
    */
   skillsDir?: string;
   /**

@@ -121,6 +121,20 @@ interface PrWriterOutput {
 
 The PR Writer does not write any files or push anything. The orchestrator forwards the structured output to `gh pr create`. See [§15](#15-evolving-pr-flow) for the full invocation flow, including the rebase + conflict-resolution step that runs before the PR Writer and reuses the Worker sandbox via a separate one-shot conflict-resolver agent ([ADR 025](./decisions/025-rebase-and-conflict-resolution-in-pr.md)).
 
+### Init Agent (off-pipeline)
+
+The Init Agent runs only during `evolving init`, after the user picks a backend and types a rough goal. Driven through the chosen backend and confined read-only to the freshly provisioned worktree, it rewrites the rough goal into a crisp, well-scoped statement and inspects the repository to propose the single test command the Gatekeeper should run each cycle.
+
+```typescript
+// Init Agent — off-pipeline, runs only at `evolving init`
+interface InitAgentOutput {
+  goal: string         // crisp, well-scoped rewrite of the user's rough goal
+  testCommand: string  // the single command the Gatekeeper runs each cycle, inferred from the repo
+}
+```
+
+The Init Agent does not write any files. The CLI validates the handoff and writes `.evolving/config.json` itself (the `goal` plus `testing.command`); the user confirms or overrides the proposed command first. See [§11](#11-init-phase-details) for the full init flow and [ADR 033](./decisions/033-agent-driven-init.md) for why init is agent-driven with a CLI-owned config write.
+
 ---
 
 ## 2. Agent Runtime Interface
@@ -171,10 +185,9 @@ interface AgentResult {
 
 ### Backends
 
-Three backends ship; the user picks via `runtime.backend` in `.evolving/config.json`:
+Two backends ship; the user picks via `runtime.backend` in `.evolving/config.json`:
 
 - **`claude-code`** — shells out to the `claude` CLI as a fresh subprocess per phase. Uses the existing Claude subscription; no API key required.
-- **`ai-sdk`** — bring-your-own-API-key. Calls AI SDK v6's `generateText` in-process against a provider-native package (e.g. `@ai-sdk/deepseek`). Takes `model: "<provider>/<model>"` (e.g. `"deepseek/deepseek-v4"`); the runtime resolves the prefix to a wired provider and reads the provider's own key from the environment (`DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, etc.). `evolving init` captures the key at setup time and writes it to `<repo>/.env` (gitignored).
 - **`codex`** — drives the OpenAI Codex CLI as a fresh subprocess per phase via `codex exec --json`. Codex brings its own tool palette (shell + edit) and OS-level sandbox (Seatbelt on macOS, Landlock on Linux); the adapter sets `--sandbox=read-only` for Scout/Gatekeeper/Retrospector and `--sandbox=workspace-write` for Worker. The adapter assumes the user has already configured codex (e.g. via `codex login`); evolving does not capture or persist credentials. Per [ADR 018](./decisions/018-adapters-bring-their-own-tools.md).
 
 ### Orchestrator-side wrapper (`runAgent`)
@@ -240,7 +253,6 @@ The shape of the configuration is adapter-specific. The same role-to-permissions
 
 - **`claude-code`** — Bash runs in Claude Code's OS sandbox (Seatbelt on macOS, [bubblewrap](https://github.com/containers/bubblewrap) on Linux) at the kernel level; `Read`, `Edit`, `Write`, `Glob`, and `Grep` are gated by Claude Code's permission rules in-process. Both surfaces consume the same `sandbox.filesystem.{allow,deny}{Read,Write}` + `sandbox.network.allowedDomains` + `permissions.{allow,deny}` settings the adapter emits per role. See the [Claude Code sandboxing docs](https://code.claude.com/docs/en/sandboxing) for the host-side mechanism and [runtime.md](./runtime.md#backend-claude-code) for the role-to-settings mapping.
 - **`codex`** — All tools run inside the Codex host's OS sandbox: Seatbelt on macOS, Landlock on Linux. The adapter sets `--sandbox=read-only` for Scout, Gatekeeper, and Retrospector and `--sandbox=workspace-write` for Worker — a single kernel-level confinement covers shell and file edits uniformly. See [runtime.md](./runtime.md#backend-codex).
-- **`ai-sdk`** — No host sandbox is available. The adapter ships an empty `ToolSet`; it remains wired for power users who edit `.evolving/config.json` by hand but is hidden from `evolving init`'s interactive picker per the deferred-decision pattern in [ADR 019](./decisions/019-claude-code-sandbox-supersedes-runcommand.md).
 
 ---
 
@@ -727,8 +739,7 @@ Only one evolving process can run **per run** at a time. Different runs can run 
   },
   // Pick one of:
   //   { "backend": "claude-code", ... }                 — Claude Code subprocess
-  //   { "backend": "ai-sdk", "model": "<provider>/<model>", "maxSteps"?: <int>, ... }
-  //                                                    — in-process AI SDK call (AI Gateway)
+  //   { "backend": "codex", "model"?: "<model>", ... }  — OpenAI Codex CLI subprocess
   "runtime": {
     "backend": "claude-code",
     "timeoutMinutes": 15,
@@ -837,7 +848,7 @@ The CLI dispatcher verifies `cwd` is inside a git work tree before invoking any 
 6. **Setup auto-detection.** Inspect the worktree root: a `package.json#packageManager` value (e.g. `"bun@1.x"`) wins over any lockfile present; otherwise the first matching lockfile / marker file selects the ecosystem (`bun.lock` → bun, `pnpm-lock.yaml` → pnpm, `package-lock.json` → npm, `Pipfile.lock` → pipenv, `poetry.lock` → poetry, `Gemfile.lock` → bundler, etc.). Multiple unrelated ecosystems (e.g. bun + poetry) fail-closed and ask the user to set `setup` manually.
 7. **Setup spawn.** Run the detected install command (e.g. `bun install --frozen-lockfile --ignore-scripts`, `npm ci --ignore-scripts`, `pipenv install`) through the per-cycle sandbox. JS install commands carry `--ignore-scripts` by default — `prepare` / `postinstall` hooks (husky and friends) write to `.git/config`, which the sandbox correctly denies; users with native modules to compile override `setup.command` in their config. Non-zero exit aborts and rolls back the worktree.
 8. **Last-install stamp.** Write `<runDir>/last-install` with the SHA-256 of the marker file (e.g. `bun.lock`) so the cycle's setup-staleness check can detect future drift.
-9. **Config + prompts scaffold.** When `.evolving/config.json` is missing, prompt the user for the **evolving goal**, a **runtime backend** (Claude Code subprocess or bring-your-own API key), and — for the API-key backend — a **model** from a curated preset list plus the matching provider's API key (e.g. `DEEPSEEK_API_KEY`) unless it is already in `process.env`. The key is persisted to `<userRepoRoot>/.env`. The detected `setup` block is written into the config alongside the runtime block and the safety / retrospect / metrics defaults. Empty/whitespace goal, unknown backend values, and an empty API key are rejected at prompt time. `.evolving/prompts/` is scaffolded with default agent system prompts (existing files are kept — humans evolve them).
+9. **Config + prompts scaffold (agent-driven).** When `.evolving/config.json` is missing, the user picks a **runtime backend** (Claude Code subprocess or OpenAI Codex CLI) and types a rough **evolving goal** — the one field they fill out. An **init agent**, driven through the chosen backend and confined read-only to the worktree, then rewrites that rough goal into a crisp, well-scoped statement and inspects the repository to propose the single **test command** the Gatekeeper should run each cycle. The user confirms or overrides that command (a blank line accepts the suggestion) and may feed the agent adjustments to refine the goal. The agent returns a structured `{ goal, testCommand }` handoff; the CLI validates it and writes both into the config — the agent never writes the config file itself, so the schema and the rest of the scaffold stay deterministic. The codex backend additionally collects a **model** id from a curated preset at backend selection; claude-code needs no model. The detected `setup` block is written alongside the runtime block and the safety / retrospect / metrics defaults. An empty/whitespace goal or unknown backend is rejected before any disk write; an init-agent failure (a runtime error, or output that fails the schema twice) aborts and rolls back. `.evolving/prompts/` is scaffolded with default agent system prompts (existing files are kept — humans evolve them).
 10. **Gitignore.** Ensure `.env`, `evolving.log.jsonl`, `.evolving/lock`, `.evolving/runs/`, `.evolving/worktrees/`, and `.evolving/retrospectives/` are in `.gitignore`.
 11. **Release lock.** Commit the scaffold on `evolving/<runId>`, release the lock, and print the `runId` and worktree path.
 
@@ -875,7 +886,7 @@ project/
 
 `.evolving/prompts/`, `.evolving/skills/`, and `.evolving/retrospectives/` are shared across runs; everything keyed by `runId` is owned by one run for its lifetime.
 
-**Skills.** `.evolving/skills/<phase>/<name>/SKILL.md` directories attach domain knowledge to a phase by location alone — created on demand, loaded through each backend's native mechanism, never injected into the system prompt. See [skills.md](./skills.md) for the full model and [ADR 033](./decisions/033-skills-per-phase-convention.md) for the rationale.
+**Skills.** `.evolving/skills/<phase>/<name>/SKILL.md` directories attach domain knowledge to a phase by location alone — created on demand, loaded through each backend's native mechanism, never injected into the system prompt. See [skills.md](./skills.md) for the full model and [ADR 035](./decisions/035-skills-per-phase-convention.md) for the rationale.
 
 ---
 

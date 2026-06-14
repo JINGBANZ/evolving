@@ -51,7 +51,7 @@ export interface RunPaths {
    * Shared per-phase skills root: `.evolving/skills/<phase>/`. Tracked.
    * Run-independent. A skill dropped under `scout/`, `worker/`, or
    * `gatekeeper/` is attached to that phase by location alone — there is no
-   * config block (see ADR 033). Lives at the `.evolving/` root (not inside a
+   * config block (see ADR 035). Lives at the `.evolving/` root (not inside a
    * worktree), so adapters reference it by absolute path.
    */
   skillsDir: string;

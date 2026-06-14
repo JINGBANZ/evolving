@@ -10,6 +10,7 @@ import {
   initCommand,
   type RunSetupFn,
 } from "../../../src/cli/init.js";
+import { InitAgentError, type RunInitAgentFn } from "../../../src/cli/init-agent.js";
 import { assertInsideTmpdir, sanitizedGitEnv } from "../../helpers/temp-git-repo.js";
 
 function runSync(cwd: string, cmd: string, args: string[]): void {
@@ -57,10 +58,9 @@ function fixedPrompts(
   return {
     goal: () => Promise.resolve(answers.goal ?? "Test goal."),
     backend: () => Promise.resolve(answers.backend ?? "claude-code"),
-    text: (q) =>
-      answers.text
-        ? Promise.resolve(answers.text(q))
-        : Promise.reject(new Error(`fixedPrompts.text was called (${q}) but no handler provided`)),
+    // Default to a blank line, which accepts whatever default a `text` prompt
+    // offers (the goal-refine prompt and the Gatekeeper test-command confirm).
+    text: (q) => Promise.resolve(answers.text ? answers.text(q) : ""),
     select: (args) =>
       answers.select
         ? Promise.resolve(answers.select(args))
@@ -84,13 +84,28 @@ function fixedRunIds(ids: string[]): () => string {
 const noopRunSetup: RunSetupFn = async () => ({ exitCode: 0, stderr: "" });
 
 /**
+ * Default init-agent seam: echo the raw goal back and propose a deterministic
+ * test command, so tests don't spawn a real backend. Tests that assert the
+ * agent's transform inject their own stub.
+ */
+const echoRunInitAgent: RunInitAgentFn = async (args) => ({
+  goal: args.rawGoal,
+  testCommand: "bun test",
+});
+
+/**
  * Default seams threaded into every test that wants to bypass the real
  * platform sandbox dependencies. Keeps each `initCommand` call short.
  */
 function defaultSeams(extra: Partial<Parameters<typeof initCommand>[0]> = {}) {
   return {
-    preflightDeps: { platform: "linux" as NodeJS.Platform, hasCommand: () => true },
+    preflightDeps: {
+      platform: "linux" as NodeJS.Platform,
+      hasCommand: () => true,
+      verifySandboxSpawn: async () => true,
+    },
     runSetup: noopRunSetup,
+    runInitAgent: echoRunInitAgent,
     ...extra,
   };
 }
@@ -267,7 +282,12 @@ describe("initCommand", () => {
         {
           cwd,
           prompts: fixedPrompts(),
-          preflightDeps: { platform: "linux", hasCommand: () => true },
+          preflightDeps: {
+            platform: "linux",
+            hasCommand: () => true,
+            verifySandboxSpawn: async () => true,
+          },
+          runInitAgent: echoRunInitAgent,
           runSetup: async (args) => {
             calls.push(args.command);
             // The sandbox-private $HOME/$TMPDIR are pre-created at init
@@ -308,7 +328,11 @@ describe("initCommand", () => {
         {
           cwd,
           prompts: fixedPrompts(),
-          preflightDeps: { platform: "linux", hasCommand: () => true },
+          preflightDeps: {
+            platform: "linux",
+            hasCommand: () => true,
+            verifySandboxSpawn: async () => true,
+          },
           runSetup: async () => {
             throw new Error("simulated sandbox failure");
           },
@@ -436,7 +460,11 @@ describe("initCommand", () => {
         {
           cwd,
           prompts: fixedPrompts(),
-          preflightDeps: { platform: "linux", hasCommand: () => true },
+          preflightDeps: {
+            platform: "linux",
+            hasCommand: () => true,
+            verifySandboxSpawn: async () => true,
+          },
           runSetup: async () => ({ exitCode: 1, stderr: "fake install failed" }),
           randomRunId: fixedRunIds(["fail0000"]),
         },
@@ -631,6 +659,115 @@ describe("initCommand", () => {
       });
     });
 
+    test("writes the agent's refined goal and proposed test command", async () => {
+      await withRepo(async (cwd) => {
+        const { io } = captureIO();
+        const runInitAgent: RunInitAgentFn = async () => ({
+          goal: "Refined: improve parser resilience.",
+          testCommand: "make check",
+        });
+        const r = await initCommand(
+          {
+            cwd,
+            prompts: fixedPrompts({ goal: "fix parser" }),
+            ...defaultSeams({ runInitAgent }),
+            randomRunId: fixedRunIds(["refined0"]),
+          },
+          io,
+        );
+        expect(r.kind).toBe("ok");
+        const cfg = JSON.parse(readFileSync(join(cwd, ".evolving/config.json"), "utf8"));
+        expect(cfg.goal).toBe("Refined: improve parser resilience.");
+        expect(cfg.testing.command).toBe("make check");
+      });
+    });
+
+    test("a user-typed test command overrides the agent's suggestion", async () => {
+      await withRepo(async (cwd) => {
+        const { io } = captureIO();
+        const prompts = fixedPrompts({
+          text: (q) => (q.includes("Test command") ? "pnpm test" : ""),
+        });
+        const r = await initCommand(
+          {
+            cwd,
+            prompts,
+            ...defaultSeams(),
+            randomRunId: fixedRunIds(["override"]),
+          },
+          io,
+        );
+        expect(r.kind).toBe("ok");
+        const cfg = JSON.parse(readFileSync(join(cwd, ".evolving/config.json"), "utf8"));
+        expect(cfg.testing.command).toBe("pnpm test");
+      });
+    });
+
+    test("the goal-refine loop feeds the user's feedback back to the agent", async () => {
+      await withRepo(async (cwd) => {
+        const { io } = captureIO();
+        const calls: Array<{ feedback?: string; previousGoal?: string }> = [];
+        const runInitAgent: RunInitAgentFn = async (args) => {
+          calls.push({ feedback: args.feedback, previousGoal: args.previousGoal });
+          return {
+            goal: args.feedback ? "Sharper goal." : "First goal.",
+            testCommand: "bun test",
+          };
+        };
+        let refineAsks = 0;
+        const prompts = fixedPrompts({
+          text: (q) => {
+            if (q.includes("refine")) {
+              refineAsks++;
+              return refineAsks === 1 ? "make it sharper" : "";
+            }
+            return ""; // accept the test command
+          },
+        });
+        const r = await initCommand(
+          {
+            cwd,
+            prompts,
+            ...defaultSeams({ runInitAgent }),
+            randomRunId: fixedRunIds(["refine00"]),
+          },
+          io,
+        );
+        expect(r.kind).toBe("ok");
+        // First call has no feedback; the refine round passes the user's text
+        // and the prior proposal back to the agent.
+        expect(calls).toHaveLength(2);
+        expect(calls[1].feedback).toBe("make it sharper");
+        expect(calls[1].previousGoal).toBe("First goal.");
+        const cfg = JSON.parse(readFileSync(join(cwd, ".evolving/config.json"), "utf8"));
+        expect(cfg.goal).toBe("Sharper goal.");
+      });
+    });
+
+    test("an init-agent failure surfaces init-agent-failed and rolls back", async () => {
+      await withRepo(async (cwd) => {
+        const { io } = captureIO();
+        const runInitAgent: RunInitAgentFn = async () => {
+          throw new InitAgentError("agent run timeout: (no output)");
+        };
+        const r = await initCommand(
+          {
+            cwd,
+            prompts: fixedPrompts(),
+            ...defaultSeams({ runInitAgent }),
+            randomRunId: fixedRunIds(["agtfail0"]),
+          },
+          io,
+        );
+        expect(r.kind).toBe("init-agent-failed");
+        if (r.kind === "init-agent-failed") expect(r.reason).toContain("timeout");
+        // No config written; rollback walked back the run dir + worktree.
+        expect(existsSync(join(cwd, ".evolving/config.json"))).toBe(false);
+        expect(existsSync(join(cwd, ".evolving/runs/agtfail0"))).toBe(false);
+        expect(existsSync(join(cwd, ".evolving/worktrees/agtfail0"))).toBe(false);
+      });
+    });
+
     test("the generated config has no boundaries field", async () => {
       await withRepo(async (cwd) => {
         const { io } = captureIO();
@@ -695,108 +832,6 @@ describe("initCommand", () => {
       });
     });
 
-    test("scaffolds an ai-sdk config with a preset model and persists the API key to .env", async () => {
-      await withRepo(async (cwd) => {
-        const prevKey = process.env.DEEPSEEK_API_KEY;
-        delete process.env.DEEPSEEK_API_KEY;
-        try {
-          const { io, lines } = captureIO();
-          const textCalls: string[] = [];
-          const prompts = fixedPrompts({
-            backend: "ai-sdk",
-            select: () => "deepseek/deepseek-v4",
-            text: (q) => {
-              textCalls.push(q);
-              return "sk-test-deepseek-key";
-            },
-          });
-          const r = await initCommand(
-            {
-              cwd,
-              prompts,
-              ...defaultSeams(),
-              randomRunId: fixedRunIds(["aisdk000"]),
-            },
-            io,
-          );
-          expect(r.kind).toBe("ok");
-
-          const cfg = JSON.parse(readFileSync(join(cwd, ".evolving/config.json"), "utf8"));
-          expect(cfg.runtime.backend).toBe("ai-sdk");
-          expect(cfg.runtime.model).toBe("deepseek/deepseek-v4");
-
-          const envContent = readFileSync(join(cwd, ".env"), "utf8");
-          expect(envContent).toContain("DEEPSEEK_API_KEY=sk-test-deepseek-key");
-          expect(textCalls.some((q) => q.includes("DEEPSEEK_API_KEY"))).toBe(true);
-          expect(lines.some((l) => l.includes("DEEPSEEK_API_KEY") && l.includes(".env"))).toBe(
-            true,
-          );
-
-          const gitignore = readFileSync(join(cwd, ".gitignore"), "utf8");
-          expect(gitignore.split("\n").map((l) => l.trim())).toContain(".env");
-        } finally {
-          if (prevKey !== undefined) process.env.DEEPSEEK_API_KEY = prevKey;
-        }
-      });
-    });
-
-    test("ai-sdk skips the API-key prompt when the key is already in process.env", async () => {
-      await withRepo(async (cwd) => {
-        const prevKey = process.env.DEEPSEEK_API_KEY;
-        process.env.DEEPSEEK_API_KEY = "sk-already-set";
-        try {
-          const { io } = captureIO();
-          const prompts = fixedPrompts({
-            backend: "ai-sdk",
-            select: () => "deepseek/deepseek-v4",
-          });
-          const r = await initCommand(
-            {
-              cwd,
-              prompts,
-              ...defaultSeams(),
-              randomRunId: fixedRunIds(["aisdkalr"]),
-            },
-            io,
-          );
-          expect(r.kind).toBe("ok");
-          expect(existsSync(join(cwd, ".env"))).toBe(false);
-        } finally {
-          if (prevKey === undefined) delete process.env.DEEPSEEK_API_KEY;
-          else process.env.DEEPSEEK_API_KEY = prevKey;
-        }
-      });
-    });
-
-    test("rejects an empty API key for the ai-sdk backend", async () => {
-      await withRepo(async (cwd) => {
-        const prevKey = process.env.DEEPSEEK_API_KEY;
-        delete process.env.DEEPSEEK_API_KEY;
-        try {
-          const { io } = captureIO();
-          const prompts = fixedPrompts({
-            backend: "ai-sdk",
-            select: () => "deepseek/deepseek-v4",
-            text: () => "   ",
-          });
-          const r = await initCommand(
-            {
-              cwd,
-              prompts,
-              ...defaultSeams(),
-              randomRunId: fixedRunIds(["empkey00"]),
-            },
-            io,
-          );
-          expect(r.kind).toBe("input-error");
-          expect(existsSync(join(cwd, ".evolving/config.json"))).toBe(false);
-          expect(existsSync(join(cwd, ".env"))).toBe(false);
-        } finally {
-          if (prevKey !== undefined) process.env.DEEPSEEK_API_KEY = prevKey;
-        }
-      });
-    });
-
     test("rejects an unknown runtime backend", async () => {
       await withRepo(async (cwd) => {
         const { io } = captureIO();
@@ -849,8 +884,8 @@ describe("initCommand", () => {
     expect(await goalPromise).toBe("any goal");
 
     const backendPromise = prompts.backend();
-    // `ai-sdk` is hidden from the init picker (see HIDDEN_AT_INIT in init.ts),
-    // so index 1 is `claude-code` and index 2 is `codex`.
+    // The picker lists the two backends in schema order: index 1 is
+    // `claude-code`, index 2 is `codex`.
     input.write("2\n");
     expect(await backendPromise).toBe("codex");
     prompts.dispose?.();

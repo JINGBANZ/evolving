@@ -71,6 +71,12 @@ async function withInitedRepo(
         },
         // Skip real sandbox spawn for setup-detect's setup command.
         runSetup: async () => ({ exitCode: 0, stderr: "" }),
+        // Stub the init agent so init doesn't spawn a real backend; the test
+        // overwrites testing.command below anyway.
+        runInitAgent: async (args) => ({ goal: args.rawGoal, testCommand: "sh test.sh" }),
+        // Stub the preflight sandbox probe — these tests exercise `evolving run`,
+        // not host preflight, and the real probe does its own bwrap spawn.
+        preflightDeps: { verifySandboxSpawn: async () => true },
       },
       { print: () => {} },
     );
