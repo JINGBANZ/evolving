@@ -314,7 +314,7 @@ describe("createSandboxManager", () => {
 
   test("spawn: passthrough keys colliding with managed env keys do NOT clobber them", async () => {
     // Security regression: a profile that lists a managed key (HOME, PATH,
-    // LANG, TERM, and on macOS TMPDIR) in `envPassthrough` must not be able to
+    // LANG, TERM, TMPDIR) in `envPassthrough` must not be able to
     // overwrite the sandbox-private value with the user's real one. The
     // managed set is derived from the keys assigned to `out`, so this holds
     // even if a new managed key is added later.
@@ -376,7 +376,7 @@ describe("createSandboxManager", () => {
     expect(captured.spawnCalls[0]?.env.TMPDIR).toBe("/u/repo/.evolving/runs/abc12345/sandbox-tmp");
   });
 
-  test("spawn: Linux does NOT set TMPDIR", async () => {
+  test("spawn: Linux sets TMPDIR to the per-run sandbox-tmp dir", async () => {
     const { adapter, captured } = makeAdapter();
     const profile = buildSandboxProfile(baseInputs);
     const mgr = createSandboxManager({
@@ -386,7 +386,63 @@ describe("createSandboxManager", () => {
       platform: "linux",
     });
     await mgr.spawn({ command: "echo", cwd: "/work", timeoutMs: 1000 });
-    expect("TMPDIR" in (captured.spawnCalls[0]?.env ?? {})).toBe(false);
+    expect(captured.spawnCalls[0]?.env.TMPDIR).toBe("/u/repo/.evolving/runs/abc12345/sandbox-tmp");
+  });
+
+  test("spawn: points ASRT's TMPDIR injection at the sandbox-tmp via CLAUDE_TMPDIR (Linux)", async () => {
+    // Regression: ASRT injects `env TMPDIR=$CLAUDE_TMPDIR` (default
+    // `/tmp/claude`) into the wrapped command on Linux too — e.g. under a
+    // Claude Code session — and that path is unmounted in the sandbox. The
+    // manager must set CLAUDE_TMPDIR to the sandbox-tmp before `wrapWithSandbox`
+    // reads it, then restore the prior value.
+    let claudeTmpdirAtWrap: string | undefined = "UNSET";
+    const { adapter, captured } = makeAdapter({
+      wrapImpl: async (cmd) => {
+        claudeTmpdirAtWrap = process.env.CLAUDE_TMPDIR;
+        return `WRAPPED(${cmd})`;
+      },
+    });
+    const priorEnv = process.env.CLAUDE_TMPDIR;
+    const profile = buildSandboxProfile(baseInputs);
+    const mgr = createSandboxManager({
+      profile,
+      asrt: adapter,
+      spawn: makeSpawn(undefined, captured),
+      platform: "linux",
+    });
+    await mgr.spawn({ command: "echo", cwd: "/work", timeoutMs: 1000 });
+    expect(claudeTmpdirAtWrap).toBe("/u/repo/.evolving/runs/abc12345/sandbox-tmp");
+    expect(process.env.CLAUDE_TMPDIR).toBe(priorEnv);
+  });
+
+  test("spawn: restores a pre-existing host CLAUDE_TMPDIR after the spawn", async () => {
+    // Exercises the restore `else` branch: a host-set CLAUDE_TMPDIR must be
+    // overridden during the wrap and reassigned to its exact prior value after.
+    const sentinel = "/host/preset/tmp";
+    const prior = process.env.CLAUDE_TMPDIR;
+    process.env.CLAUDE_TMPDIR = sentinel;
+    try {
+      let claudeTmpdirAtWrap: string | undefined = "UNSET";
+      const { adapter, captured } = makeAdapter({
+        wrapImpl: async (cmd) => {
+          claudeTmpdirAtWrap = process.env.CLAUDE_TMPDIR;
+          return `WRAPPED(${cmd})`;
+        },
+      });
+      const profile = buildSandboxProfile(baseInputs);
+      const mgr = createSandboxManager({
+        profile,
+        asrt: adapter,
+        spawn: makeSpawn(undefined, captured),
+        platform: "linux",
+      });
+      await mgr.spawn({ command: "echo", cwd: "/work", timeoutMs: 1000 });
+      expect(claudeTmpdirAtWrap).toBe("/u/repo/.evolving/runs/abc12345/sandbox-tmp");
+      expect(process.env.CLAUDE_TMPDIR).toBe(sentinel);
+    } finally {
+      if (prior === undefined) delete process.env.CLAUDE_TMPDIR;
+      else process.env.CLAUDE_TMPDIR = prior;
+    }
   });
 
   test("spawn: returns stdout/stderr/exitCode from spawn function", async () => {
@@ -635,7 +691,7 @@ describe("createSandboxManager", () => {
     });
     await mgr.spawn({ command: "echo", cwd: "/work", timeoutMs: 1000, env: {} });
     const env = captured.spawnCalls[0]?.env ?? {};
-    if (process.platform === "darwin") {
+    if (process.platform === "linux" || process.platform === "darwin") {
       expect(env.TMPDIR).toBe("/u/repo/.evolving/runs/abc12345/sandbox-tmp");
     } else {
       expect("TMPDIR" in env).toBe(false);
