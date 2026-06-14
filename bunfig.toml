@@ -25,6 +25,15 @@ coveragePathIgnorePatterns = [
   "src/cli.ts",
   "src/cli/run.ts",
   "src/cli/init.ts",
+  # `src/cli/dashboard.ts` is a long-running CLI entry point like run.ts: its
+  # uncovered remainder is `waitForSignal`, which parks the process on
+  # SIGINT/SIGTERM until Ctrl+C. Exercising it for the ratio would mean firing
+  # real signals at the test runner (flaky, and can race bun's own handlers).
+  # The behavioral paths — run resolution, server wiring, the SSH-tunnel hint,
+  # and shutdown — are covered by tests/integration/cli/dashboard.test.ts via
+  # an injected waiter; the SSE/tailing logic is covered at ~100% in
+  # src/dashboard/{server,html}.ts.
+  "src/cli/dashboard.ts",
   # `src/agent-runtime/runtime.ts` is a re-export barrel + a few-line
   # `runtimeFromConfig` dispatcher. The dispatcher's reachable arms and its
   # defensive `default: never` throw are all covered by

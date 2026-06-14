@@ -67,6 +67,18 @@ evolving run
 evolving history
 ```
 
+To watch cycles land **live in your browser** instead of re-running `history`, start the dashboard in another terminal — it auto-updates as each cycle resolves:
+
+```bash
+evolving dashboard
+```
+
+It binds `127.0.0.1:4317` by default. When evolving runs on a remote host (e.g. a VPS), view it from your desktop over an SSH tunnel — the command prints the exact line on startup:
+
+```bash
+ssh -N -L 4317:localhost:4317 <user>@<host>   # then open http://localhost:4317
+```
+
 `evolving run` continues looping until you stop it (Ctrl-C) or pass `--once`. Kept commits land on a per-run branch like `evolving/<runId>`; open a pull request from them when you're happy:
 
 ```bash
@@ -81,6 +93,7 @@ evolving pr --run <runId>
 | `evolving run` | Run the Scout → Worker → Gatekeeper loop. Flags: `--run`, `--once`. |
 | `evolving list` | List active and historical runs in this repo. |
 | `evolving history` | Show kept commits and cycle outcomes for a run. |
+| `evolving dashboard` | Serve a live, read-only browser view of a run's cycle log; auto-updates as cycles land. Flags: `--run`, `--port`, `--host`. |
 | `evolving pr` | Draft and open a pull request from a run's kept commits. Flags: `--run`, `--base`, `--dry-run`. |
 | `evolving retrospect` | Run the Retrospector over a run's log; proposes prompt edits without modifying code. |
 | `evolving uninstall` | Remove evolving's state (`.evolving/`) from the current repo. |

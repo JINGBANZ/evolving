@@ -10,6 +10,7 @@ Single source of truth for "what pages exist in this wiki." Keep this in sync wh
 
 - [architecture.md](./architecture.md) — vision, the cycle loop, agent roles, safety model, CLI surface.
 - [specification.md](./specification.md) — schemas, orchestrator pseudocode, config shape, per-agent prompt contracts.
+- [dashboard.md](./dashboard.md) — `evolving dashboard`: the read-only live browser view of a run's cycle log (SSE transport, log-tailing, SSH-tunnel remote access).
 - [runtime.md](./runtime.md) — how each backend (`claude-code`, `codex`) runs a phase: invocation shape, tool wiring, tripwires, maintenance invariants.
 - [sandbox.md](./sandbox.md) — two-layer dual-isolation model (worktree partition + ASRT process sandbox); deny/allow rules and platform enforcement.
 - [runtime-backend-survey.md](./runtime-backend-survey.md) — reference notes on candidate subagent CLIs (Codex CLI, Goose) for future `AgentRuntime` adapters: install/invoke surface, output schema, tool injection, scope control, footguns.
