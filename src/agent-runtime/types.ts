@@ -85,13 +85,15 @@ export interface AgentRunOptions {
    *
    * Adapters map it to their backend's NATIVE skill-discovery mechanism so a
    * skill's body is loaded on demand (progressive disclosure) rather than
-   * injected into the system prompt:
-   *   - `codex` enumerates `<dir>/<skill>/SKILL.md` and exposes each to
-   *     `codex exec` (see the adapter for the exact lever + ADR 035).
-   *   - `claude-code` currently IGNORES it: `claude -p` does not auto-invoke
-   *     model-invocable skills in headless mode (verified v2.1.168), so there
-   *     is nothing to wire yet. See the adapter's forward-compat note.
-   * The system prompt is never widened from this field.
+   * injected into the system prompt. Neither CLI loads a skill from an
+   * arbitrary path, so each adapter STAGES the phase's skills into a throwaway
+   * discovery root and points the backend there (see `skills-staging.ts`):
+   *   - `codex` copies them to `<temp>/skills/` and runs `codex exec` with
+   *     `CODEX_HOME=<temp>` (verified codex-cli 0.138.0).
+   *   - `claude-code` copies them to `<temp>/.claude/skills/` and passes
+   *     `--add-dir <temp>` (verified Claude Code v2.1.170).
+   * The system prompt is never widened from this field. See the skills wiki
+   * (`wiki/skills.md`) for the full mechanism.
    */
   skillsDir?: string;
   /**

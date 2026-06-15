@@ -886,7 +886,7 @@ project/
 
 `.evolving/prompts/`, `.evolving/skills/`, and `.evolving/retrospectives/` are shared across runs; everything keyed by `runId` is owned by one run for its lifetime.
 
-**Skills.** `.evolving/skills/<phase>/<name>/SKILL.md` directories attach domain knowledge to a phase by location alone — created on demand, loaded through each backend's native mechanism, never injected into the system prompt. See [skills.md](./skills.md) for the full model and [ADR 035](./decisions/035-skills-per-phase-convention.md) for the rationale.
+**Skills.** `.evolving/skills/<phase>/<name>/SKILL.md` directories attach domain knowledge to a phase by location alone — created on demand, loaded through each backend's native mechanism, never injected into the system prompt. See [skills.md](./skills.md) for the full model, the rationale, and the verification record.
 
 ---
 

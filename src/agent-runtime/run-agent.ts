@@ -262,7 +262,7 @@ export async function runAgent<TOutput>(
   // Per-phase skills directory. Skills attach to the three in-pipeline phases
   // only — the off-pipeline Retrospector / PR-writer get none. The path is
   // derived purely (no filesystem touch here); the adapter is responsible for
-  // checking existence and enumerating skills. See ADR 035.
+  // checking existence and enumerating skills. See `wiki/skills.md`.
   const skillsDir = skillsDirForRole(params.role, params.skillsBaseDir);
 
   // Pre-flight check: if the caller already aborted before we even tried,
@@ -384,7 +384,7 @@ export async function runAgent<TOutput>(
 
 /**
  * The phases skills attach to. Only the three in-pipeline roles get a skills
- * directory; the off-pipeline Retrospector / PR-writer never do. ADR 035.
+ * directory; the off-pipeline Retrospector / PR-writer never do. See `wiki/skills.md`.
  */
 const SKILL_PHASES: ReadonlySet<AgentRole> = new Set(["scout", "worker", "gatekeeper"]);
 

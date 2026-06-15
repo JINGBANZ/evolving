@@ -47,9 +47,9 @@ Both backends surface staged skills to the model in headless mode (verified end-
 | `codex` | Copy skills to `<temp>/skills/`, symlink the real codex home (auth/config) into `<temp>`, run `codex exec` with `CODEX_HOME=<temp>` (scans `$CODEX_HOME/skills`). **`HOME` stays real** so the Worker's git commit identity keeps working. | ✅ Verified, codex-cli 0.138.0 |
 | `claude-code` | Copy skills to `<temp>/.claude/skills/`; pass `--add-dir <temp>` (Claude scans an added dir's `.claude/skills`). No env override; auth untouched. | ✅ Verified, Claude Code v2.1.170 |
 
-**Staging augments, it doesn't wipe.** A staged run still sees the backend's bundled skills and the user's other discovery roots — only one root is replaced (codex's temp `CODEX_HOME` shadows the user's `~/.codex/skills`; claude's `--add-dir` is purely additive). And a phase with **no** evolving skills stages nothing — the backend runs with its full normal skill set, never empty.
+**Staging augments, it doesn't wipe.** A staged run still sees the backend's bundled skills and the user's other discovery roots — only one root is replaced. For codex, the temp `CODEX_HOME` shadows just the user's `~/.codex/skills` for the duration of the run; bundled skills and `$HOME/.agents/skills` still load (which is why `HOME` is left real). For claude, `--add-dir` is purely additive — the user's own `.claude/skills` load alongside the staged set. And a phase with **no** evolving skills stages nothing — the backend runs with its full normal skill set, never empty.
 
-See [ADR 035](./decisions/035-skills-per-phase-convention.md) for the rationale, the rejected alternatives, and the verification record.
+**Verified end-to-end** against codex-cli 0.138.0 and Claude Code v2.1.170. Each backend's staging path is validated three ways: a deterministic "list your skills" probe (the staged skill appears in the model's catalog), unit tests on `stageSkills` plus each adapter's invocation, and a skip-if-absent e2e (`{codex,claude}-skills-smoke`) that stages a skill *outside the working tree* and asserts the model surfaces it. What would invalidate the mechanism: a backend changing its discovery roots (codex moving off `$CODEX_HOME/skills`, or claude changing `--add-dir` skill discovery) — the e2es trip loudly and the fix is confined to the one adapter's staging call.
 
 ## Authoring a skill
 
@@ -77,3 +77,19 @@ Skills and system prompts are both human-authored and both shared across runs, b
 - **Skills** (`.evolving/skills/<phase>/`) supply *domain knowledge* the role draws on when relevant.
 
 Keeping them separate means the Retrospector can keep evolving role behavior without touching domain knowledge, and a skill can be shared between repos independent of either project's prompts. The separation of concerns mirrors the project's governing principle: **humans evolve the prompts and author the skills; the agents evolve the project.**
+
+## Design rationale
+
+Two constraints shaped the design, and a handful of alternatives were weighed against them.
+
+The hard constraint is **no system-prompt injection.** Stuffing a body of domain text into every phase's prompt burns context on every cycle whether or not the knowledge is relevant, and entangles human-evolved role prompts with domain knowledge. Native Agent-Skills loading with progressive disclosure gives exactly the "available but not resident" property we want, so we use it instead of injection.
+
+The second constraint surfaced in testing: **neither backend exposes a flag to load a skill from an arbitrary directory** — each only scans fixed discovery roots (codex: `$CODEX_HOME/skills`, `$HOME/.agents/skills`, …; claude: `$CLAUDE_CONFIG_DIR/skills`, and any `--add-dir`'d directory's `.claude/skills`). Codex's `skills.config` setting only toggles *already-discovered* skills on/off — it does not register new ones. Staging into a discovery root is therefore the only mechanism that actually works.
+
+Alternatives considered and rejected:
+
+- **A `skills` config block listing skill names per phase.** A config block duplicates what the filesystem already encodes (which skills exist, for which phase) and adds a parse/validate/keep-in-sync surface. Dropping a folder in is the whole interaction.
+- **Inject skill bodies into the system prompt.** The thing we explicitly refused — defeats progressive disclosure, taxes every cycle's context regardless of relevance, and couples role prompts to domain knowledge.
+- **One shared skills set for all phases.** Loses the per-phase scoping that motivated the feature — a Gatekeeper-review skill is noise to the Scout.
+- **Register skills by absolute path via a per-run flag (no staging).** No such flag exists on either CLI, so this doesn't work; staging into a discovery root is what we do instead.
+- **Stage into the worktree's own discovery root** (`<worktree>/.agents/skills` or `.claude/skills`). Works, but writes into the agent's working tree per phase — risking the diff classifier, a `git add -A` by the Worker, and the clean-worktree invariant ([ADR 028](./decisions/028-clean-managed-worktree-on-reset.md)). The per-invocation temp dir avoids all of that.

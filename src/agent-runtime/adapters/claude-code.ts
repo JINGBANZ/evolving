@@ -121,7 +121,7 @@ async function runOnce(ctx: RunCtx): Promise<AgentResult> {
   // `<dir>/.claude/skills/`, exposed via `--add-dir`. Claude Code discovers
   // skills under an added directory's `.claude/skills/` and surfaces them to
   // the model in headless `-p` mode (verified v2.1.170) — without any
-  // system-prompt injection, the whole point of the design (ADR 035). `null`
+  // system-prompt injection, the whole point of the design (see `wiki/skills.md`). `null`
   // when there are no skills; the temp dir is removed in the `finally` that
   // wraps the rest of this function. The skills never touch the system prompt.
   const staging = stageSkills(run.skillsDir, ".claude/skills");

@@ -5,7 +5,7 @@
  * Each run is keyed by an opaque `runId` (8 hex chars from
  * `crypto.randomBytes(4)` per the worktree-sandbox design). Per-run state
  * lives under `.evolving/runs/<runId>/`, the run's git worktree lives under
- * `.evolving/worktrees/<runId>/`, and the shared `prompts/` and
+ * `.evolving/worktrees/<runId>/`, and the shared `prompts/`, `skills/`, and
  * `retrospectives/` directories sit at the `.evolving/` root and are
  * independent of `runId`.
  *
@@ -51,7 +51,7 @@ export interface RunPaths {
    * Shared per-phase skills root: `.evolving/skills/<phase>/`. Tracked.
    * Run-independent. A skill dropped under `scout/`, `worker/`, or
    * `gatekeeper/` is attached to that phase by location alone — there is no
-   * config block (see ADR 035). Lives at the `.evolving/` root (not inside a
+   * config block (see `wiki/skills.md`). Lives at the `.evolving/` root (not inside a
    * worktree), so adapters reference it by absolute path.
    */
   skillsDir: string;

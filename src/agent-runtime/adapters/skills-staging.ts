@@ -14,7 +14,7 @@
  * removed after the run. Verified against codex-cli 0.138.0 and Claude Code
  * v2.1.170: a skill staged this way is surfaced to the model in headless mode.
  *
- * See [ADR 035](../../wiki/decisions/035-skills-per-phase-convention.md).
+ * See the skills wiki ([wiki/skills.md](../../../wiki/skills.md)).
  */
 
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
