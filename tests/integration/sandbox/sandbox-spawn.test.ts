@@ -20,6 +20,8 @@
  *     worktree pointing outside should not silently bypass the deny rules.
  *   - Network-deny regressions: with `network: "deny"` the wrapped process
  *     must not be able to reach the public internet.
+ *   - Local-binding regressions on macOS: with `network: "allow"` a test or
+ *     dev server must be able to bind an ephemeral loopback port.
  *
  * It deliberately stays a small set of happy/sad-path checks — the unit
  * tests cover translation logic; this file exists to confirm the layer
@@ -70,11 +72,27 @@ const hasCommand = (cmd: string): boolean => {
 };
 
 describe("sandbox manager — real subprocess integration", () => {
+  const runId = "abc123";
   let tmpRoot: string | null = null;
   let userRepoRoot: string;
   let worktreeRoot: string;
   let sandboxHome: string;
+  let sandboxTmp: string;
   let manager: SandboxManager;
+
+  const makeManager = (network: "allow" | "deny"): SandboxManager =>
+    createSandboxManager({
+      profile: buildSandboxProfile({
+        userRepoRoot,
+        worktreeRoot,
+        runId,
+        sandboxHome,
+        sandboxTmp,
+        network,
+        envPassthrough: [],
+        homePath: process.env.HOME ?? "/tmp",
+      }),
+    });
 
   beforeAll(() => {
     if (!enabled) return;
@@ -96,12 +114,11 @@ describe("sandbox manager — real subprocess integration", () => {
     execSync("git config user.email dev@example.com", { cwd: userRepoRoot });
     execSync("git config user.name dev", { cwd: userRepoRoot });
 
-    const runId = "abc123";
     worktreeRoot = join(userRepoRoot, ".evolving", "worktrees", runId);
     mkdirSync(worktreeRoot, { recursive: true });
     const runDir = join(userRepoRoot, ".evolving", "runs", runId);
     sandboxHome = join(runDir, "sandbox-home");
-    const sandboxTmp = join(runDir, "sandbox-tmp");
+    sandboxTmp = join(runDir, "sandbox-tmp");
     mkdirSync(sandboxHome, { recursive: true });
     if (process.platform === "darwin") {
       mkdirSync(sandboxTmp, { recursive: true });
@@ -134,17 +151,7 @@ describe("sandbox manager — real subprocess integration", () => {
     mkdirSync(join(wt, "logs"), { recursive: true });
     mkdirSync(join(userRepoRoot, ".git", "refs", "heads", "evolving"), { recursive: true });
 
-    const profile = buildSandboxProfile({
-      userRepoRoot,
-      worktreeRoot,
-      runId,
-      sandboxHome,
-      sandboxTmp,
-      network: "deny",
-      envPassthrough: [],
-      homePath: process.env.HOME ?? "/tmp",
-    });
-    manager = createSandboxManager({ profile });
+    manager = makeManager("deny");
   });
 
   afterEach(() => {
@@ -259,6 +266,24 @@ describe("sandbox manager — real subprocess integration", () => {
         );
       }
       expect(networkBlocked).toBe(true);
+    },
+  );
+
+  test.skipIf(!enabled || process.platform !== "darwin")(
+    "network allow: local TCP binding succeeds on macOS",
+    async () => {
+      manager = makeManager("allow");
+      const script =
+        "const server=require('node:net').createServer();" +
+        "server.listen(0,'127.0.0.1',()=>server.close());";
+      const result = await manager.spawn({
+        command: `node -e ${JSON.stringify(script)}`,
+        cwd: worktreeRoot,
+        timeoutMs: 5000,
+      });
+
+      expect(result.timedOut).toBe(false);
+      expect(result.exitCode).toBe(0);
     },
   );
 

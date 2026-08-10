@@ -140,6 +140,7 @@ describe("createSandboxManager", () => {
     // by passing a SandboxAskCallback at initialize time (asserted below).
     expect(captured.initCalls[0]?.network.allowedDomains).toEqual([]);
     expect(captured.initCalls[0]?.network.deniedDomains).toEqual([]);
+    expect(captured.initCalls[0]?.network.allowLocalBinding).toBe(true);
   });
 
   test("spawn: network=allow wires an always-allow SandboxAskCallback at initialize", async () => {
@@ -188,6 +189,7 @@ describe("createSandboxManager", () => {
     // Empty allowedDomains = "block all" per sandbox-manager.js:495.
     expect(captured.initCalls[0]?.network.allowedDomains).toEqual([]);
     expect(captured.initCalls[0]?.network.deniedDomains).toEqual([]);
+    expect(captured.initCalls[0]?.network.allowLocalBinding).toBe(false);
   });
 
   test("spawn: produced config passes ASRT's SandboxRuntimeConfigSchema (allow + deny)", async () => {
