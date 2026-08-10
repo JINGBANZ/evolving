@@ -21,7 +21,9 @@ Bare-repo plant detection is a small additional cycle-boundary check (filesystem
 
 ## Per-platform install
 
-ASRT (`@anthropic-ai/sandbox-runtime`) is a regular npm dependency — no separate install. It dispatches to a platform-native binary at runtime; that binary must be present on the host. `evolving init` runs a preflight check and exits with a clear hint if the platform requirements aren't met.
+ASRT (`@anthropic-ai/sandbox-runtime`) is a regular npm dependency — no separate install. Evolving also pins `@vscode/ripgrep`, whose optional dependencies install the native binary for the current OS and CPU. [`src/sandbox/manager.ts`](../src/sandbox/manager.ts) passes that binary's absolute path as ASRT's `ripgrep.command`, so ASRT never depends on a system-wide `rg` or the user's `PATH`. ASRT uses it on Linux to discover mandatory deny paths under writable trees and checks for it on macOS even though Seatbelt can express the deny globs directly. The scan is based on filesystem names and patterns rather than any programming language, so it applies identically to every target-project ecosystem.
+
+The remaining platform-native sandbox executable must be present on the host. `evolving init` runs a preflight check and exits with a clear hint if that requirement isn't met.
 
 | Platform | Required binary | Additional check | Install hint |
 |----------|----------------|------------------|--------------|

@@ -16,6 +16,7 @@ import type {
   SandboxViolationStore,
 } from "@anthropic-ai/sandbox-runtime";
 import { SandboxManager as AsrtSandboxManager } from "@anthropic-ai/sandbox-runtime";
+import { rgPath } from "@vscode/ripgrep";
 import { AbortTimeoutGuard } from "../agent-runtime/adapters/abort-guard.js";
 import type { SandboxProfile } from "./profile.js";
 
@@ -156,6 +157,10 @@ function profileToAsrtConfig(p: SandboxProfile): SandboxRuntimeConfig {
   const network: SandboxRuntimeConfig["network"] = { allowedDomains: [], deniedDomains: [] };
   return {
     network,
+    // ASRT uses ripgrep to discover mandatory deny paths on Linux and checks
+    // for it on every supported platform. Point it at Evolving's pinned,
+    // platform-specific binary so users do not need a system-wide `rg`.
+    ripgrep: { command: rgPath },
     filesystem: {
       allowRead: p.fsRead.allow,
       denyRead: p.fsRead.deny,
