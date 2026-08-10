@@ -88,4 +88,3 @@ When a decision is reversed, write a new ADR that supersedes the old one. Update
 - [032 — Merge `crash` into `discard`; the failure taxonomy becomes the discard `code` (amends 014)](./032-merge-crash-into-discard.md)
 - [033 — Agent-driven `evolving init` (scripted loop, CLI-owned config write)](./033-agent-driven-init.md)
 - [034 — Remove the `ai-sdk` runtime backend (supersedes 013)](./034-remove-ai-sdk-backend.md)
-- [035 — Bundle ripgrep instead of requiring a host installation](./035-bundle-ripgrep.md)

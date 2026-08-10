@@ -49,9 +49,6 @@ bun add -g evolving
   - **macOS:** built-in `sandbox-exec`. No install step.
   - **Windows:** not supported. Use WSL2.
 
-Evolving bundles the platform-specific `ripgrep` binary used by its sandbox; you do not
-need to install `rg` separately.
-
 ## Quickstart
 
 From inside any git repository:
