@@ -123,8 +123,8 @@ Implementation: read-only bind-mounts on Linux (kernel-level, symlink-race resis
 
 `runtime.network` in `.evolving/config.json` is `"allow"` (default) or `"deny"`. v2 will support per-host allow / deny lists.
 
-- **`"allow"`** — the agent's process tree has unrestricted network access. Required for `npm install`, `pip install`, `cargo fetch` and similar in setup or test phases. ASRT routes the connection via an always-allow `SandboxAskCallback` (the static `allowedDomains` array is empty because there's no schema-valid wildcard).
-- **`"deny"`** — Linux: `--unshare-net` closes the network namespace and abstract Unix sockets along with it. macOS: the sandbox-exec profile denies network access. Use this for projects that don't need network during cycles.
+- **`"allow"`** — the agent's process tree has unrestricted network access. Required for `npm install`, `pip install`, `cargo fetch` and similar in setup or test phases. ASRT routes outbound connections via an always-allow `SandboxAskCallback` (the static `allowedDomains` array is empty because there's no schema-valid wildcard) and receives `allowLocalBinding: true`, so sandboxed tests and development tools can bind ephemeral local ports.
+- **`"deny"`** — Linux: `--unshare-net` closes the network namespace and abstract Unix sockets along with it. macOS: the sandbox-exec profile denies network access, including local port binding. Use this for projects that don't need network during cycles.
 
 > **Residual risk when `network: "allow"`:** Linux abstract-namespace Unix sockets aren't closed by filesystem rules (they live in a separate namespace). With `network: "allow"`, an agent could in principle reach a localhost service exposed via an abstract socket (e.g. an SSH agent at `@/tmp/.X11-unix/...`-style addresses). Users running evolving in environments with sensitive abstract-socket services should use `network: "deny"`.
 

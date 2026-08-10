@@ -154,7 +154,15 @@ function profileToAsrtConfig(p: SandboxProfile): SandboxRuntimeConfig {
   // SandboxAskCallback (see {@link allowAllAskCallback}) to ASRT's
   // `initialize`; ASRT calls that callback for any domain not on the static
   // allow list and routes the connection when it returns `true`.
-  const network: SandboxRuntimeConfig["network"] = { allowedDomains: [], deniedDomains: [] };
+  // ASRT gates local TCP listeners separately from outbound/domain access and
+  // defaults `allowLocalBinding` to false. `network: "allow"` is Evolving's
+  // unrestricted mode, so it must also permit test/dev servers to bind an
+  // ephemeral localhost port. Keep binding disabled in deny mode.
+  const network: SandboxRuntimeConfig["network"] = {
+    allowedDomains: [],
+    deniedDomains: [],
+    allowLocalBinding: p.network.mode === "allow",
+  };
   return {
     network,
     // ASRT uses ripgrep to discover mandatory deny paths on Linux and checks
