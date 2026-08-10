@@ -57,8 +57,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: oven-sh/setup-bun@v2
-      - name: Install ripgrep (searchFiles tool) + bubblewrap/socat (sandbox)
-        run: sudo apt-get update && sudo apt-get install -y ripgrep bubblewrap socat
+      - name: Install bubblewrap + socat (sandbox; ripgrep ships with evolving)
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap socat
       - name: Allow unprivileged user namespaces (required by bwrap on Ubuntu 24.04)
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: bun install --frozen-lockfile

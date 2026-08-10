@@ -48,7 +48,9 @@ bun add -g evolving
   - **Linux:** `bubblewrap` and `socat` (`apt install bubblewrap socat` on Debian/Ubuntu). On Ubuntu 24.04+, bwrap also needs the unprivileged-userns AppArmor restriction relaxed — `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` is the quick fix; for an option that keeps the rest of the host hardened, see [`wiki/sandbox.md`](./wiki/sandbox.md#ubuntu-2404-apparmor-user-namespace-restriction).
   - **macOS:** built-in `sandbox-exec`. No install step.
   - **Windows:** not supported. Use WSL2.
-- **`ripgrep`** (`apt install ripgrep` / `brew install ripgrep`) — used by the search tool.
+
+Evolving bundles the platform-specific `ripgrep` binary used by its sandbox; you do not
+need to install `rg` separately.
 
 ## Quickstart
 

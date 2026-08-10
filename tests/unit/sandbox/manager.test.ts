@@ -5,6 +5,7 @@ import type {
   SandboxViolationStore,
 } from "@anthropic-ai/sandbox-runtime";
 import { SandboxRuntimeConfigSchema } from "@anthropic-ai/sandbox-runtime";
+import { rgPath } from "@vscode/ripgrep";
 import type { AsrtAdapter, SpawnFn } from "../../../src/sandbox/manager.js";
 import { createSandboxManager } from "../../../src/sandbox/manager.js";
 import { buildSandboxProfile } from "../../../src/sandbox/profile.js";
@@ -206,6 +207,20 @@ describe("createSandboxManager", () => {
       // (e.g., bare "*" in allowedDomains/deniedDomains).
       expect(() => SandboxRuntimeConfigSchema.parse(cfg)).not.toThrow();
     }
+  });
+
+  test("spawn: points ASRT at Evolving's bundled ripgrep binary", async () => {
+    const { adapter, captured } = makeAdapter();
+    const profile = buildSandboxProfile(baseInputs);
+    const mgr = createSandboxManager({
+      profile,
+      asrt: adapter,
+      spawn: makeSpawn(undefined, captured),
+      platform: "linux",
+    });
+    await mgr.spawn({ command: "echo", cwd: "/work", timeoutMs: 1000, env: { PATH: "" } });
+    expect(captured.initCalls[0]?.ripgrep).toEqual({ command: rgPath });
+    expect(captured.updateConfigCalls[0]?.ripgrep).toEqual({ command: rgPath });
   });
 
   test("filesystem mapping: allowRead/denyRead/allowWrite/denyWrite passed through verbatim", async () => {

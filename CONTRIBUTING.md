@@ -33,9 +33,12 @@ bun install
 
 The test suite exercises the real sandbox layer. You need:
 
-- **Linux:** `apt install bubblewrap socat ripgrep`. On Ubuntu 24.04+, bwrap also needs the unprivileged-userns AppArmor restriction relaxed — either the quick global toggle (`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, what [CI](./.github/workflows/ci.yml) does on its throwaway runners) or, to keep your host hardened, a per-binary profile scoped to bwrap. Both, with the trade-offs, are in [`wiki/sandbox.md`](./wiki/sandbox.md#ubuntu-2404-apparmor-user-namespace-restriction).
-- **macOS:** `brew install ripgrep`. `sandbox-exec` is built in.
+- **Linux:** `apt install bubblewrap socat`. On Ubuntu 24.04+, bwrap also needs the unprivileged-userns AppArmor restriction relaxed — either the quick global toggle (`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, what [CI](./.github/workflows/ci.yml) does on its throwaway runners) or, to keep your host hardened, a per-binary profile scoped to bwrap. Both, with the trade-offs, are in [`wiki/sandbox.md`](./wiki/sandbox.md#ubuntu-2404-apparmor-user-namespace-restriction).
+- **macOS:** `sandbox-exec` is built in; no additional system package is required.
 - **Windows:** not supported — use WSL2.
+
+`bun install` supplies Evolving's pinned, platform-specific `ripgrep` binary; contributors
+do not need a system-wide `rg`.
 
 ### Node and bun
 
