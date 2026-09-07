@@ -100,6 +100,13 @@ export interface CycleDeps {
    */
   logPath: string;
   /**
+   * Absolute path to the shared per-phase skills root (`.evolving/skills/`).
+   * Forwarded to {@link RunAgentBase.skillsBaseDir}; `runAgent` derives the
+   * per-phase subdir and the adapter maps it to its native skill discovery.
+   * Optional so tests that don't exercise skills can omit it. See `wiki/skills.md`.
+   */
+  skillsDir?: string;
+  /**
    * Run identifier passed to {@link scrubBareRepoPlants}. Required when
    * `worktreeRoot` is supplied — the scrub validates that the worktree's
    * `.git` pointer file targets `<repoRoot>/.git/worktrees/<runId>`.
@@ -948,6 +955,7 @@ function baseRunDeps(
     config: deps.config,
     rolePrompts: deps.rolePrompts,
     logPath: deps.logPath,
+    skillsBaseDir: deps.skillsDir,
     workingDir: deps.cwd,
     preamble: {
       cycleNumber: deps.cycleNumber,

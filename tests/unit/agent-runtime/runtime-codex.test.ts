@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { linkCodexHome } from "../../../src/agent-runtime/adapters/codex.js";
 import {
   type AgentRunOptions,
   createCodexRuntime,
@@ -176,6 +180,139 @@ describe("createCodexRuntime — argv assembly", () => {
     const runtime = createCodexRuntime({ spawnFn });
     await runtime.run(baseOpts());
     expect(captured).not.toContain("--model");
+  });
+});
+
+describe("createCodexRuntime — skills staging", () => {
+  // Codex has no flag to load an external skill; it only scans discovery roots.
+  // The adapter stages the phase's skills into a throwaway CODEX_HOME's
+  // `skills/` (symlinking the real codex home for auth) and leaves HOME real so
+  // the Worker's git commits keep their identity. Verified against codex-cli
+  // 0.138.0. Args carry no `-c skills.config`.
+  function makeSkillsDir(names: string[], opts: { withoutSkillMd?: string[] } = {}): string {
+    const root = mkdtempSync(join(tmpdir(), "evolving-codex-skills-"));
+    for (const name of names) {
+      mkdirSync(join(root, name), { recursive: true });
+      if (!opts.withoutSkillMd?.includes(name)) {
+        writeFileSync(join(root, name, "SKILL.md"), `# ${name}\n`);
+      }
+    }
+    return root;
+  }
+
+  interface Captured {
+    args: readonly string[];
+    env: NodeJS.ProcessEnv | undefined;
+    stagedSkills: string[] | null; // entries under <CODEX_HOME>/skills, read before cleanup
+  }
+
+  function run(opts: Partial<AgentRunOptions>): Promise<Captured> {
+    return new Promise((resolve) => {
+      const captured: Captured = { args: [], env: undefined, stagedSkills: null };
+      const spawnFn: SpawnFn = (_cmd, args, options) => {
+        captured.args = args;
+        captured.env = options.env;
+        // Read the staged dir synchronously, before the adapter's finally
+        // cleanup removes it.
+        const codexHome = options.env?.CODEX_HOME;
+        if (codexHome) {
+          try {
+            captured.stagedSkills = readdirSync(join(codexHome, "skills"));
+          } catch {
+            captured.stagedSkills = [];
+          }
+        }
+        const child = makeFakeChild();
+        queueMicrotask(() => child.emitClose(0));
+        return child as unknown as ReturnType<SpawnFn>;
+      };
+      createCodexRuntime({ model: "gpt-5-codex", spawnFn })
+        .run(baseOpts(opts))
+        .then(() => resolve(captured));
+    });
+  }
+
+  test("stages SKILL.md skills under a temp CODEX_HOME, leaves HOME real; no -c", async () => {
+    const skillsDir = makeSkillsDir(["alpha", "bare"], { withoutSkillMd: ["bare"] });
+    try {
+      const c = await run({ role: "worker", skillsDir });
+      expect(typeof c.env?.CODEX_HOME).toBe("string");
+      expect(c.env?.CODEX_HOME).not.toBe(skillsDir); // a fresh temp dir, not the source
+      // HOME is NOT overridden — the Worker's git identity (~/.gitconfig) must
+      // keep resolving, so it stays whatever the parent process has.
+      expect(c.env?.HOME).toBe(process.env.HOME);
+      // Only the real skill staged; the SKILL.md-less `bare` dir is skipped.
+      expect(c.stagedSkills?.sort()).toEqual(["alpha"]);
+      expect(c.args).not.toContain("-c");
+    } finally {
+      rmSync(skillsDir, { recursive: true, force: true });
+    }
+  });
+
+  test("no skillsDir → no env override and no skills args", async () => {
+    const c = await run({ role: "worker" });
+    expect(c.env).toBeUndefined();
+    expect(c.args).not.toContain("-c");
+  });
+
+  test("a skills dir with no SKILL.md skills → no env override", async () => {
+    const skillsDir = makeSkillsDir(["not-a-skill"], { withoutSkillMd: ["not-a-skill"] });
+    try {
+      const c = await run({ role: "worker", skillsDir });
+      expect(c.env).toBeUndefined();
+    } finally {
+      rmSync(skillsDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("linkCodexHome", () => {
+  test("symlinks the real codex home's entries (except skills) into the staging dir", () => {
+    const realHome = mkdtempSync(join(tmpdir(), "evolving-realcodex-"));
+    const staging = mkdtempSync(join(tmpdir(), "evolving-staging-"));
+    try {
+      writeFileSync(join(realHome, "auth.json"), "{}");
+      writeFileSync(join(realHome, "config.toml"), "");
+      mkdirSync(join(realHome, "skills", "user-skill"), { recursive: true }); // must NOT be linked
+      // staging already holds our own skills/ (as the adapter sets up).
+      mkdirSync(join(staging, "skills"), { recursive: true });
+
+      linkCodexHome(staging, realHome);
+
+      // auth + config are symlinked in; the user's skills/ is left to ours.
+      expect(lstatSync(join(staging, "auth.json")).isSymbolicLink()).toBe(true);
+      expect(lstatSync(join(staging, "config.toml")).isSymbolicLink()).toBe(true);
+      expect(lstatSync(join(staging, "skills")).isSymbolicLink()).toBe(false); // ours, not a link
+      expect(readdirSync(join(staging, "skills"))).toEqual([]); // user-skill NOT pulled in
+    } finally {
+      rmSync(realHome, { recursive: true, force: true });
+      rmSync(staging, { recursive: true, force: true });
+    }
+  });
+
+  test("a missing real codex home is a no-op (no throw)", () => {
+    const staging = mkdtempSync(join(tmpdir(), "evolving-staging-"));
+    try {
+      expect(() => linkCodexHome(staging, "/no/such/codex/home")).not.toThrow();
+      expect(readdirSync(staging)).toEqual([]);
+    } finally {
+      rmSync(staging, { recursive: true, force: true });
+    }
+  });
+
+  test("an entry whose name already exists in staging is skipped, not fatal", () => {
+    const realHome = mkdtempSync(join(tmpdir(), "evolving-realcodex-"));
+    const staging = mkdtempSync(join(tmpdir(), "evolving-staging-"));
+    try {
+      writeFileSync(join(realHome, "auth.json"), "{}");
+      writeFileSync(join(staging, "auth.json"), "pre-existing"); // collision
+      expect(() => linkCodexHome(staging, realHome)).not.toThrow();
+      // The pre-existing file is untouched (symlink creation was skipped).
+      expect(lstatSync(join(staging, "auth.json")).isSymbolicLink()).toBe(false);
+    } finally {
+      rmSync(realHome, { recursive: true, force: true });
+      rmSync(staging, { recursive: true, force: true });
+    }
   });
 });
 

@@ -15,7 +15,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 export type SpawnFn = (
   command: string,
   args: readonly string[],
-  options: { cwd: string; signal?: AbortSignal },
+  options: { cwd: string; signal?: AbortSignal; env?: NodeJS.ProcessEnv },
 ) => ChildProcess;
 
 /**
@@ -41,6 +41,10 @@ export function makeDefaultSpawn(spawnImpl: typeof spawn = spawn): SpawnFn {
     spawnImpl(command, [...args], {
       cwd: options.cwd,
       signal: options.signal,
+      // When set, replaces the child's environment wholesale — callers that
+      // pass `env` spread `process.env` themselves. Left undefined for the
+      // common case so the child inherits the parent environment unchanged.
+      ...(options.env ? { env: options.env } : {}),
       detached: true,
     });
 }

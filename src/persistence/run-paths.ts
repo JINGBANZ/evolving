@@ -5,7 +5,7 @@
  * Each run is keyed by an opaque `runId` (8 hex chars from
  * `crypto.randomBytes(4)` per the worktree-sandbox design). Per-run state
  * lives under `.evolving/runs/<runId>/`, the run's git worktree lives under
- * `.evolving/worktrees/<runId>/`, and the shared `prompts/` and
+ * `.evolving/worktrees/<runId>/`, and the shared `prompts/`, `skills/`, and
  * `retrospectives/` directories sit at the `.evolving/` root and are
  * independent of `runId`.
  *
@@ -47,6 +47,14 @@ export interface RunPaths {
   worktreeDir: string;
   /** Shared per-agent system prompts. Tracked. Run-independent. */
   promptsDir: string;
+  /**
+   * Shared per-phase skills root: `.evolving/skills/<phase>/`. Tracked.
+   * Run-independent. A skill dropped under `scout/`, `worker/`, or
+   * `gatekeeper/` is attached to that phase by location alone — there is no
+   * config block (see `wiki/skills.md`). Lives at the `.evolving/` root (not inside a
+   * worktree), so adapters reference it by absolute path.
+   */
+  skillsDir: string;
   /** Retrospector output (markdown). Gitignored. Run-independent. */
   retrospectivesDir: string;
 }
@@ -66,6 +74,7 @@ export function resolveRunPaths(userRepoRoot: string, runId: string): RunPaths {
     sandboxTmpDir: join(runDir, "sandbox-tmp"),
     worktreeDir: join(evolving, "worktrees", runId),
     promptsDir: join(evolving, "prompts"),
+    skillsDir: join(evolving, "skills"),
     retrospectivesDir: join(evolving, "retrospectives"),
   };
 }

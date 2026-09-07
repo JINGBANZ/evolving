@@ -26,6 +26,7 @@
  * parsed structured output; anything else maps to a crash phase.
  */
 
+import { join } from "node:path";
 import type { z } from "zod";
 import type { SandboxManager } from "../sandbox/manager.js";
 import {
@@ -77,6 +78,15 @@ export interface RunAgentBase {
    * is `retrospector`; other roles ignore it (see `runAgent` for the gating).
    */
   logPath: string;
+  /**
+   * Absolute path to the shared, run-independent skills root
+   * (`.evolving/skills/`). Optional so tests and off-pipeline callers can
+   * omit it. `runAgent` derives the per-phase subdir (`<root>/<role>`) for
+   * the in-pipeline phases only and forwards it to the runtime as
+   * {@link AgentRunOptions.skillsDir}; adapters map it to their native
+   * skill-discovery mechanism. The system prompt is never widened from it.
+   */
+  skillsBaseDir?: string;
   workingDir: string;
   preamble: PreambleContext;
   /**
@@ -249,6 +259,12 @@ export async function runAgent<TOutput>(
   // adapters ignore the field. ADR 019.
   const logPath = params.role === "retrospector" ? params.logPath : undefined;
 
+  // Per-phase skills directory. Skills attach to the three in-pipeline phases
+  // only — the off-pipeline Retrospector / PR-writer get none. The path is
+  // derived purely (no filesystem touch here); the adapter is responsible for
+  // checking existence and enumerating skills. See `wiki/skills.md`.
+  const skillsDir = skillsDirForRole(params.role, params.skillsBaseDir);
+
   // Pre-flight check: if the caller already aborted before we even tried,
   // skip the runtime entirely. The adapter would otherwise spawn a child
   // just to kill it; this is the obvious shortcut.
@@ -269,6 +285,7 @@ export async function runAgent<TOutput>(
     workingDir: params.workingDir,
     role: params.role,
     logPath,
+    skillsDir,
     onActivity: params.onActivity,
     signal: params.signal,
   });
@@ -318,6 +335,7 @@ export async function runAgent<TOutput>(
     workingDir: params.workingDir,
     role: params.role,
     logPath,
+    skillsDir,
     onActivity: params.onActivity,
     signal: params.signal,
   });
@@ -362,6 +380,23 @@ export async function runAgent<TOutput>(
     tokensUsed: totalTokens,
     durationMs: totalDuration,
   };
+}
+
+/**
+ * The phases skills attach to. Only the three in-pipeline roles get a skills
+ * directory; the off-pipeline Retrospector / PR-writer never do. See `wiki/skills.md`.
+ */
+const SKILL_PHASES: ReadonlySet<AgentRole> = new Set(["scout", "worker", "gatekeeper"]);
+
+/**
+ * Resolve the per-phase skills directory for a role. Returns the absolute
+ * `<base>/<role>` path for in-pipeline phases when a skills root is
+ * configured, else `undefined`. Pure — existence and skill enumeration are
+ * the adapter's job (the codex adapter must `readdir` the dir regardless).
+ */
+function skillsDirForRole(role: AgentRole, baseDir: string | undefined): string | undefined {
+  if (baseDir === undefined || !SKILL_PHASES.has(role)) return undefined;
+  return join(baseDir, role);
 }
 
 function assembleSystemPrompt<TOutput>(params: RunAgentParams<TOutput>): string {
